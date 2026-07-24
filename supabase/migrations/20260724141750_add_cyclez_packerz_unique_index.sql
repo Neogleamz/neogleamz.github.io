@@ -20,12 +20,14 @@
 -- two different users/projects from independently naming a section, e.g., "Backlog."
 --
 -- PRE-CHECK (run first, read-only -- re-confirm live state immediately before Step 0 runs;
--- do not trust the hardcoded canonical id below without this check passing):
---   SELECT id, is_archived, created_at,
+-- do not trust the hardcoded canonical id below without this check passing. NOTE: cyclez
+-- has no created_at column -- confirmed against 00000000000000_schema.sql:1162-1173 -- so
+-- ordering is by task_count only):
+--   SELECT id, is_archived,
 --          (SELECT count(*) FROM public.taskz t WHERE t.cycle_id = c.id) AS task_count
 --   FROM public.cyclez c
 --   WHERE lower(c.title) = 'packerz'
---   ORDER BY task_count DESC, created_at ASC;
+--   ORDER BY task_count DESC;
 --   -- Expect: id 296d4a20-fcc0-48f7-85dc-62cec6dae98a with task_count = 12 (or higher, if
 --   -- new orders landed since the ADR's investigation), and id
 --   -- c4b9c82c-bca9-4e0b-9beb-659d6bbef150 with task_count = 44. If the canonical id's
