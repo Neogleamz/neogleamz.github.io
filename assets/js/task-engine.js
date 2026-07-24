@@ -3051,61 +3051,106 @@ window.teSyncTask = async function(type, entityId, action, params = {}) {
     await teFetchAllData();
 };
 
+let teInFlightFulfillmentTasks = {}; // keyed by order_id (string) -> shared Promise for whichever batched call claimed it
+                                       // mirrors teInFlightSections (line 2844) generalized to a batch of keys sharing one execution
 window.teEnsureFulfillmentTasks = async function(orders) {
     if (!orders || orders.length === 0 || typeof supabaseClient === 'undefined') return;
-    
+
     try {
         let orderIds = orders.map(o => typeof o === 'object' ? String(o.order_id) : String(o));
-        
-        const { data: dbTasks, error } = await supabaseClient
-            .from('taskz')
-            .select('metadata')
-            .in('metadata->>linked_order_id', orderIds);
-            
-        if (error) throw error;
-        
-        let existingOrderIds = new Set();
-        if (dbTasks) {
-            dbTasks.forEach(t => {
-                if (t.metadata && t.metadata.linked_order_id) {
-                    existingOrderIds.add(String(t.metadata.linked_order_id));
-                }
-            });
-        }
-        
-        let packerzSectionId = await window.teGetOrCreateSectionId('Packerz');
-        
-        let promises = [];
-        for (let order of orders) {
-            let orderId = typeof order === 'object' ? String(order.order_id) : String(order);
-            if (!existingOrderIds.has(orderId)) {
-                let description = '';
-                if (typeof order === 'object' && Array.isArray(order.items)) {
-                    description = order.items.map(i => `${i.recipe} (Qty: ${i.qty})`).join(', ');
-                }
-                
-                let payload = {
-                    id: generateUUID(),
-                    title: `🚚 Packerz: Order ${orderId.startsWith('#') ? orderId : '#' + orderId} - Assemble and Pack`,
-                    status: 'Todo',
-                    linked_module: 'sales',
-                    metadata: { linked_order_id: orderId, type: 'packerz' },
-                    assigned_to_id: null,
-                    cycle_id: packerzSectionId,
-                    description: description || `Order #${orderId} Fulfillment`
-                };
-                promises.push(
-                    supabaseClient.from('taskz').insert([payload]).then(() => {
-                        taskEngineDB.taskz.push(payload);
-                    })
-                );
+
+        // Layer 2: split the incoming batch into orders another overlapping call already
+        // claimed (just await its existing promise) vs orders this call is newly claiming.
+        let waiters = [];
+        let freshOrders = [];
+        let freshOrderIds = [];
+        for (let i = 0; i < orders.length; i++) {
+            let orderId = orderIds[i];
+            if (teInFlightFulfillmentTasks[orderId]) {
+                waiters.push(teInFlightFulfillmentTasks[orderId]);
+            } else {
+                freshOrders.push(orders[i]);
+                freshOrderIds.push(orderId);
             }
         }
-        
-        if (promises.length > 0) {
-            await Promise.all(promises);
-            teRenderTaskGrid();
+
+        if (freshOrders.length > 0) {
+            let claimPromise = (async () => {
+                try {
+                    const { data: dbTasks, error } = await supabaseClient
+                        .from('taskz')
+                        .select('metadata')
+                        .in('metadata->>linked_order_id', freshOrderIds);
+
+                    if (error) throw error;
+
+                    let existingOrderIds = new Set();
+                    if (dbTasks) {
+                        dbTasks.forEach(t => {
+                            if (t.metadata && t.metadata.linked_order_id) {
+                                existingOrderIds.add(String(t.metadata.linked_order_id));
+                            }
+                        });
+                    }
+
+                    let packerzSectionId = await window.teGetOrCreateSectionId('Packerz');
+
+                    let promises = [];
+                    for (let order of freshOrders) {
+                        let orderId = typeof order === 'object' ? String(order.order_id) : String(order);
+                        if (!existingOrderIds.has(orderId)) {
+                            let description = '';
+                            if (typeof order === 'object' && Array.isArray(order.items)) {
+                                description = order.items.map(i => `${i.recipe} (Qty: ${i.qty})`).join(', ');
+                            }
+
+                            let payload = {
+                                id: generateUUID(),
+                                title: `🚚 Packerz: Order ${orderId.startsWith('#') ? orderId : '#' + orderId} - Assemble and Pack`,
+                                status: 'Todo',
+                                linked_module: 'sales',
+                                metadata: { linked_order_id: orderId, type: 'packerz' },
+                                assigned_to_id: null,
+                                cycle_id: packerzSectionId,
+                                description: description || `Order #${orderId} Fulfillment`
+                            };
+
+                            promises.push(
+                                supabaseClient.from('taskz').insert([payload]).then(({ error }) => {
+                                    if (error) {
+                                        if (error.code === '23505') {
+                                            // Layer 1 companion: benign -- another concurrent caller
+                                            // (this tab, another tab, or another user's session) already
+                                            // won the race for this order via idx_taskz_packerz_linked_order_id.
+                                            // The winning row already arrives via system-realtime-sync.js's
+                                            // taskz INSERT handler, so no local push is needed here.
+                                            console.warn(`[TaskEngine] Packerz task for order ${orderId} already exists (race caught by DB constraint) — skipping as benign no-op.`);
+                                            return;
+                                        }
+                                        throw error;
+                                    }
+                                    taskEngineDB.taskz.push(payload);
+                                })
+                            );
+                        }
+                    }
+
+                    if (promises.length > 0) {
+                        await Promise.all(promises);
+                        teRenderTaskGrid();
+                    }
+                } catch(e) {
+                    console.error('[TaskEngine] Ensure packerz tasks failed:', e);
+                } finally {
+                    freshOrderIds.forEach(id => { delete teInFlightFulfillmentTasks[id]; });
+                }
+            })();
+
+            freshOrderIds.forEach(id => { teInFlightFulfillmentTasks[id] = claimPromise; });
+            waiters.push(claimPromise);
         }
+
+        if (waiters.length > 0) await Promise.all(waiters);
     } catch(e) {
         console.error('[TaskEngine] Ensure packerz tasks failed:', e);
     }

@@ -645,7 +645,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     openLtvModal();
                     break;
                 case 'click_showFulfillzPane_packerz':
-                    showFulfillzPane('packerz');
+                    window.executeWithButtonAction(el, 'LOADING...', '📦 READY', async () => {
+                        el.style.pointerEvents = 'none'; // real guard: this element is a <div>, and
+                                                          // executeWithButtonAction's .disabled=true has
+                                                          // no native click-blocking effect on non-form-
+                                                          // control elements (see §1.2)
+                        try {
+                            showFulfillzPane('packerz');
+                            // cover showFulfillzPane's internal setTimeout(fetchUnfulfilledOrders, 100)
+                            await new Promise(resolve => setTimeout(resolve, 150));
+                        } finally {
+                            el.style.pointerEvents = '';
+                        }
+                    });
                     break;
                 case 'click_showFulfillzPane_barcodz':
                     showFulfillzPane('barcodz');
@@ -1353,7 +1365,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'click_unarchivePackerzOrder':
                     event.stopPropagation();
-                    if(window.unarchivePackerzOrder) window.unarchivePackerzOrder(el.getAttribute('data-id'));
+                    window.executeWithButtonAction(el, 'UNARCHIVING...', '✅ RESTORED', async () => {
+                        if (window.unarchivePackerzOrder) await window.unarchivePackerzOrder(el.getAttribute('data-id'));
+                    });
                     break;
 
                 case 'click_addLabelzToSpool':

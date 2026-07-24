@@ -315,6 +315,7 @@ window.getItemSKUValue = function(itemName) {
 
 // Track scan confirmations per session (reset on modal open)
 const scanConfirmations = new Map(); // rowId → true/false
+const packerzInFlightCompletions = new Set(); // orderId currently mid-flight in executePackerzCompletion
 
 /**
  * Opens the interactive Packerz SOP terminal for a specific order group, updating the active queue
@@ -1260,6 +1261,9 @@ function showPackerzCompletionModal(orderId, lineItems, isBulk = false) {
  * @returns {Promise<void>} Resolves when the completion update is fully synced with the remote database.
  */
 async function executePackerzCompletion(orderId) {
+    const guardKey = String(orderId);
+    if (packerzInFlightCompletions.has(guardKey)) return; // a completion for this order is already mid-flight
+    packerzInFlightCompletions.add(guardKey);
     try {
         const btn = document.getElementById(`btnCompleteAssembly_${orderId}`);
         const originalText = btn ? btn.innerText : 'ASSEMBLY COMPLETE';
@@ -1358,6 +1362,8 @@ async function executePackerzCompletion(orderId) {
     } catch(err) {
         console.error("Completion Error", err);
         alert("CRITICAL ERROR: Failed to close out structural order constraints. \n" + err.message);
+    } finally {
+        packerzInFlightCompletions.delete(guardKey);
     }
 }
 
