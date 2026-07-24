@@ -2882,7 +2882,38 @@ window.teGetOrCreateSectionId = async function(title) {
             if (doubleCheck) return doubleCheck.id;
 
             const { data, error } = await supabaseClient.from('cyclez').insert([payload]).select();
-            if (error) throw error;
+            if (error) {
+                if (error.code === '23505') {
+                    // Layer 1 companion: benign -- another tab, another user's session, or
+                    // this same tab immediately after a reload already won the race for
+                    // this system section via idx_cyclez_system_sections. Unlike
+                    // teEnsureFulfillmentTasks's fire-and-forget taskz insert (which can
+                    // just no-op, since nothing consumes its return value), THIS function's
+                    // return value is the section id every caller attaches to a new task's
+                    // cycle_id -- so we re-fetch the winning row here rather than rely
+                    // solely on system-realtime-sync.js's INSERT handler, which may not
+                    // have delivered the row yet, or -- if the row predates this session
+                    // entirely -- never fires an INSERT event for it at all.
+                    console.warn(`[TaskEngine] Section "${cleanTitle}" already exists (race caught by DB constraint) — re-fetching id.`);
+                    const { data: existing, error: refetchError } = await supabaseClient
+                        .from('cyclez')
+                        .select('*')
+                        .ilike('title', cleanTitle)
+                        .is('assigned_to_id', null)
+                        .is('assigned_team_id', null)
+                        .is('project_id', null)
+                        .eq('is_archived', false)
+                        .maybeSingle();
+                    if (refetchError) throw refetchError;
+                    if (existing) {
+                        if (!taskEngineDB.cyclez.find(c => c.id === existing.id)) taskEngineDB.cyclez.push(existing);
+                        if (typeof teRenderTaskGrid === 'function') teRenderTaskGrid();
+                        return existing.id;
+                    }
+                    throw error; // unexpected: constraint fired but no matching row found on re-fetch
+                }
+                throw error;
+            }
             if (data && data.length > 0) {
                 taskEngineDB.cyclez.push(data[0]);
                 if (typeof teRenderTaskGrid === 'function') teRenderTaskGrid();
