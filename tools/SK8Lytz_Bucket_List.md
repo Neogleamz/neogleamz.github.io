@@ -21,7 +21,8 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
 
 ### 🟠 P1 High Priority (Active Epics)
-*Clean sweep — all P1 epics successfully completed and archived!* ✅
+### Target: `main`
+- [ ] `fix/taskz-packerz-duplication-race` : **Packerz Task Engine Duplicate-Row Race Condition** - Close a check-then-act (TOCTOU) race in `window.teEnsureFulfillmentTasks` that creates duplicate `taskz` rows for PACKERZ orders when concurrent calls overlap in flight. Fix in three layers: (1) database unique constraint on `taskz(metadata->>'linked_order_id')` via Supabase migration, (2) client-side in-flight promise lock (reusing the existing `teGetOrCreateSectionId` pattern), (3) UI mutex hardening (`window.executeWithButtonAction` guards) on currently-unguarded Packerz buttons. Also clean up the existing duplicate rows for orders #1048, #1049, #1050 once the race is sealed. Operational risk: two independent task rows for the same order enable double-fulfillment or mask completion status. Derived from a `/whiteboard_mode` session ([docs/architecture/taskz-packerz-duplication-race.md](../docs/architecture/taskz-packerz-duplication-race.md)) + dual investigation sweep (creation-path + rendering-layer). (Plan: [docs/plans/fix-taskz-packerz-duplication-race.md](../docs/plans/fix-taskz-packerz-duplication-race.md)) [Files: supabase/migrations/20260723000001_add_taskz_packerz_unique_index.sql, assets/js/task-engine.js, assets/js/packerz-module.js, assets/js/system-event-delegator.js]
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
 *Clean sweep — all P2 enhancements successfully completed and archived!* ✅
