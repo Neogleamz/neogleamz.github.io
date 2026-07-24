@@ -527,7 +527,7 @@ Known verified tables currently in active use across the JavaScript modules:
 - `projectz`: Top-level Asana-style hierarchical container for tracking initiatives. Fields: `title`, `color_hex`, `visibility`, `health_status`, `is_archived`.
 - `teams`, `team_members`: Identity architecture grouping users for assignments. (`is_archived` flags soft-deleted states).
 - `cyclez` (Sections): Repurposed as Asana-style "Sections" to vertically group tasks within a project or list. (`owner_id`, `start_date`, `end_date`, `assigned_team_id`, `metadata`, `is_archived`).
-- `taskz`: Core dependency matrix linking tasks to physical modules (`project_id`, `cycle_id`, `personal_cycle_id`, `linked_module`, `estimated_minutes`, `is_archived`).
+- `taskz`: Core dependency matrix linking tasks to physical modules (`project_id`, `cycle_id`, `personal_cycle_id`, `linked_module`, `estimated_minutes`, `is_archived`). **Constraint:** partial unique index `idx_taskz_packerz_linked_order_id` on `(metadata->>'linked_order_id')` WHERE `metadata->>'type' = 'packerz'` AND `is_archived IS NOT TRUE` — enforces at most one active Packerz fulfillment task per linked order, closing a check-then-act duplicate-row race in `window.teEnsureFulfillmentTasks` (fix/taskz-packerz-duplication-race, 2026-07-24).
 - `task_dependencies`, `task_comments`, `task_activity`: Relational hooks for blocking, rich text threading, and immutable state-change audits.
 - `task_templates`, `template_subtasks`: Process Street scaffolding for generating dynamic SOPs.
 
