@@ -1,5 +1,13 @@
 # SK8Lytz Application Changelog
 
+## [1.6.1] - 2026-12-23
+
+### ✨ Features & Bug Fixes
+- `feat/webhooks-manager-live-console` : **Webhooks Manager Live Realtime Console & Standardized Fullscreen Table Overhaul** — Upgraded the **NEXUZ → SALEZ** Webhooks Manager card from a static placeholder into an auto-loading live Realtime console (triggered in `showNexlPane('salez')`) powered by the existing `neogleamz-global-sync` channel with immediate metadata projection (drops heavy JSONB `payload` blobs). Displays color-coded KPI pills (`TOTAL`, `PROCESSED`, `PENDING`, `FAILED`) backed by exact DB-wide `head: true` counts, chronological diff badges (`🆕 NEW ORDER`, `🆕 FIRST SEEN`, `📦 FULFILLED`, `🚚 TRACKING ADDED`, `⚡ MANUAL SYNC`, `↻ NO CHANGE`), channel pills (`ETSY`, `EBAY`), and short dates (`MM/DD HH:MM`). Overhauled `#webhooksModal` into a responsive edge-to-edge fullscreen view (`100vw × 100dvh`) using `applyTableInteractivity('webhooksTableWrap')` with sticky aligned headers, drag-to-resize/reorder/sort, data-aware `↔️ AUTO-FIT`, status filter pills, full-text search, `PER PAGE` selector (`10`/`25`/`50`/`100`/`ALL`) with server-side pagination, persistent `selectedWebhookEventId`, and XSS-immune `createElement`/`textContent` DOM rendering. Backfilled 32 historical pre-`v1.6.0` `fulfillments/create` rows stuck at `'pending'` (all 606 logged webhooks now `processed`). Verified: 59/59 tests, 0 ESLint errors/warnings, 0 new XSS violations, `N6_UNUSED_CSS` reduced 29→27.
+
+### 🧹 Chores & Cleanup
+- `chore(agents)` : **Migrate Legacy Workflows to Skills** — Migrated all 34 legacy `.agents/workflows/*.md` files to `.agents/skills/<name>/SKILL.md` with `.md.bak` backups preserved, and committed `docs/architecture/command-center-expansion-vision.md`.
+
 ## [1.6.0] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
