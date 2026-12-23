@@ -119,6 +119,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_refreshWebhooks':
                     if (typeof window.click_refreshWebhooks === 'function') window.click_refreshWebhooks();
                     break;
+                case 'click_webhookPrevPage':
+                    if (typeof window.click_webhookPrevPage === 'function') window.click_webhookPrevPage();
+                    break;
+                case 'click_webhookNextPage':
+                    if (typeof window.click_webhookNextPage === 'function') window.click_webhookNextPage();
+                    break;
                 case 'click_openTipzModal':
                     openTipzModal();
                     break;
@@ -1695,6 +1701,9 @@ document.addEventListener('DOMContentLoaded', () => {
             switch(action) {
                 case 'change_updateSaleType':
                     if (typeof window.updateSaleType === 'function') window.updateSaleType(el, el.getAttribute('data-order'), el.getAttribute('data-sku'), el.getAttribute('data-id'));
+                    break;
+                case 'change_webhookPageSize':
+                    if (typeof window.change_webhookPageSize === 'function') window.change_webhookPageSize(el);
                     break;
                 case 'change_handleNativeMobileCameraCapture':
                     if (typeof window.change_handleNativeMobileCameraCapture === 'function') window.change_handleNativeMobileCameraCapture(event);

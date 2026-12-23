@@ -2111,7 +2111,12 @@ window.triggerShopifyCatalogSync = async function() {
 // ==========================================
 
 let cachedWebhookLogs = [];
+let modalWebhookLogs = [];
+let webhookTotalCount = 0;
+let webhookPage = 1;
+let webhookPageSize = 100; // '10' | '25' | '50' | '100' | 'all'
 let webhookLogsFetchInFlight = false;
+let webhookModalFetchInFlight = false;
 let selectedWebhookEventId = null;
 let webhookStatusFilter = 'all';
 let webhookSearchQuery = '';
@@ -2173,9 +2178,16 @@ function enrichWebhookLog(row) {
     return { ...row, ref_label, details_label };
 }
 
+const WEBHOOK_SELECT_COLS = 'id, shopify_event_id, topic, status, created_at, order_name:payload->>name, fulfill_order_id:payload->>order_id, product_title:payload->>title, total_price:payload->>total_price, financial_status:payload->>financial_status, fulfillment_status:payload->>fulfillment_status, carrier:payload->>tracking_company, tracking:payload->tracking_numbers->>0, tags:payload->>tags';
+
+function getActiveModalLogsSource() {
+    return modalWebhookLogs.length > 0 ? modalWebhookLogs : cachedWebhookLogs;
+}
+
 function getFilteredAndSortedWebhookLogs() {
+    const source = getActiveModalLogsSource();
     const q = webhookSearchQuery.trim().toLowerCase();
-    const filtered = cachedWebhookLogs.filter(log => {
+    const filtered = source.filter(log => {
         if (webhookStatusFilter !== 'all' && String(log.status || '').toLowerCase() !== webhookStatusFilter) {
             return false;
         }
@@ -2212,11 +2224,12 @@ function getFilteredAndSortedWebhookLogs() {
 }
 
 function updateWebhookFilterButtons() {
+    const source = getActiveModalLogsSource();
     const counts = {
-        all: cachedWebhookLogs.length,
-        processed: cachedWebhookLogs.filter(l => l.status === 'processed').length,
-        pending: cachedWebhookLogs.filter(l => l.status === 'pending').length,
-        failed: cachedWebhookLogs.filter(l => l.status === 'failed').length
+        all: source.length,
+        processed: source.filter(l => l.status === 'processed').length,
+        pending: source.filter(l => l.status === 'pending').length,
+        failed: source.filter(l => l.status === 'failed').length
     };
     const labels = {
         all: `ALL (${counts.all})`,
@@ -2349,14 +2362,15 @@ window.renderWebhookLiveConsole = function() {
     const elProcessed = document.getElementById('whKpiProcessed');
     const elPending = document.getElementById('whKpiPending');
     const elFailed = document.getElementById('whKpiFailed');
-    if (elTotal) elTotal.textContent = String(total);
+    const totalDbLabel = webhookTotalCount > 0 ? `${webhookTotalCount} total in DB` : `${total} cached`;
+    if (elTotal) elTotal.textContent = String(webhookTotalCount > 0 ? webhookTotalCount : total);
     if (elProcessed) elProcessed.textContent = String(processed);
     if (elPending) elPending.textContent = String(pending);
     if (elFailed) elFailed.textContent = String(failed);
 
     const summary = document.getElementById('webhookStatsSummary');
     if (summary) {
-        summary.textContent = `> WEBHOOK_STREAM: LIVE (${total} cached)`;
+        summary.textContent = `> WEBHOOK_STREAM: LIVE (${totalDbLabel})`;
         summary.style.color = failed > 0 ? '#ef4444' : (pending > 0 ? '#f59e0b' : '#10b981');
     }
 
@@ -2449,6 +2463,13 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
         if (idx === -1) {
             cachedWebhookLogs.unshift(enriched);
             if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
+            if (webhookTotalCount > 0) webhookTotalCount++;
+            if (webhookPage === 1 && modalWebhookLogs.length > 0) {
+                modalWebhookLogs.unshift(enriched);
+                if (webhookPageSize !== 'all' && modalWebhookLogs.length > Number(webhookPageSize)) {
+                    modalWebhookLogs.length = Number(webhookPageSize);
+                }
+            }
         } else {
             cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
         }
@@ -2460,9 +2481,18 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
             cachedWebhookLogs.unshift(enriched);
             if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
         }
+        const mIdx = modalWebhookLogs.findIndex(matches);
+        if (mIdx !== -1) {
+            modalWebhookLogs[mIdx] = enrichWebhookLog({ ...modalWebhookLogs[mIdx], ...enriched });
+        }
     } else if (eventType === 'DELETE') {
         const idx = cachedWebhookLogs.findIndex(matches);
-        if (idx !== -1) cachedWebhookLogs.splice(idx, 1);
+        if (idx !== -1) {
+            cachedWebhookLogs.splice(idx, 1);
+            if (webhookTotalCount > 0) webhookTotalCount--;
+        }
+        const mIdx = modalWebhookLogs.findIndex(matches);
+        if (mIdx !== -1) modalWebhookLogs.splice(mIdx, 1);
     }
 
     if (typeof window.renderWebhookLiveConsole === 'function') {
@@ -2473,12 +2503,67 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
     }
 };
 
+window.fetchWebhookModalPage = async function(options = {}) {
+    const silent = !!options.silent;
+    if (webhookModalFetchInFlight) return;
+    webhookModalFetchInFlight = true;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!silent && isWebhooksModalOpen() && wrap) {
+        wrap.textContent = '';
+        const loading = document.createElement('div');
+        loading.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-size:12px;';
+        loading.textContent = 'Loading webhook logs...';
+        wrap.appendChild(loading);
+    }
+
+    try {
+        let query = supabaseClient
+            .from('shopify_webhook_logs')
+            .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
+            .order('created_at', { ascending: false });
+
+        if (webhookPageSize !== 'all') {
+            const size = Number(webhookPageSize) || 100;
+            const from = (webhookPage - 1) * size;
+            const to = from + size - 1;
+            query = query.range(from, to);
+        } else {
+            query = query.limit(5000);
+        }
+
+        const { data, error, count } = await query;
+        if (error) throw error;
+
+        if (typeof count === 'number') webhookTotalCount = count;
+        modalWebhookLogs = (data || []).map(enrichWebhookLog);
+        if (webhookPage === 1 && modalWebhookLogs.length > 0 && cachedWebhookLogs.length === 0) {
+            cachedWebhookLogs = modalWebhookLogs.slice(0, 100);
+        }
+        window.renderWebhookLiveConsole();
+        if (isWebhooksModalOpen()) window.renderWebhooksTable();
+    } catch (err) {
+        console.error("Error fetching webhook modal page:", err);
+        if (isWebhooksModalOpen() && wrap) {
+            wrap.textContent = '';
+            const errDiv = document.createElement('div');
+            errDiv.style.cssText = 'text-align:center; padding:24px; color:#ef4444; font-size:12px; font-weight:700;';
+            errDiv.textContent = `Failed to load logs: ${err.message || String(err)}`;
+            wrap.appendChild(errDiv);
+        }
+    } finally {
+        webhookModalFetchInFlight = false;
+    }
+};
+
 window.click_openWebhooksModal = async function() {
     const modal = document.getElementById('webhooksModal');
     if (modal) {
         modal.style.display = 'flex';
+        const sel = document.getElementById('webhookPageSizeSelect');
+        if (sel) sel.value = String(webhookPageSize);
         window.renderWebhooksTable();
-        await window.fetchWebhookLogs({ silent: cachedWebhookLogs.length > 0 });
+        await window.fetchWebhookModalPage({ silent: modalWebhookLogs.length > 0 || cachedWebhookLogs.length > 0 });
     }
 };
 
@@ -2494,7 +2579,30 @@ window.click_closeWebhooksModal = function() {
 };
 
 window.click_refreshWebhooks = async function() {
-    await window.fetchWebhookLogs({ silent: false });
+    await window.fetchWebhookModalPage({ silent: false });
+    await window.fetchWebhookLogs({ silent: true });
+};
+
+window.change_webhookPageSize = async function(el) {
+    const val = el ? el.value : '100';
+    webhookPageSize = val === 'all' ? 'all' : (parseInt(val, 10) || 100);
+    webhookPage = 1;
+    await window.fetchWebhookModalPage({ silent: false });
+};
+
+window.click_webhookPrevPage = async function() {
+    if (webhookPageSize === 'all' || webhookPage <= 1) return;
+    webhookPage--;
+    await window.fetchWebhookModalPage({ silent: false });
+};
+
+window.click_webhookNextPage = async function() {
+    if (webhookPageSize === 'all') return;
+    const size = Number(webhookPageSize) || 100;
+    const totalPages = Math.max(1, Math.ceil((webhookTotalCount || getActiveModalLogsSource().length) / size));
+    if (webhookPage >= totalPages) return;
+    webhookPage++;
+    await window.fetchWebhookModalPage({ silent: false });
 };
 
 window.click_filterWebhooksStatus = function(el) {
@@ -2609,17 +2717,18 @@ window.fetchWebhookLogs = async function(options = {}) {
     }
 
     try {
-        const { data, error } = await supabaseClient
+        const { data, error, count } = await supabaseClient
             .from('shopify_webhook_logs')
-            .select('id, shopify_event_id, topic, status, created_at, order_name:payload->>name, fulfill_order_id:payload->>order_id, product_title:payload->>title, total_price:payload->>total_price, financial_status:payload->>financial_status, fulfillment_status:payload->>fulfillment_status, carrier:payload->>tracking_company, tracking:payload->tracking_numbers->>0, tags:payload->>tags')
+            .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
             .order('created_at', { ascending: false })
             .limit(100);
 
         if (error) throw error;
 
+        if (typeof count === 'number') webhookTotalCount = count;
         cachedWebhookLogs = (data || []).map(enrichWebhookLog);
         window.renderWebhookLiveConsole();
-        if (isWebhooksModalOpen()) {
+        if (isWebhooksModalOpen() && modalWebhookLogs.length === 0) {
             window.renderWebhooksTable();
         }
     } catch (err) {
@@ -2646,11 +2755,29 @@ window.renderWebhooksTable = function() {
     const wrap = document.getElementById('webhooksTableWrap');
     if (!wrap) return;
 
+    const source = getActiveModalLogsSource();
     const logs = getFilteredAndSortedWebhookLogs();
-    const diffMap = computeWebhookDiffs(cachedWebhookLogs);
+    const diffMap = computeWebhookDiffs(source);
+    const totalCount = webhookTotalCount || source.length;
     const countSummary = document.getElementById('webhookModalCountSummary');
     if (countSummary) {
-        countSummary.textContent = `${logs.length} of ${cachedWebhookLogs.length} events`;
+        countSummary.textContent = `${logs.length} shown • ${totalCount} total in DB`;
+    }
+
+    const pageIndicator = document.getElementById('webhookPageIndicator');
+    const prevBtn = document.getElementById('btnWebhookPrevPage');
+    const nextBtn = document.getElementById('btnWebhookNextPage');
+    if (webhookPageSize === 'all') {
+        if (pageIndicator) pageIndicator.textContent = `All (${source.length})`;
+        if (prevBtn) { prevBtn.disabled = true; prevBtn.style.opacity = '0.4'; }
+        if (nextBtn) { nextBtn.disabled = true; nextBtn.style.opacity = '0.4'; }
+    } else {
+        const size = Number(webhookPageSize) || 100;
+        const totalPages = Math.max(1, Math.ceil(totalCount / size));
+        if (webhookPage > totalPages) webhookPage = totalPages;
+        if (pageIndicator) pageIndicator.textContent = `Page ${webhookPage} / ${totalPages}`;
+        if (prevBtn) { prevBtn.disabled = webhookPage <= 1; prevBtn.style.opacity = webhookPage <= 1 ? '0.4' : '1'; }
+        if (nextBtn) { nextBtn.disabled = webhookPage >= totalPages; nextBtn.style.opacity = webhookPage >= totalPages ? '0.4' : '1'; }
     }
 
     // Seed clean default column widths once (avoids empty-header 105px trap in applyTableInteractivity)
