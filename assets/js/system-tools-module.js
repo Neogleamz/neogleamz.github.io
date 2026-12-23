@@ -2402,19 +2402,64 @@ function billingTrace(msg, isErr=false) {
     }
 }
 
+// Ignores a second file-change event while a billing file is still being parsed (reset in `finally`).
+// The live commit itself is locked separately by btnSandboxSync inside window.commitSandboxImport.
+let billingUploadInFlight = false;
+const BILLING_MAX_FILE_BYTES = 10 * 1024 * 1024; // a monthly Billing CSV is a few hundred KB
+const BILLING_TRACE_LIST_MAX = 25;
+
+/** Writes up to BILLING_TRACE_LIST_MAX report lines (text only: billingTrace uses innerText). */
+function billingTraceList(items, toLine, isErr) {
+    items.slice(0, BILLING_TRACE_LIST_MAX).forEach(item => billingTrace(`   ${toLine(item)}`, isErr));
+    if (items.length > BILLING_TRACE_LIST_MAX) billingTrace(`   ...and ${items.length - BILLING_TRACE_LIST_MAX} more`, isErr);
+}
+
+/** Downloads the rollback CSV (id, order_id, old and new cost) through a Blob URL, then revokes it. */
+function downloadBillingRollbackCsv(updates) {
+    const csv = window.buildBillingRollbackCsv(updates);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `billing-import-rollback-${stamp}.csv`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 window.change_handleShopifyBillingUpload = async function(e) {
     if(!e.target || e.target.files.length === 0) return;
-    const file = e.target.files[0];
-    const isTestMode = e.target.id === 'ceoBillingCsvUploadTest';
-    
+    const input = e.target;
+    if (billingUploadInFlight) {
+        billingTrace("A billing file is still being processed. Wait for it to finish, then choose the file again.", true);
+        input.value = '';
+        return;
+    }
+    billingUploadInFlight = true;
+    const finishUpload = () => { billingUploadInFlight = false; input.value = ''; };
+    const file = input.files[0];
+    const isTestMode = input.id === 'ceoBillingCsvUploadTest';
+
     let t = document.getElementById('billingProgressTerminal'); if(t) t.innerHTML = window.safeHTML("");
     billingTrace("INITIALIZING BILLING SYNC PROTOCOL...", false);
-    if(isTestMode) billingTrace("🧪 DRY RUN SANDBOX ENGAGED: Bypassing Supabase Connection.", false);
-    
+    if(isTestMode) billingTrace("🧪 DRY RUN SANDBOX ENGAGED: the ledger is READ to build the preview; nothing is written.", false);
+
     sysLog("Initializing Shopify Billing Importer...", false);
     setSysProgress(10, 'working');
     billingTrace(`Loaded Payload: ${file.name} (${Math.round(file.size/1024)} KB)`);
-    
+    if (file.size > BILLING_MAX_FILE_BYTES) {
+        const msg = `File is ${Math.round(file.size / 1024)} KB, above the ${BILLING_MAX_FILE_BYTES / 1024 / 1024} MB limit for a Billing CSV. Nothing was imported.`;
+        billingTrace(`ERROR: ${msg}`, true);
+        alert(msg);
+        setSysProgress(100, 'error');
+        finishUpload();
+        return;
+    }
+
     const reader = new FileReader();
     reader.onload = async function(evt) {
         try {
@@ -2422,103 +2467,66 @@ window.change_handleShopifyBillingUpload = async function(e) {
             const data = new Uint8Array(evt.target.result);
             const workbook = XLSX.read(data, {type: 'array'});
             if(workbook.SheetNames.length === 0) throw new Error("CSV file appears to be empty or corrupted.");
-            
+
             const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
             const roa = XLSX.utils.sheet_to_json(firstSheet);
-            
+
             if(roa.length === 0) throw new Error("No data rows found in the provided CSV file.");
-            
+
             billingTrace(`File parsed successfully. Target rows length: ${roa.length}`);
-            billingTrace("Scanning for missing Storefront SKUs inside Local Dictionary...");
-            
-            // Extract the shipping charges securely
-            let matchedCosts = [];
-            roa.forEach(row => {
-                let cType = row['Charge category'] || row['Charge Category'] || "";
-                let orderTag = row['Order'] || "";
-                let amt = parseFloat(row['Amount']);
-                
-                let isShipCharge = cType.toString().toLowerCase().trim().includes('shipping') || cType.toString().toLowerCase().trim().includes('label') || cType.toString().toLowerCase().trim() === 'return';
-                if (isShipCharge && orderTag.toString().trim().startsWith('#') && !isNaN(amt)) {
-                    let baseTag = orderTag.toString().trim().split('-')[0];
-                    matchedCosts.push({
-                        parsed_order_id: baseTag,
-                        parsed_shipping_cost: amt
-                    });
-                }
-            });
-            
-            if (matchedCosts.length === 0) {
-                alert("No shipping_fee charges found with valid Order tags (#xxxx) in this CSV.");
-                billingTrace("ERROR: No shipping_fee charges found with valid Order tags.", true);
+
+            // Fail closed on a renamed export: the error names the headers that were found.
+            const headers = window.detectBillingCsvHeaders(roa);
+            if (!headers.ok) throw new Error(headers.error);
+
+            // Strict cents parsing + order-tag shape check (no parseFloat, no silent skips).
+            const normalized = window.normalizeBillingCharges(roa, headers);
+            billingTrace(`Label charges: ${normalized.charges.length} valid | ${normalized.rejected.length} rejected | ${normalized.skippedNoOrder.length} without an order tag | ${normalized.ignoredNonLabel} non-label rows ignored`);
+            if (normalized.rejected.length > 0) {
+                billingTrace(`⚠ ${normalized.rejected.length} label charge(s) rejected (review by hand; nothing is stored for them):`, true);
+                billingTraceList(normalized.rejected, r => `Row ${r.rowNum} (${r.order}): ${r.reason}`, true);
+            }
+
+            if (normalized.charges.length === 0) {
+                const msg = `No shipping charges with valid order tags (#1234) in this CSV. Rejected: ${normalized.rejected.length}. Without an order tag: ${normalized.skippedNoOrder.length}.`;
+                alert(msg);
+                billingTrace(`ERROR: ${msg}`, true);
                 setSysProgress(100, 'success');
-                e.target.value = '';
                 return;
             }
-            
+
             setSysProgress(50, 'working');
-            billingTrace(`Found ${matchedCosts.length} shipping charges. Cross-referencing sales_ledger...`, false);
-            
-            // Fetch relevant ledger targets
-            const orderTagsList = matchedCosts.map(m => m.parsed_order_id);
-            const { data: ledgerRows, error: ledgerError } = await supabaseClient
-                .from('sales_ledger')
-                .select('id, order_id, actual_shipping_cost')
-                .in('order_id', orderTagsList)
-                .order('id', { ascending: true });
-                
-            if(ledgerError) throw new Error("Failed to fetch target orders from the database: " + ledgerError.message);
-            
-            let updatesToApply = [];
-            let orderToCostQueue = {};
-            matchedCosts.forEach(cost => {
-                if (!orderToCostQueue[cost.parsed_order_id]) orderToCostQueue[cost.parsed_order_id] = [];
-                orderToCostQueue[cost.parsed_order_id].push(cost.parsed_shipping_cost);
-            });
+            billingTrace(`Found ${normalized.charges.length} shipping charges. Cross-referencing sales_ledger (read-only, chunked and paged)...`, false);
 
-            // Distribute labels natively to rows, or pool them into the first row if there are more labels than rows
-            ledgerRows.forEach(lr => {
-                if (orderToCostQueue[lr.order_id] && orderToCostQueue[lr.order_id].length > 0) {
-                    let costToApply = orderToCostQueue[lr.order_id].shift();
-                    updatesToApply.push({
-                        id: lr.id,
-                        order_id: lr.order_id,
-                        actual_shipping_cost: costToApply,
-                        old_shipping_cost: lr.actual_shipping_cost || 0
-                    });
-                } else if (orderToCostQueue[lr.order_id]) {
-                    // This row doesn't have a distinct label. Set it to 0 to prevent legacy duplication.
-                    updatesToApply.push({
-                        id: lr.id,
-                        order_id: lr.order_id,
-                        actual_shipping_cost: 0,
-                        old_shipping_cost: lr.actual_shipping_cost || 0
-                    });
-                }
-            });
+            // Fetch relevant ledger targets: chunked .in() + keyset paging on id (no URL-length or 1,000-row cap).
+            const orderTagsList = normalized.charges.map(c => c.orderId);
+            const { data: ledgerRows, error: ledgerError } = await window.fetchBillingLedgerRows(supabaseClient, orderTagsList);
+            if(ledgerError || !ledgerRows) throw new Error("Failed to fetch target orders from the database: " + ((ledgerError && ledgerError.message) || 'unknown error'));
 
-            // Dump any remaining un-assigned labels into the FIRST row of that order
-            Object.keys(orderToCostQueue).forEach(orderId => {
-                if (orderToCostQueue[orderId].length > 0) {
-                    let remainingSum = orderToCostQueue[orderId].reduce((a, b) => a + b, 0);
-                    let firstUpdateObj = updatesToApply.find(u => u.order_id === orderId);
-                    if (firstUpdateObj) firstUpdateObj.actual_shipping_cost += remainingSum;
-                }
-            });
-            
+            // Distribute labels one per row (deterministic id order), pool extras into the first row,
+            // zero the rest (see window.buildBillingImportPlan).
+            const plan = window.buildBillingImportPlan(normalized, ledgerRows);
+            const updatesToApply = plan.updates;
+
+            if (plan.unmatchedInLedger.length > 0) {
+                billingTrace(`⚠ ${plan.unmatchedInLedger.length} CSV order(s) are not in the ledger (nothing written for them):`, true);
+                billingTraceList(plan.unmatchedInLedger, u => `${u.orderId}: $${(u.cents / 100).toFixed(2)} across ${u.labels} label(s)`, true);
+            }
+
             if (updatesToApply.length === 0) {
                 alert("Extracted shipping costs did not match any historical orders in the current Ledger.");
                 billingTrace("Extracted shipping costs did not match any historical orders in the current Ledger.", true);
                 setSysProgress(100, 'success');
-                e.target.value = '';
                 return;
             }
-            
+
+            billingTrace(`Plan: ${plan.matchedOrders} order(s) matched | ${updatesToApply.length} ledger row(s) to set (${plan.unchangedCount} already equal) | ${plan.rejected.length} rejected | ${plan.unmatchedInLedger.length} not in ledger | total label cost $${(plan.totalCents / 100).toFixed(2)}`);
+
             setSysProgress(80, 'working');
-            
+
             // Delegate back to Sandbox Visual Engine to enforce Zero-Bypass
             if (isTestMode) {
-                billingTrace(`🧪 SANDBOX INTERCEPT: Supabase connection physically bypassed.`, true);
+                billingTrace(`🧪 SANDBOX INTERCEPT: no database write will happen from this preview.`, true);
                 billingTrace(`Payload matrix cleanly routed directly to Global Data Modal.`, false);
                 setSysProgress(100, 'success');
                 let testImportContext = {
@@ -2528,76 +2536,79 @@ window.change_handleShopifyBillingUpload = async function(e) {
                 if (typeof window.openSandboxModal === 'function') {
                     window.openSandboxModal(updatesToApply, "SANDBOX_BILLING_IMPORTS", null, "sales_ledger (Primary)", null, testImportContext);
                 }
-                
-                e.target.value = '';
                 return;
             }
-            
+
             billingTrace(`▶ Routing Production payload to Modal for final review...`, false);
-            
+
             let liveImportContext = {
                 termId: 'billingProgressTerminal',
                 statId: 'statusOrders',
-                inputNodeId: e.target.id,
+                inputNodeId: input.id,
                 action: 'UPDATE',
                 table: 'sales_ledger',
                 count: updatesToApply.length,
                 resObj: { table: 'sales_ledger', count: updatesToApply.length, data: updatesToApply },
                 customCommitFn: async function() {
+                    // Rollback file first: old cost per row, downloaded BEFORE the first write.
+                    downloadBillingRollbackCsv(updatesToApply);
+                    billingTrace(`💾 Rollback CSV downloaded (${updatesToApply.length} rows, old and new cost per row).`);
                     billingTrace(`▶ Execution Phase: Updating database securely...`, false);
                     let successCount = 0;
-                    let totalCost = 0;
+                    let writtenCents = 0;
                     for (let updateObj of updatesToApply) {
+                        // Batch 1: cost only. postage_source is NOT written until migration 20261224010000 is applied (gate G1).
                         const { error } = await supabaseClient
                             .from('sales_ledger')
                             .update({ actual_shipping_cost: updateObj.actual_shipping_cost })
                             .eq('id', updateObj.id);
-                            
+
                         if (error) {
-                            billingTrace(`❌ Failed updating Order ${updateObj.order_id}: ${error.message}`, true);
-                            throw new Error(`Failed updating Order ${updateObj.order_id}: ${error.message}`);
-                        } else {
-                            successCount++;
-                            totalCost += updateObj.actual_shipping_cost;
+                            // Stop on the first failure. Re-running the same CSV is safe: the importer SETS values.
+                            const stopMsg = `Stopped at Order ${updateObj.order_id}: ${error.message}. ${successCount} of ${updatesToApply.length} rows were written before the stop; re-import the same CSV to finish, or restore from the rollback CSV.`;
+                            billingTrace(`❌ ${stopMsg}`, true);
+                            throw new Error(stopMsg);
                         }
+                        successCount++;
+                        writtenCents += Math.round(updateObj.actual_shipping_cost * 100);
                     }
-                    billingTrace(`✅ Successfully updated ${successCount} orders with actual shipping costs.`);
-                    billingTrace(`💰 Total shipping cost mapped to Ledger: $${totalCost.toFixed(2)}`);
+                    billingTrace(`✅ Successfully updated ${successCount} ledger rows with actual shipping costs.`);
+                    billingTrace(`💰 Total shipping cost mapped to Ledger: $${(writtenCents / 100).toFixed(2)}`);
                     billingTrace("COMPLETED ALL PROCEDURES. Synchronized data to live database objects.");
-                    setTimeout(() => showToast(`✅ Success! ${updatesToApply.length} shipping costs structurally updated.`), 10);
+                    setTimeout(() => showToast(`✅ Success! ${successCount} shipping costs structurally updated.`), 10);
                     if (typeof window.loadData === 'function') window.loadData(true); // refresh sales board dynamically
                 }
             };
-            
+
             if (typeof window.openSandboxModal === 'function') {
                 window.openSandboxModal(
-                    updatesToApply, 
-                    `PRODUCTION_BILLING_IMPORTS`, 
-                    null, 
-                    `sales_ledger (Primary)`, 
-                    null, 
+                    updatesToApply,
+                    `PRODUCTION_BILLING_IMPORTS`,
+                    null,
+                    `sales_ledger (Primary)`,
+                    null,
                     liveImportContext
                 );
             } else {
                 throw new Error("Sandbox engine not found. Aborting execution for safety.");
             }
-            
+
             setSysProgress(100, 'success');
-            e.target.value = '';
-            
+
         } catch(err) {
             billingTrace(`CRITICAL FAULT: ${err.message}`, true);
             sysLog("CSV Parsing Error: " + err.message, true);
-            alert("Error parsing the CSV file. Please check console.");
+            alert(`Billing CSV import stopped: ${err.message}`);
             setSysProgress(100, 'error');
-            e.target.value = '';
+        } finally {
+            finishUpload();
         }
     };
     reader.onerror = function(err) {
         billingTrace(`CRITICAL FAULT: FileReader failed`, true);
         sysLog("FileReader failed: " + err, true);
         setSysProgress(100, 'error');
-        e.target.value = '';
+        finishUpload();
     };
     reader.readAsArrayBuffer(file);
 };

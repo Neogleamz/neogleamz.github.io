@@ -859,6 +859,111 @@ describe('Hostile strings never become markup, attributes or tokens', () => {
     });
 });
 
+// ---------- label postage source (feat/label-cost-source Batch 1, read side only) ----------
+describe('Postage source passthrough (sales_ledger.postage_source; column not yet applied)', () => {
+    const withSource = (ids, src) => rawRows(ids).map((r) => ({ ...r, postage_source: src }));
+    const postageNotes = (j, orderIdx) => j.entries.filter((e) => e.orderIdx === orderIdx && e.bucket === 'LABEL_POSTAGE').map((e) => e.note);
+
+    test('engineParts.postageSource carries the column value, null when the column is absent (pre-migration rows)', () => {
+        const before = processRows(rawRows(['FX-1']));
+        expect(before[0].engineParts.postageSource).toBeNull();
+        expect(before[0].engineParts.v).toBe(1);
+        expect(processRows(withSource(['FX-1'], 'billing_csv'))[0].engineParts.postageSource).toBe('billing_csv');
+        expect(processRows(withSource(['FX-1'], ''))[0].engineParts.postageSource).toBeNull();
+        expect(processRows(withSource(['FX-1'], 42))[0].engineParts.postageSource).toBeNull();
+    });
+
+    test('not_required on any row of a $0-postage order suppresses the nolabel flag (order level), arithmetic unchanged', () => {
+        const base = PF.buildProfitJournal(processRows(rawRows(['FX-9']))).orders[0];
+        expect(base.flags).toContain('nolabel');
+        const nr = processRows(withSource(['FX-9'], 'not_required'));
+        expect(nr[0].engineParts.postageBasis).toBe('None');
+        const o = PF.buildProfitJournal(nr).orders[0];
+        expect(o.flags).not.toContain('nolabel');
+        expect(o.basis.postage).toBe('None');
+        expect(o.postageSource).toBe('not_required');
+        expect(o.cents).toEqual(base.cents);
+        // Multi-row order: the source on ONE row is enough (FX-3 has a $0 revenue row next to a $5 gift label).
+        const fx3 = rawRows(['FX-3']);
+        fx3[0].postage_source = 'not_required';
+        fx3[1].actual_shipping_cost = 0;
+        fx3[0].actual_shipping_cost = 0;
+        expect(PF.buildProfitJournal(processRows(fx3)).orders[0].flags).not.toContain('nolabel');
+    });
+
+    test('a recorded cost always wins: not_required with cost > 0 stays Recorded', () => {
+        const p = processRows(withSource(['FX-1'], 'not_required'));
+        expect(p[0].engineParts.postageBasis).toBe('Recorded');
+        const j = PF.buildProfitJournal(p);
+        expect(j.orders[0].basis.postage).toBe('Recorded');
+        expect(postageNotes(j, 0)).toEqual(['Label cost on file · Source: no label needed']);
+    });
+
+    test('cost > 0 with a NULL source stays Recorded with "Source not recorded"; every allowed value has fixed text', () => {
+        const j = PF.buildProfitJournal(processRows(rawRows(['FX-1'])));
+        expect(j.orders[0].basis.postage).toBe('Recorded');
+        expect(postageNotes(j, 0)).toEqual(['Label cost on file · Source not recorded']);
+        expect(j.orders[0].postageSource).toBe('not_recorded');
+        [['label_tag', 'Source: Shopify order tag'], ['billing_csv', 'Source: Shopify Billing CSV'], ['manual', 'Source: entered by hand'],
+            ['etsy_statement', 'Source: Etsy statement'], ['not_required', 'Source: no label needed']].forEach(([src, text]) => {
+            const jj = PF.buildProfitJournal(processRows(withSource(['FX-1'], src)));
+            expect(postageNotes(jj, 0)).toEqual(['Label cost on file · ' + text]);
+            expect(jj.orders[0].postageSource).toBe(src);
+        });
+        expect(PF.postageSourceKey('__proto__')).toBe('unrecognised');
+        expect(PF.postageSourceKey('constructor')).toBe('unrecognised');
+        expect(PF.postageSourceText('unrecognised')).toBe('Source not recognised');
+    });
+
+    test('rows of one order with different sources export as "mixed"', () => {
+        const fx5 = rawRows(['FX-5']);
+        fx5[0].postage_source = 'label_tag';
+        fx5[1].postage_source = 'billing_csv';
+        expect(PF.buildProfitJournal(processRows(fx5)).orders[0].postageSource).toBe('mixed');
+    });
+
+    test('regression: every fixture keeps identical cents, flags and Σ entries with any source value', () => {
+        Object.keys(FX).forEach((id) => {
+            const ref = PF.buildProfitJournal(processRows(rawRows([id]))).orders[0];
+            ['label_tag', 'billing_csv', 'manual', 'etsy_statement', 'bogus'].forEach((src) => {
+                const o = PF.buildProfitJournal(processRows(withSource([id], src))).orders[0];
+                expect(o.cents).toEqual(ref.cents);
+                expect(o.flags).toEqual(ref.flags);
+                expect(o.basis).toEqual(ref.basis);
+            });
+        });
+        const s = PF.buildProfitJournal(processRows(GLOBAL_IDS.flatMap((id) => withSource([id], 'billing_csv')))).summary;
+        expect(s.cents).toEqual({ charges: 83100, refunds: -3000, taxPassthrough: -1342, gross: 78758, fees: -3669, postage: -5250, cogs: -18800, net: 51039, residual: 0 });
+    });
+
+    test('CSV: postage_source is the last column and carries only the allowlisted key, never the raw string', () => {
+        expect(PF.CSV_HEADER[PF.CSV_HEADER.length - 1]).toBe('postage_source');
+        const raw = [line({ order_id: '#S1', actual_sale_price: 10, total: 10, actual_shipping_cost: 3, postage_source: '=HYPERLINK("http://evil")' })];
+        const csv = PF.buildCsv(PF.buildProfitJournal(processRows(raw)), null);
+        const row = csv.split('\r\n')[1];
+        expect(row.endsWith(',"unrecognised"')).toBe(true);
+        expect(csv).not.toMatch(/HYPERLINK|evil/);
+        expect(row.split(',').length).toBe(PF.CSV_HEADER.length);
+    });
+
+    test('an unknown source string renders "Source not recognised" in the X-Ray and never reaches the DOM', () => {
+        jest.useFakeTimers();
+        const hostile = '<img src=x onerror=alert(1)>billing_csv';
+        window.processedSalesDB = processRows([line({ order_id: '#SRC', actual_sale_price: 40, total: 40, cogs_at_sale: 5, actual_shipping_cost: 3, postage_source: hostile })]);
+        window.openProfitForensicz({ lens: 'net', trigger: document.body });
+        const dlg = document.getElementById('profitForensiczModal');
+        const rowEl = dlg.querySelector('tbody[data-pf-ref="rows"] tr.pf-row');
+        window.click_pfOpenXray(rowEl);
+        const titles = Array.from(dlg.querySelectorAll('[data-pf-ref="xr-entries"] li')).map((li) => li.title);
+        expect(titles).toContain('Label cost on file · Source not recognised');
+        expect(dlg.innerHTML).not.toContain('onerror');
+        expect(dlg.textContent).not.toContain(hostile);
+        expect(dlg.querySelectorAll('img').length).toBe(0);
+        dlg.close();
+        jest.useRealTimers();
+    });
+});
+
 // ---------- performance ----------
 describe('Performance (asserted at 3x the plan budget; measured values are reported)', () => {
     function synthetic(n) {

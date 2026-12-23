@@ -370,7 +370,8 @@ window.quantizeEngineMoney = function(x) {
  * Every processed row keeps its legacy fields and gains one additive key, `engineParts`
  * (v1): { v, cogsLine, cogsBasis, productSales, discount, shipCollected, taxCollected,
  * taxRefunded, exchangeCredit, concession, feeBasis, postageInNet, postageBasis,
- * isCarrier, carrierTier }. `engineParts` is NOT a database column; every DB writer must
+ * postageSource, isCarrier, carrierTier }. `postageSource` is the raw sales_ledger.postage_source
+ * (string or null); it is never rendered directly (PF maps it through a fixed label table). `engineParts` is NOT a database column; every DB writer must
  * strip it (see the CSV import blocklist in sales-module.js).
  *
  * Order-level money (fee, shipping/tax memo, exchange credit, refund concession) is
@@ -629,6 +630,11 @@ window.runForensicAccounting = function(rows) {
     const orderTaxRefunded = (orderConcession > 0 && orderTaxCollected > 0 && trueOrderCaptured > 0)
         ? q2(Math.min(orderTaxCollected, orderConcession * orderTaxCollected / trueOrderCaptured))
         : 0;
+    // Order-level (not row-level) "no label needed": postage_source 'not_required' on ANY row of the
+    // order turns a $0 postage row from 'Missing' into 'None', which suppresses the RED FLAG `nolabel`.
+    // A recorded cost > 0 always stays 'Recorded'. Arithmetic is unchanged. Before the column exists
+    // (migration 20261224010000 not applied) `postage_source` is undefined and this is always false.
+    const orderLabelNotRequired = rows.some(r => r.postage_source === 'not_required');
 
     processed.forEach((r, i) => {
         let isDonor = r.transaction_type === 'Pre-Ship Exchange' || r.transaction_type === 'Post-Ship Exchange' || r.transaction_type === 'Scrapped Exchange';
@@ -675,6 +681,7 @@ window.runForensicAccounting = function(rows) {
         if (isVoided) postageBasis = 'None';
         else if (r.actShipCost > 0) postageBasis = 'Recorded';
         else if (isDonor) postageBasis = 'None';
+        else if (orderLabelNotRequired) postageBasis = 'None'; // owner confirmed no label: not "Missing"
 
         r.engineParts = {
             v: 1,
@@ -690,6 +697,7 @@ window.runForensicAccounting = function(rows) {
             feeBasis: r.fee !== 0 ? 'Estimated' : 'None',
             postageInNet: isVoided ? 0 : q2(r.actShipCost),
             postageBasis: postageBasis,
+            postageSource: (typeof r.postage_source === 'string' && r.postage_source !== '') ? r.postage_source : null,
             isCarrier: isCarrier,
             carrierTier: isCarrier ? carrierTier : 0
         };
@@ -1665,4 +1673,219 @@ window.fetchAllSalesLedgerRows = async function(client) {
         return ia < ib ? 1 : -1;
     });
     return res;
+};
+
+// ==========================================
+// SHOPIFY BILLING CSV (label postage) - pure helpers
+// ==========================================
+// Used by window.change_handleShopifyBillingUpload (system-tools-module.js), which cannot be
+// loaded by Jest; these live here so tests/billing-import.test.js exercises the real code.
+// All money is integer cents, parsed from the STRING form of the amount (never parseFloat * 100).
+// Dollars appear only at the boundary, through window.quantizeEngineMoney.
+// Plan: docs/plans/feat-label-cost-source-1.md (sections 2.3 and 4, Batch 1).
+
+/** Largest single label charge accepted from a Billing CSV row ($500.00); anything above is a typo. */
+window.BILLING_LABEL_MAX_CENTS = 50000;
+
+/**
+ * Strict dollar-amount parser. Accepts `9.11`, `$9.11`, `9.11 USD`, `1,234.56` (and the numeric
+ * cells SheetJS produces for them). Rejects empty, non-numeric, zero, negative, parentheses-negative,
+ * more than 2 decimals and anything above the cap, each with a reason string (owner Q-9).
+ * @param {string|number} raw - Cell value.
+ * @param {{maxCents?: number}} [opts]
+ * @returns {{ok: boolean, cents: number, reason: string}}
+ */
+window.parseBillingAmountCents = function(raw, opts = {}) {
+    const maxCents = opts.maxCents || window.BILLING_LABEL_MAX_CENTS;
+    const fail = (reason) => ({ ok: false, cents: 0, reason });
+    if (raw === null || raw === undefined) return fail('empty amount');
+    if (typeof raw === 'number' && !isFinite(raw)) return fail('amount is not a number');
+    let s = String(raw).trim();
+    if (s === '') return fail('empty amount');
+    if (/^\(.*\)$/.test(s)) return fail('negative amount (parentheses); credits are reported, never stored');
+    if (/^-/.test(s) || /^\$\s*-/.test(s)) return fail('negative amount; credits are reported, never stored');
+    s = s.replace(/^\$\s*/, '').replace(/\s*usd$/i, '');
+    if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+    if (/^\d+\.\d{3,}$/.test(s)) return fail('more than 2 decimals');
+    const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(s);
+    if (!m) return fail('amount is not a number');
+    const cents = Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0'));
+    if (cents === 0) return fail('zero amount');
+    if (cents > maxCents) return fail(`amount above the $${(maxCents / 100).toFixed(2)} cap`);
+    return { ok: true, cents, reason: '' };
+};
+
+/**
+ * Finds the three Billing CSV columns the importer needs. Matching is trimmed and case-insensitive,
+ * so both known spellings ("Charge category" / "Charge Category") work. A missing column produces
+ * a specific error listing the headers that WERE found (fail closed on a renamed export).
+ * @param {Array<Object>} rows - SheetJS sheet_to_json output.
+ * @returns {{ok: boolean, categoryKey: string, orderKey: string, amountKey: string, headersFound: string[], missing: string[], error: string}}
+ */
+window.detectBillingCsvHeaders = function(rows) {
+    const found = [];
+    const seen = new Set();
+    (Array.isArray(rows) ? rows : []).forEach(row => {
+        if (!row || typeof row !== 'object') return;
+        Object.keys(row).forEach(k => { if (!seen.has(k)) { seen.add(k); found.push(k); } });
+    });
+    const pick = (name) => found.find(k => String(k).trim().toLowerCase() === name) || '';
+    const categoryKey = pick('charge category');
+    const orderKey = pick('order');
+    const amountKey = pick('amount');
+    const missing = [];
+    if (!categoryKey) missing.push('Charge category');
+    if (!orderKey) missing.push('Order');
+    if (!amountKey) missing.push('Amount');
+    const error = missing.length
+        ? `Billing CSV is missing required column(s): ${missing.join(', ')}. Headers found: ${found.length ? found.join(', ') : '(none)'}`
+        : '';
+    return { ok: missing.length === 0, categoryKey, orderKey, amountKey, headersFound: found, missing, error };
+};
+
+/**
+ * Normalizes Billing CSV rows into label charges. A row is a label charge when its category
+ * contains "shipping" or "label", or is exactly "return". The order tag is trimmed, reduced to its
+ * base ("#1055-F1" -> "#1055") and must then match /^#\d+$/ before it can reach a query.
+ * @param {Array<Object>} rows - SheetJS sheet_to_json output.
+ * @param {{categoryKey: string, orderKey: string, amountKey: string}} headers - from detectBillingCsvHeaders.
+ * @returns {{charges: Array<{rowNum: number, orderId: string, cents: number}>, rejected: Array<{rowNum: number, order: string, reason: string}>, skippedNoOrder: Array<{rowNum: number}>, ignoredNonLabel: number}}
+ */
+window.normalizeBillingCharges = function(rows, headers) {
+    const out = { charges: [], rejected: [], skippedNoOrder: [], ignoredNonLabel: 0 };
+    (Array.isArray(rows) ? rows : []).forEach((row, i) => {
+        const rowNum = i + 2; // spreadsheet row number (row 1 is the header)
+        const cell = (k) => (row && k && row[k] !== undefined && row[k] !== null) ? row[k] : '';
+        const cType = String(cell(headers.categoryKey)).toLowerCase().trim();
+        const isLabelCharge = cType.includes('shipping') || cType.includes('label') || cType === 'return';
+        if (!isLabelCharge) { out.ignoredNonLabel++; return; }
+        const orderTag = String(cell(headers.orderKey)).trim();
+        if (!orderTag.startsWith('#')) { out.skippedNoOrder.push({ rowNum }); return; }
+        const orderId = orderTag.split('-')[0].trim();
+        if (!/^#\d+$/.test(orderId)) {
+            out.rejected.push({ rowNum, order: orderTag.slice(0, 40), reason: 'order tag is not #<digits>' });
+            return;
+        }
+        const amt = window.parseBillingAmountCents(cell(headers.amountKey));
+        if (!amt.ok) { out.rejected.push({ rowNum, order: orderId, reason: amt.reason }); return; }
+        out.charges.push({ rowNum, orderId, cents: amt.cents });
+    });
+    return out;
+};
+
+/**
+ * Builds the importer's update plan. Per order, label charges are sorted (largest first, then CSV
+ * row) and handed one per ledger row in `id` order; extra labels are pooled into the FIRST row and
+ * rows left without a label are set to 0 so a stale value cannot double count (plan F-A). Both
+ * sorts make the plan identical for any CSV or ledger row order, so a re-import is a no-op.
+ * `sourceStampIds` lists only the rows that receive a cost > 0: zeroed siblings never carry a
+ * source (plan F-B). Batch 1 does not write any source; Batch 2 stamps `billing_csv` on these ids.
+ * @param {{charges: Array, rejected?: Array, skippedNoOrder?: Array}} normalized - from normalizeBillingCharges.
+ * @param {Array<{id: string, order_id: string, actual_shipping_cost: (number|null)}>} ledgerRows
+ * @returns {{updates: Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number}>, rejected: Array, skippedNoOrder: Array, unmatchedInLedger: Array<{orderId: string, cents: number, labels: number}>, sourceStampIds: string[], matchedOrders: number, totalCents: number, unchangedCount: number}}
+ */
+window.buildBillingImportPlan = function(normalized, ledgerRows) {
+    const q2 = window.quantizeEngineMoney;
+    const charges = (normalized && Array.isArray(normalized.charges)) ? normalized.charges : [];
+    const costQueue = new Map(); // Map, not {}: order ids are data
+    charges.forEach(c => {
+        if (!costQueue.has(c.orderId)) costQueue.set(c.orderId, []);
+        costQueue.get(c.orderId).push(c);
+    });
+    costQueue.forEach(list => list.sort((a, b) => (b.cents - a.cents) || (a.rowNum - b.rowNum)));
+
+    const rowsByOrder = new Map();
+    (Array.isArray(ledgerRows) ? ledgerRows : []).forEach(lr => {
+        if (!lr || !costQueue.has(lr.order_id)) return;
+        if (!rowsByOrder.has(lr.order_id)) rowsByOrder.set(lr.order_id, []);
+        rowsByOrder.get(lr.order_id).push(lr);
+    });
+
+    const updates = [];
+    const sourceStampIds = [];
+    const unmatchedInLedger = [];
+    let totalCents = 0;
+    let unchangedCount = 0;
+    const orderIds = Array.from(costQueue.keys()).sort((a, b) => (a.length - b.length) || (a < b ? -1 : (a > b ? 1 : 0)));
+    orderIds.forEach(orderId => {
+        const queue = costQueue.get(orderId);
+        const rows = (rowsByOrder.get(orderId) || []).slice().sort((a, b) => {
+            const ia = String(a.id); const ib = String(b.id);
+            return ia < ib ? -1 : (ia > ib ? 1 : 0);
+        });
+        const orderCents = queue.reduce((s, c) => s + c.cents, 0);
+        if (rows.length === 0) {
+            unmatchedInLedger.push({ orderId, cents: orderCents, labels: queue.length });
+            return;
+        }
+        const rowCents = rows.map((_r, i) => (i < queue.length ? queue[i].cents : 0));
+        for (let k = rows.length; k < queue.length; k++) rowCents[0] += queue[k].cents; // pool extras into the first row
+        rows.forEach((lr, i) => {
+            const oldCost = q2(lr.actual_shipping_cost);
+            const newCost = q2(rowCents[i] / 100);
+            if (newCost === oldCost) unchangedCount++;
+            if (rowCents[i] > 0) sourceStampIds.push(lr.id);
+            updates.push({ id: lr.id, order_id: lr.order_id, actual_shipping_cost: newCost, old_shipping_cost: oldCost });
+        });
+        totalCents += orderCents;
+    });
+    return {
+        updates,
+        rejected: (normalized && normalized.rejected) || [],
+        skippedNoOrder: (normalized && normalized.skippedNoOrder) || [],
+        unmatchedInLedger,
+        sourceStampIds,
+        matchedOrders: orderIds.length - unmatchedInLedger.length,
+        totalCents,
+        unchangedCount
+    };
+};
+
+/**
+ * Loads the ledger rows the importer may touch: order ids are de-duplicated, re-validated against
+ * /^#\d+$/, sent in chunks (default 100 per request, no URL-length risk) and every chunk is keyset
+ * paged on `id` (no 1,000-row cap). Any page error returns `{ data: null, error }`, never a partial set.
+ * Selects only columns that exist today (no postage_source before migration 20261224010000).
+ * @param {Object} client - Supabase client.
+ * @param {string[]} orderIds
+ * @param {{chunkSize?: number, pageSize?: number}} [opts]
+ * @returns {Promise<{data: (Array|null), error: *}>}
+ */
+window.fetchBillingLedgerRows = async function(client, orderIds, opts = {}) {
+    if (!client) return { data: null, error: new Error('Supabase client unavailable') };
+    const chunkSize = opts.chunkSize || 100;
+    const pageSize = opts.pageSize || 1000;
+    const ids = Array.from(new Set((Array.isArray(orderIds) ? orderIds : []).filter(id => typeof id === 'string' && /^#\d+$/.test(id))));
+    const all = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+        const chunk = ids.slice(i, i + chunkSize);
+        const res = await window.fetchAllRowsByKeyset((afterKey, size) => {
+            let q = client.from('sales_ledger').select('id, order_id, actual_shipping_cost').in('order_id', chunk);
+            if (afterKey !== null) q = q.gt('id', afterKey);
+            return q.order('id', { ascending: true }).limit(size);
+        }, { pageSize, maxPages: 1000, key: 'id' });
+        if (res.error || !res.data) return { data: null, error: res.error || new Error('Ledger lookup failed') };
+        res.data.forEach(r => all.push(r));
+    }
+    return { data: all, error: null };
+};
+
+/**
+ * Rollback CSV for a Billing import (downloaded before the first write): id, order_id, old and new
+ * cost. Text cells starting with = + - @ (or full-width), tab or CR get a leading quote; no hash columns.
+ * @param {Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number}>} updates
+ * @returns {string} CRLF-separated CSV text.
+ */
+window.buildBillingRollbackCsv = function(updates) {
+    const text = (v) => {
+        const s = (v === null || v === undefined) ? '' : String(v);
+        const guarded = /^\s*[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]/.test(s) ? "'" + s : s;
+        return '"' + guarded.replace(/"/g, '""') + '"';
+    };
+    const money = (v) => window.quantizeEngineMoney(v).toFixed(2);
+    const lines = ['"id","order_id","old_actual_shipping_cost","new_actual_shipping_cost"'];
+    (Array.isArray(updates) ? updates : []).forEach(u => {
+        lines.push([text(u.id), text(u.order_id), money(u.old_shipping_cost), money(u.actual_shipping_cost)].join(','));
+    });
+    return lines.join('\r\n');
 };
