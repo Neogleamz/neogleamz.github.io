@@ -56,6 +56,59 @@ async function verifyShopifyWebhook(rawBuffer: ArrayBuffer, hmacHeader: string, 
 const isUuid = (s: any) =>
     typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
+// --- LABEL TAG PARSER (BEGIN) ---
+// tests/webhook-label-tags.test.js extracts and evaluates this exact block, so keep it
+// self-contained: no imports, no outer variables, and only `: string` / `: string[]` annotations.
+const LABEL_TAG_MAX_CENTS = 50000; // $500.00: a single label above this is a typo, never stored
+
+/**
+ * Sums every "Label:" / "Cost:" postage tag on a Shopify order, in integer cents (owner Q-5).
+ * - The keyword must START a tag (Shopify tags are comma-separated), so "Relabel: 3" never matches.
+ * - The amount is parsed as a string ("4.55", "$4.55", "4.5", "6", "4.55 USD"), never parseFloat.
+ * - Every distinct amount is summed: a second tag is a second (or return) label.
+ * - The same amount retyped under the same keyword ("Label: 4.55" and "label: $4.55") counts ONCE.
+ *   A genuine second label at the identical price is recorded with the other keyword ("Cost: 4.55").
+ * - Zero, negative, non-numeric, more than 2 decimals, trailing text, or above the cap is rejected
+ *   with a console.warn (never silent) and contributes nothing (owner Q-9).
+ * @returns {{cents: number, rejected: string[]}} Summed cents and the rejected tags (for logs only).
+ */
+function parseLabelTagCents(tagsStr: string) {
+    const rejected: string[] = [];
+    const seen = new Set();
+    let cents = 0;
+    String(tagsStr ?? '').split(',').forEach((rawTag) => {
+        const tag = rawTag.trim();
+        const kw = /^(label|cost)\s*:\s*(.*)$/i.exec(tag);
+        if (!kw) return;
+        const amt = /^\$?\s*(\d{1,6})(?:\.(\d{1,2}))?(?:\s*usd)?$/i.exec(kw[2].trim());
+        if (!amt) {
+            rejected.push(tag);
+            console.warn(`[LabelTag] Rejected "${tag}": amount is not a plain dollar value (max 2 decimals).`);
+            return;
+        }
+        const tagCents = Number(amt[1]) * 100 + Number((amt[2] || '').padEnd(2, '0'));
+        if (!(tagCents > 0)) {
+            rejected.push(tag);
+            console.warn(`[LabelTag] Rejected "${tag}": amount must be greater than zero.`);
+            return;
+        }
+        if (tagCents > LABEL_TAG_MAX_CENTS) {
+            rejected.push(tag);
+            console.warn(`[LabelTag] Rejected "${tag}": amount is above the ${LABEL_TAG_MAX_CENTS / 100} dollar cap.`);
+            return;
+        }
+        const dedupeKey = kw[1].toLowerCase() + ':' + tagCents;
+        if (seen.has(dedupeKey)) {
+            console.warn(`[LabelTag] "${tag}" repeats an amount already counted under the same keyword; counted once.`);
+            return;
+        }
+        seen.add(dedupeKey);
+        cents += tagCents;
+    });
+    return { cents, rejected };
+}
+// --- LABEL TAG PARSER (END) ---
+
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -387,12 +440,10 @@ serve(async (req: Request) => {
       // Shopify tags are a comma-separated string
       const tagsStr = String(order.tags || "");
       
-      // Extract Label Cost (e.g. "Label: 4.55" or "Label: $5.00")
-      let tagShippingCost = 0;
-      const costMatch = tagsStr.match(/Label:\s*\$?(\d+(?:\.\d{1,2})?)/i);
-      if (costMatch && costMatch[1]) {
-          tagShippingCost = parseFloat(costMatch[1]);
-      }
+      // Extract Label Cost: sum of every "Label:" / "Cost:" tag, parsed in integer cents
+      // (e.g. "Label: 4.55, Cost: $5.00" -> 9.55). Converted to dollars once, here.
+      const labelTag = parseLabelTagCents(tagsStr);
+      const tagShippingCost = labelTag.cents / 100;
 
       // Extract Transaction Type (e.g. "Type: Warranty", "Type: Gift", "Type: Pre-Ship Exchange")
       let tagTransactionType: string | null = null;

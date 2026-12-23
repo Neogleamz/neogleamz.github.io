@@ -70,6 +70,29 @@
         residual: 'Engine net minus the journal lines above'
     });
 
+    /**
+     * sales_ledger.postage_source -> display text. The raw database string is NEVER rendered: an
+     * allowed value maps to fixed text here, NULL/undefined to "Source not recorded", anything else
+     * to "Source not recognised" (migration 20261224010000, plan feat-label-cost-source-1.md 2.5).
+     */
+    const POSTAGE_SOURCE_LABEL = Object.freeze({
+        label_tag: 'Source: Shopify order tag', billing_csv: 'Source: Shopify Billing CSV', manual: 'Source: entered by hand',
+        etsy_statement: 'Source: Etsy statement', not_required: 'Source: no label needed'
+    });
+    const POSTAGE_SOURCE_NONE = 'Source not recorded';
+    const POSTAGE_SOURCE_UNKNOWN = 'Source not recognised';
+    /** Allowlisted key for a raw source: an allowed value, 'not_recorded' (NULL) or 'unrecognised'. */
+    function postageSourceKey(src) {
+        if (src === null || src === undefined || src === '') return 'not_recorded';
+        const s = String(src);
+        return Object.prototype.hasOwnProperty.call(POSTAGE_SOURCE_LABEL, s) ? s : 'unrecognised';
+    }
+    /** Fixed display text for a key returned by postageSourceKey(). */
+    function postageSourceText(key) {
+        if (Object.prototype.hasOwnProperty.call(POSTAGE_SOURCE_LABEL, key)) return POSTAGE_SOURCE_LABEL[key];
+        return key === 'not_recorded' ? POSTAGE_SOURCE_NONE : POSTAGE_SOURCE_UNKNOWN;
+    }
+
     const BASIS_ATTR = Object.freeze({
         'Snapshot': 'snapshot', 'Live fallback': 'fallback', 'Mixed': 'fallback', 'Estimated': 'estimated',
         'Recorded': 'recorded', 'Missing': 'missing', 'Engine': 'engine', 'Pass-through': 'passthrough',
@@ -115,7 +138,7 @@
     const CENT_KEYS = Object.freeze(['charges', 'refunds', 'taxPassthrough', 'gross', 'fees', 'postage', 'cogs', 'net', 'residual']);
     const EMPTY_PARTS = Object.freeze({
         productSales: 0, discount: 0, shipCollected: 0, taxCollected: 0, taxRefunded: 0, exchangeCredit: 0,
-        concession: 0, postageInNet: 0, postageBasis: 'None', cogsBasis: 'None', isCarrier: false
+        concession: 0, postageInNet: 0, postageBasis: 'None', postageSource: null, cogsBasis: 'None', isCarrier: false
     });
 
     // ---------------------------------------------------------------------------------
@@ -200,7 +223,7 @@
             idx: idx, orderId: orderId, date: '', dateKey: 0, month: '', channel: 'web',
             typeKeys: [], lineCount: rows.length, unitsKept: 0,
             cents: emptyCents(), engineNetCents: 0,
-            basis: { fees: 'None', postage: 'None', cogs: 'None' },
+            basis: { fees: 'None', postage: 'None', cogs: 'None' }, postageSource: '',
             flags: [], lines: [], searchBlob: '',
             taxCollectedCents: 0, cogsSnapshotCents: 0, cogsFallbackCents: 0, actualInputs: false, refundCount: 0
         };
@@ -250,7 +273,7 @@
             const recipe = String(r.internal_recipe_name === null || r.internal_recipe_name === undefined ? '' : r.internal_recipe_name);
             skus.push(sku); recipes.push(recipe);
             order.lines.push({ sku: sku, recipe: recipe, qty: qty, type: tKey, cogsCents: rowCogs, cogsBasis: cogsBasis, revenueCents: ps - disc });
-            lineEntries.push({ lineIdx: li, ps: ps, disc: disc, post: rowPost, cogs: rowCogs, cogsBasis: cogsBasis, postBasis: ep.postageBasis });
+            lineEntries.push({ lineIdx: li, ps: ps, disc: disc, post: rowPost, cogs: rowCogs, cogsBasis: cogsBasis, postBasis: ep.postageBasis, postSourceKey: postageSourceKey(ep.postageSource) });
         }
 
         const head = carrierRow || rows[0] || {};
@@ -279,6 +302,12 @@
         order.basis.fees = fee !== 0 ? 'Estimated' : 'None';
         order.basis.postage = postage !== 0 ? 'Recorded' : (noLabel ? 'Missing' : 'None');
         order.basis.cogs = cogsBases.size === 0 ? 'None' : (cogsBases.size === 1 ? Array.from(cogsBases)[0] : 'Mixed');
+        // Order-level postage source (allowlisted key only): the source of the rows that carry postage,
+        // 'mixed' when they disagree, 'not_required' for a confirmed no-label order, '' when nothing applies.
+        const postSources = new Set();
+        lineEntries.forEach(function (e) { if (e.post !== 0) postSources.add(e.postSourceKey); });
+        if (postSources.size === 0) order.postageSource = lineEntries.some(function (e) { return e.postSourceKey === 'not_required'; }) ? 'not_required' : '';
+        else order.postageSource = postSources.size === 1 ? Array.from(postSources)[0] : 'mixed';
 
         if (engineNet < 0) order.flags.push('lost');
         if (residual !== 0) order.flags.push('noreconcile');
@@ -301,7 +330,7 @@
         if (taxPass !== 0) push(-1, 'TAX_PASSTHROUGH', taxPass, 'Pass-through', NOTES.none);
         if (fees !== 0) push(-1, 'PROCESSING_FEES', fees, 'Estimated', NOTES.estimate);
         lineEntries.forEach(function (e) {
-            if (e.post !== 0) push(e.lineIdx, 'LABEL_POSTAGE', 0 - e.post, 'Recorded', NOTES.recorded);
+            if (e.post !== 0) push(e.lineIdx, 'LABEL_POSTAGE', 0 - e.post, 'Recorded', NOTES.recorded + ' · ' + postageSourceText(e.postSourceKey));
         });
         if (noLabel) push(-1, 'LABEL_POSTAGE', 0, 'Missing', NOTES.missing);
         lineEntries.forEach(function (e) {
@@ -462,7 +491,7 @@
     // CSV builder (kept behind PF_EXPORT_ENABLED; unit-tested)
     // ---------------------------------------------------------------------------------
 
-    const CSV_HEADER = Object.freeze(['order_id', 'date', 'channel', 'types', 'units_kept', 'charges', 'refunds', 'tax_passthrough', 'gross_ex_tax', 'fees', 'fee_basis', 'postage', 'postage_basis', 'cogs', 'cogs_basis', 'net', 'residual', 'flags']);
+    const CSV_HEADER = Object.freeze(['order_id', 'date', 'channel', 'types', 'units_kept', 'charges', 'refunds', 'tax_passthrough', 'gross_ex_tax', 'fees', 'fee_basis', 'postage', 'postage_basis', 'cogs', 'cogs_basis', 'net', 'residual', 'flags', 'postage_source']);
     /** Finite numbers stay numeric, numeric strings pass, formula prefixes get a leading quote. */
     function csvCell(v) {
         if (typeof v === 'number') return isFinite(v) ? v.toFixed(2) : '';
@@ -483,7 +512,8 @@
                 o.orderId, o.date, CHANNEL_LABEL[o.channel], o.typeKeys.join(' | '), String(o.unitsKept),
                 money(o.cents.charges), money(o.cents.refunds), money(o.cents.taxPassthrough), money(o.cents.gross),
                 money(o.cents.fees), o.basis.fees, money(o.cents.postage), o.basis.postage,
-                money(o.cents.cogs), o.basis.cogs, money(o.cents.net), money(o.cents.residual), o.flags.join(' | ')
+                money(o.cents.cogs), o.basis.cogs, money(o.cents.net), money(o.cents.residual), o.flags.join(' | '),
+                o.postageSource // allowlisted key from postageSourceKey(), never the raw database string
             ].map(csvCell).join(','));
         }
         return lines.join('\r\n');
@@ -1737,6 +1767,8 @@
         fmtCents: fmtCents,
         BUCKETS: BUCKETS,
         CSV_HEADER: CSV_HEADER,
+        postageSourceKey: postageSourceKey,
+        postageSourceText: postageSourceText,
         lastBuildMs: function () { return lastBuildMs; }
     };
 })();

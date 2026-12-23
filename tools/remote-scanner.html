@@ -575,6 +575,13 @@
         #scanner-beep, canvas {
             display: none;
         }
+        /* Close Portal button: background + hover (moved out of inline style) */
+        [data-click="rt_closePortal"] {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        [data-click="rt_closePortal"]:hover {
+            background: rgba(255, 255, 255, 0.15);
+        }
     </style>
 </head>
 <body>
@@ -614,9 +621,9 @@
         <div id="mobileCockpitCard" class="cockpit-card" style="display: none; height: auto; overflow-y: visible; padding-top: 0; margin-top: 10px;">
             <!-- Tabs Header -->
             <div style="display: flex; gap: 4px; padding: 15px 0; border-bottom: 1px solid rgba(255,255,255,0.05); position: sticky; top: 0; background: rgba(7, 11, 19, 0.95); z-index: 10;">
-                <div id="mobileTab_audit" class="audit-tab active" onclick="switchMobileTab('audit')">📦 Physical Audit</div>
-                <div id="mobileTab_planning" class="audit-tab inactive" onclick="switchMobileTab('planning')">📈 Planning</div>
-                <div id="mobileTab_history" class="audit-tab inactive" onclick="switchMobileTab('history')">📜 History</div>
+                <div id="mobileTab_audit" class="audit-tab active" data-click="rt_switchTab" data-tab="audit">📦 Physical Audit</div>
+                <div id="mobileTab_planning" class="audit-tab inactive" data-click="rt_switchTab" data-tab="planning">📈 Planning</div>
+                <div id="mobileTab_history" class="audit-tab inactive" data-click="rt_switchTab" data-tab="history">📜 History</div>
             </div>
 
             <div style="display: flex; align-items: center; gap: 10px; margin-top: 15px;">
@@ -660,8 +667,8 @@
             <div style="margin-top: 15px;">
                 <div style="font-size: 10px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; margin-bottom: 8px;">Select Audit Mode:</div>
                 <div style="display: flex; gap: 6px;">
-                    <button type="button" id="mobileModeBtn_delta" onclick="switchMobileAuditMode('delta')" class="mode-btn active" style="flex: 1;">MODE 1: QUICK DELTA</button>
-                    <button type="button" id="mobileModeBtn_reconciliation" onclick="switchMobileAuditMode('reconciliation')" class="mode-btn inactive" style="flex: 1;">MODE 2: RECONCILIATION</button>
+                    <button type="button" id="mobileModeBtn_delta" data-click="rt_switchMode" data-mode="delta" class="mode-btn active" style="flex: 1;">MODE 1: QUICK DELTA</button>
+                    <button type="button" id="mobileModeBtn_reconciliation" data-click="rt_switchMode" data-mode="reconciliation" class="mode-btn inactive" style="flex: 1;">MODE 2: RECONCILIATION</button>
                 </div>
             </div>
 
@@ -670,10 +677,10 @@
                 <div>
                     <label style="font-size: 11px; font-weight: 800; color: var(--text-main); text-transform: uppercase;">1. Enter Quick Delta Offset:</label>
                     <div style="display: flex; align-items: stretch; gap: 8px; margin-top: 8px;">
-                        <input type="number" id="ccMobileDeltaInput" placeholder="Enter offset (e.g. +2, -5)..." class="manual-input" style="flex: 1; text-align: left;" oninput="syncMobileDeltaValuation()">
+                        <input type="number" id="ccMobileDeltaInput" placeholder="Enter offset (e.g. +2, -5)..." class="manual-input" style="flex: 1; text-align: left;" data-input="rt_syncDelta">
                         <div style="display: flex; gap: 4px; flex-shrink: 0;">
-                            <button type="button" onclick="decrementMobileDelta()" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">-</button>
-                            <button type="button" onclick="incrementMobileDelta()" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">+</button>
+                            <button type="button" data-click="rt_deltaDec" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">-</button>
+                            <button type="button" data-click="rt_deltaInc" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">+</button>
                         </div>
                     </div>
                     <div style="font-size: 9px; color: var(--text-muted); margin-top: 6px;">Directly enter positive or negative adjustment values to calibrate the stock level.</div>
@@ -700,10 +707,10 @@
                 <div>
                     <label style="font-size: 11px; font-weight: 800; color: var(--text-main); text-transform: uppercase;">1. Enter Physical Count:</label>
                     <div style="display: flex; align-items: stretch; gap: 8px; margin-top: 8px;">
-                        <input type="number" id="ccMobileCountInput" placeholder="Absolute physical quantity..." class="manual-input" style="flex: 1; text-align: left;" oninput="syncMobileReconciliationValuation()">
+                        <input type="number" id="ccMobileCountInput" placeholder="Absolute physical quantity..." class="manual-input" style="flex: 1; text-align: left;" data-input="rt_syncCount">
                         <div style="display: flex; gap: 4px; flex-shrink: 0;">
-                            <button type="button" onclick="decrementMobileCount()" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">-</button>
-                            <button type="button" onclick="incrementMobileCount()" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">+</button>
+                            <button type="button" data-click="rt_countDec" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">-</button>
+                            <button type="button" data-click="rt_countInc" style="width:45px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.4); color:#fff; font-size:20px; font-weight:bold; cursor:pointer;">+</button>
                         </div>
                     </div>
                 </div>
@@ -755,7 +762,7 @@
                         <span style="font-size:11px; font-weight:bold; color:var(--text-muted); text-transform:uppercase;">Safety Stock (Min Target):</span>
                         <span id="mobileMinValPreview" style="font-family:monospace; font-size:14px; font-weight:900; color:#f97316;">0.00</span>
                     </div>
-                    <input type="range" min="0" max="250" step="1" id="mobileMinSlider" style="width:100%; accent-color:#f97316; margin-bottom:8px;" oninput="updateMobileRopPreview()">
+                    <input type="range" min="0" max="250" step="1" id="mobileMinSlider" style="width:100%; accent-color:#f97316; margin-bottom:8px;" data-input="rt_ropPreview">
                 </div>
                 
                 <div style="display:flex; flex-direction:column; gap:5px;">
@@ -763,7 +770,7 @@
                         <span style="font-size:11px; font-weight:bold; color:var(--text-muted); text-transform:uppercase;">Lead Time (Days):</span>
                         <span id="mobileLeadValPreview" style="font-family:monospace; font-size:14px; font-weight:900; color:#14b8a6;">0 days</span>
                     </div>
-                    <input type="range" min="1" max="60" step="1" id="mobileLeadSlider" style="width:100%; accent-color:#14b8a6; margin-bottom:8px;" oninput="updateMobileRopPreview()">
+                    <input type="range" min="1" max="60" step="1" id="mobileLeadSlider" style="width:100%; accent-color:#14b8a6; margin-bottom:8px;" data-input="rt_ropPreview">
                 </div>
                 
                 <div style="background:rgba(0,0,0,0.4); border:1px solid var(--border-glass); border-radius:8px; padding:10px; display:grid; grid-template-columns:1fr 1fr; gap:10px; text-align:center;">
@@ -823,7 +830,7 @@
         <div id="overlayEmoji" style="font-size: 64px; animation: pop-in 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;">🎉</div>
         <div id="overlayTitle" style="font-size: 24px; font-weight: 900; background: linear-gradient(135deg, #fff 30%, var(--success) 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; text-transform: uppercase; letter-spacing: 1px; text-shadow: 0 0 15px rgba(16, 185, 129, 0.4);">Count Synchronized!</div>
         <div id="overlayDesc" style="font-size: 13px; color: var(--text-muted); max-width: 280px; line-height: 1.6;">Your cycle count entries have been cleanly recorded. You can safely close this browser window now!</div>
-        <button onclick="window.close()" style="margin-top: 15px; padding: 12px 24px; border-radius: 30px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.05); color: #fff; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.15)'" onmouseout="this.style.background='rgba(255,255,255,0.05)'">Close Portal</button>
+        <button data-click="rt_closePortal" style="margin-top: 15px; padding: 12px 24px; border-radius: 30px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; border: 1px solid rgba(255, 255, 255, 0.2); color: #fff; cursor: pointer; transition: all 0.2s;">Close Portal</button>
     </div>
 
     <!-- Hidden audio chirp fallback -->
@@ -1692,6 +1699,44 @@
         window.addEventListener('DOMContentLoaded', () => {
             initSyncBridge();
         });
+
+        // Delegated click/input wiring (replaces inline handlers; page-local rt_ tokens, fixed dispatch)
+        document.addEventListener('click', (e) => {
+            if (!(e.target instanceof Element)) return;
+            const el = e.target.closest('[data-click]');
+            if (!el) return;
+            switch (el.getAttribute('data-click')) {
+                case 'rt_switchTab': {
+                    const tab = el.getAttribute('data-tab');
+                    if (tab === 'audit' || tab === 'planning' || tab === 'history') switchMobileTab(tab);
+                    break;
+                }
+                case 'rt_switchMode': {
+                    const mode = el.getAttribute('data-mode');
+                    if (mode === 'delta' || mode === 'reconciliation') switchMobileAuditMode(mode);
+                    break;
+                }
+                case 'rt_deltaDec': decrementMobileDelta(); break;
+                case 'rt_deltaInc': incrementMobileDelta(); break;
+                case 'rt_countDec': decrementMobileCount(); break;
+                case 'rt_countInc': incrementMobileCount(); break;
+                case 'rt_closePortal': window.close(); break;
+                default: break;
+            }
+        });
+
+        document.addEventListener('input', (e) => {
+            if (!(e.target instanceof Element)) return;
+            const el = e.target.closest('[data-input]');
+            if (!el) return;
+            switch (el.getAttribute('data-input')) {
+                case 'rt_syncDelta': syncMobileDeltaValuation(); break;
+                case 'rt_syncCount': syncMobileReconciliationValuation(); break;
+                case 'rt_ropPreview': updateMobileRopPreview(); break;
+                default: break;
+            }
+        });
+
     </script>
 </body>
 </html>
