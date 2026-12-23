@@ -15,19 +15,41 @@ This document acts as the permanent, living task tracker integrated directly wit
 > * **🟡 P2 Medium Priority:** UI enhancements, workflow automations, and quality-of-life updates.
 > * **🟢 P3 Backlog:** Approved ideas and long-term targets pending active development.
 ### 🔴 P0 Critical (Blockers & Hotfixes)
-*Clean sweep — all P0 blockers/hotfixes successfully completed and archived!* ✅
+### Target: `main`
+**Epic: PDF/Media Link URL-Scheme Guard (branch `fix/click-openpdf-scheme-check`)**
+*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
+
+- [ ] `fix/click-openpdf-scheme-check` : **PDF/Media Link URL-Scheme Guard** - Security HIGH: `click_openPdf`/`openVideo`/`openImage` (delegator), the Packerz media/thumbnail opens and `openMediaModal` open a `data-url` value with no URL-scheme validation. Add a shared https-only guard in the engine (`parseSafeMediaUrl`/`openSafeUrl`), fail closed with a static in-app toast, null-check pop-ups. Verified link origins (Supabase `sop-media`, Google Drive, SharePoint) are all absolute https, so legitimate links keep working. 7 owner decisions with safe defaults. (Plan: [docs/plans/fix-click-openpdf-scheme-check.md](../docs/plans/fix-click-openpdf-scheme-check.md)) [Files: assets/js/neogleamz-engine.js, assets/js/system-event-delegator.js, assets/js/packerz-module.js, assets/js/production-module.js, tests/url-scheme-guard.test.js]
 
 ### 🟢 P3 Backlog (Ideas & Sandbox)
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
 
 ### 🟠 P1 High Priority (Active Epics)
-*Clean sweep — all P1 epics successfully completed and archived!* ✅
+### Target: `main`
+**Epic: Label-Cost Source Fix (missing postage since 2026-06-05) (branch `feat/label-cost-source`)**
+*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
+
+- [ ] `feat/label-cost-source` : **Label-Cost Source Fix (missing postage since 2026-06-05)** - About 40 of 71 revenue orders carry $0 label postage (every order since 2026-06-05 plus all Etsy orders), overstating net profit by roughly $364. Phase 0 is a read-only root-cause check (likeliest: the manual `Label:` tag / Billing CSV step lapsed; rule out a lapsed `orders/updated` webhook or a stale deployed webhook). Fix: harden the Billing CSV importer and the tag parser, add a `postage_source` basis column (migration via SQL Editor BEFORE any webhook deploy), backfill from owner CSVs. *Blocked on Q-D (what changed around 06-05) and owner-supplied Billing CSVs.* (Plan: [docs/plans/feat-label-cost-source.md](../docs/plans/feat-label-cost-source.md)) [Files: supabase/migrations/<timestamp>_add_sales_ledger_postage_source.sql, supabase/functions/shopify-webhook/index.ts, assets/js/system-tools-module.js, assets/js/neogleamz-engine.js, assets/js/profit-forensicz-module.js, types/types.ts, tests/billing-import.test.js, tests/profit-journal.test.js, tools/SK8Lytz_App_Master_Reference.md]
+
+### Target: `main`
+**Epic: Real Processing Fees & Exact Refunded Tax (branch `feat/real-fees-and-exact-refunded-tax`)**
+*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
+
+- [ ] `feat/real-fees-and-exact-refunded-tax` : **Real Processing Fees & Exact Refunded Tax** - Discovery Mode. Every fee is an estimate today and `actual_payout` is a webhook estimate. Use Shopify order-transaction fees (already queried by the backfill script, then discarded), add `fee_source` and `refunded_tax` columns, stop the webhook overwriting real payouts, add an effective-dated `channel_fee_rates` table (seeded with today's constants, so nothing moves on deploy) and eBay/Etsy/TikTok report importers. Exact refunded tax (Block B) can ship first. Step 0 is a gated read-only spike. *Blocked on Q-C (eBay rate), Q-S (were real payouts ever stored), Q-F1..F7.* (Plan: [docs/plans/feat-real-fees-and-exact-refunded-tax.md](../docs/plans/feat-real-fees-and-exact-refunded-tax.md)) [Files: supabase/migrations/20261224000000_real_fees_and_refunded_tax.sql, assets/js/neogleamz-engine.js, assets/js/sales-module.js, assets/js/analytics-module.js, assets/js/profit-forensicz-module.js, assets/js/system-tools-module.js, assets/js/system-event-delegator.js, index.html, supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, .env.example, tools/SK8Lytz_App_Master_Reference.md, docs/architecture/statz-profit-forensicz.md, tests/forensic-engine.test.js, tests/profit-journal.test.js, tests/channel-fee-import.test.js, tests/shopify-fee-backfill.test.js]
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
-*Clean sweep — all P2 enhancements successfully completed and archived!* ✅
+### Target: `main`
+**Epic: PROFIT FORENSICZ Phase 2 (operators, pivots, STATZ compact bridge, retire ACTUAL NET) (branch `feat/profit-forensicz-phase-2`)**
+*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
+
+- [ ] `feat/profit-forensicz-phase-2` : **PROFIT FORENSICZ Phase 2 (operators, pivots, STATZ compact bridge, retire ACTUAL NET)** - 5 sequential batches: allowlisted search operators (`net:`, `type:`, `ch:`, `state:`, `month:`, `fees:`), group-by pivots, quarters and custom ranges, 4 more Red Flagz (stored-net drift, unknown type, COGS fallback, tax on a cost-only row); STATZ-pane compact bridge plus monthly trends; repoint the ORDERZ ACTUAL NET button to the dialog and retire `#actual-net-modal` (removes its unescaped order-id/SKU interpolation) and the legacy Gross/Net KPI generators; Mermaid update removing `ActualNetModal`. Ledger totals row must equal the bridge for every scope. 12 owner decisions with defaults. (Plan: [docs/plans/feat-profit-forensicz-phase-2.md](../docs/plans/feat-profit-forensicz-phase-2.md)) [Files: assets/js/profit-forensicz-module.js, assets/js/kpi-reports-module.js, assets/js/analytics-module.js, assets/js/sales-module.js, assets/js/system-event-delegator.js, assets/js/system-realtime-sync.js, index.html, eslint.config.mjs, tests/profit-journal.test.js, tools/SK8Lytz_App_Master_Reference.md, docs/architecture/statz-profit-forensicz.md]
 
 ## 🧹 Technical Debt
-*Clean sweep — all technical debt items successfully completed and archived!* ✅
+### Target: `main`
+**Epic: Security Debt Cluster (unescaped interpolation, print-window head loss, forbidden ternaries) (branch `chore/security-debt-b8`)**
+*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
+
+- [ ] `chore/security-debt-b8` : **Security Debt Cluster (unescaped interpolation, print-window head loss, forbidden ternaries)** - MEDIUM security debt in 4 batches of at most 4 files: add `window.escHTML` plus safe-open and print-window helpers; fix database values interpolated into HTML strings/attributes in `sales-module.js` (order/SKU data attributes, tracking href, selector built from an order id), `kpi-reports-module.js` report builders and `analytics-module.js`; fix print windows that drop `<head>` (inventory, production, packerz); fix 5 multi-line FORBIDDEN_TERNARY sites in `socialz-module.js` the scanner misses; replace the wrong apostrophe-only attribute escape. Manual blind-spot review checklist included. (Plan: [docs/plans/chore-security-debt-b8.md](../docs/plans/chore-security-debt-b8.md)) [Files: assets/js/neogleamz-engine.js, assets/js/socialz-module.js, assets/js/analytics-module.js, assets/js/sales-module.js, assets/js/kpi-reports-module.js, assets/js/system-event-delegator.js, assets/js/inventory-module.js, assets/js/production-module.js, assets/js/packerz-module.js, tests/xss-escape.test.js, tests/sales-render-xss.test.js, tests/kpi-report-xss.test.js, tests/print-window.test.js]
 
 ---
 
