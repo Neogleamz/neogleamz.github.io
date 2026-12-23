@@ -5,6 +5,9 @@
 ### ✨ Features & Bug Fixes
 - `feat/statz-profit-forensicz` : **PROFIT FORENSICZ — Penny-Exact STATZ Profit Breakdown, Order Ledger & Order X-Ray** — Relabeled and corrected the REVENUEZ → STATZ hub card: Gross now excludes sales tax (Gross ex-tax), Net Profit and Return on COGS are shown, Net per Unit Sold is computed on kept units, and COGS is frozen at sale (snapshot-first; edits and backfills no longer overwrite COGS snapshots). New PROFIT FORENSICZ dialog with a Penny Bridge that closes to $0.00 for any scope, Red Flagz, a searchable Order Ledger, an Order X-Ray drawer with source badges (Snapshot / Estimated / Missing), and Print P&L. Sales ledger now loads past the 1,000-row cap. Shopify webhook `net_profit` fix and the payout repair script are prepared but NOT deployed or applied. Export CSV is built but intentionally not rendered pending the production sign-up re-check. Verified: 185/185 tests, 0 ESLint errors/warnings, 0 new XSS violations.
 
+### 🔒 Security
+- `fix/click-openpdf-scheme-check` : **PDF/Media Link URL-Scheme Guard** — Added a shared https-only guard in the engine (`parseSafeMediaUrl` / `openSafeUrl`) covering `click_openPdf`, `openVideo`, `openImage`, the Packerz media and thumbnail opens, and `openMediaModal`. Non-https links now fail closed with a static in-app toast and pop-ups are null-checked. SOP saves now reject non-https attachment URLs, Realtime remote-capture photo URLs are validated before any use, and the rich-text image insert is DOM-built instead of `execCommand('insertHTML')`. Verified: 0 unguarded URL sinks, 294/294 tests (109 new), 0 ESLint errors or warnings, 0 new Nomenclature findings. Commit `f52afd0`, merged in `0456615`. Behavior change: SOP saves are refused while any attachment holds a non-https URL or plain text.
+
 ## [1.6.1] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
