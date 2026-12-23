@@ -1,10 +1,180 @@
 /* global supabaseClient, teRenderTaskGrid, finalResults, sopsDB, socialzSkaters, renderInventoryTable, renderFgiTable, renderWOList, renderActiveWO, renderPrintQueue */
 // system-realtime-sync.js
-// Centralized WebSocket listener for global real-time synchronization
+// Centralized WebSocket listener for global real-time synchronization.
+// Channel lifecycle: status handling, backoff reconnect, token push + forced resubscribe on
+// login/token refresh, catch-up refetch (sales ledger first) and a bounded focus guard.
+// Plan: docs/plans/fix-orderz-missing-latest-orders-1.md
 
 (function() {
     console.log("[Realtime Sync] Booting global channel...");
-    
+
+    // ==========================================
+    // PURE CORE HELPERS (window.NeoRealtimeSync)
+    // ==========================================
+    // Defined before the supabaseClient guard so Jest can load this file with no client.
+    // No DOM access and no owned timers here (clock and timers are injected).
+    const NeoRealtimeSync = window.NeoRealtimeSync || {};
+    window.NeoRealtimeSync = NeoRealtimeSync;
+
+    const BACKOFF_BASE_MS = 1000;
+    const BACKOFF_CAP_MS = 30000;
+    const FAILURE_STATUSES = ['CHANNEL_ERROR', 'TIMED_OUT'];
+
+    // Fixed indicator strings (#liveSyncStatus). Never DB data; always written via textContent.
+    const INDICATOR_STATES = Object.freeze({
+        initial: Object.freeze({ text: 'Live updates: connecting...', cls: 'status-idle' }),
+        connected: Object.freeze({ text: 'Live', cls: 'mod-success' }),
+        reconnecting: Object.freeze({ text: 'Live updates paused, reconnecting...', cls: 'mod-working' }),
+        refreshing: Object.freeze({ text: 'Refreshing orders...', cls: 'mod-working' }),
+        error: Object.freeze({ text: 'Live updates offline, still retrying. Orders may be out of date.', cls: 'mod-error' }),
+        offline: Object.freeze({ text: 'Offline. Will reconnect when the network returns.', cls: 'mod-error' })
+    });
+    NeoRealtimeSync.INDICATOR_STATES = INDICATOR_STATES;
+
+    // One repaint list for sales_ledger, shared by the realtime handler and the catch-up so they cannot drift.
+    // renderSalesTable dispatches `neogleamz:processed-sales` (STATZ / ORDERZ hub cards + PROFIT FORENSICZ).
+    const SALES_REPAINT_FNS = Object.freeze([
+        'renderSalesTable',
+        'fetchUnfulfilledOrders',
+        'renderActualNetList',
+        'renderSimulatorOrder',
+        'renderCeoTerminal',
+        'renderUnifiedBuilderTable',
+        'renderLtvWhalesTable',
+        'renderVelocityzFGI',
+        'renderAnalyticsDashboard',
+        'updateHubStats'
+    ]);
+    NeoRealtimeSync.SALES_REPAINT_FNS = SALES_REPAINT_FNS;
+
+    /**
+     * Maps a channel subscribe status to a plain action object. No side effects.
+     * @param {string} status - SUBSCRIBED | CHANNEL_ERROR | TIMED_OUT | CLOSED | other
+     * @param {{intentional?: boolean, attempt?: number, online?: boolean}} [ctx]
+     * @returns {Object}
+     */
+    NeoRealtimeSync.statusToAction = function(status, ctx = {}) {
+        const attempt = Number(ctx && ctx.attempt) || 0;
+        if (status === 'SUBSCRIBED') {
+            return { indicator: 'connected', resetBackoff: true, cancelRetry: true, catchUp: true };
+        }
+        if (status === 'CLOSED' && ctx && ctx.intentional) {
+            return { indicator: 'initial', scheduleRetry: false };
+        }
+        if (FAILURE_STATUSES.includes(status) || status === 'CLOSED') {
+            if (ctx && ctx.online === false) return { indicator: 'offline', scheduleRetry: false, log: 'warn' };
+            return { indicator: attempt >= 3 ? 'error' : 'reconnecting', scheduleRetry: true, log: 'warn' };
+        }
+        return { noop: true };
+    };
+
+    /**
+     * Exponential backoff with equal jitter: cap_n = min(30000, 1000 * 2^attempt), delay in [cap_n/2, cap_n].
+     * @param {number} attempt - 0-based retry number.
+     * @param {function(): number} [rand] - injectable random source in [0, 1].
+     * @returns {number} delay in ms
+     */
+    NeoRealtimeSync.nextBackoffMs = function(attempt, rand = Math.random) {
+        const n = Math.max(0, Math.floor(Number(attempt) || 0));
+        const capN = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * Math.pow(2, Math.min(n, 30)));
+        let r = Number(typeof rand === 'function' ? rand() : Math.random());
+        if (!(r >= 0)) r = 0;
+        if (r > 1) r = 1;
+        return Math.round(capN / 2 + r * (capN / 2));
+    };
+
+    /**
+     * Catch-up scheduler: trailing debounce, minimum gap between runs, in-flight coalescing
+     * (requests during a run merge into exactly one rerun) and merged reason sets.
+     * @param {{run: function({reasons: Set<string>}): Promise<*>, now?: function(): number,
+     *          setTimer?: function, clearTimer?: function, debounceMs?: number, minGapMs?: number,
+     *          orderzMinGapMs?: number}} opts
+     * @returns {{request: function(string): void, cancel: function(): void, isBusy: function(): boolean}}
+     */
+    NeoRealtimeSync.createCatchUpScheduler = function(opts = {}) {
+        const run = opts.run;
+        const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
+        const setTimer = typeof opts.setTimer === 'function' ? opts.setTimer : (fn, ms) => setTimeout(fn, ms);
+        const clearTimer = typeof opts.clearTimer === 'function' ? opts.clearTimer : (id) => clearTimeout(id);
+        const debounceMs = Number.isFinite(opts.debounceMs) ? opts.debounceMs : 1500;
+        const minGapMs = Number.isFinite(opts.minGapMs) ? opts.minGapMs : 10000;
+        const orderzMinGapMs = Number.isFinite(opts.orderzMinGapMs) ? opts.orderzMinGapMs : 30000;
+        const pending = new Set();
+        let timer = null;
+        let running = false;
+        let lastRunAt = -Infinity;
+
+        const gapFor = () => {
+            const onlyOrderzOpen = pending.size > 0 && Array.from(pending).every(r => r === 'orderz-open');
+            return onlyOrderzOpen ? orderzMinGapMs : minGapMs;
+        };
+        const arm = () => {
+            if (timer !== null) clearTimer(timer);
+            const wait = Math.max(debounceMs, lastRunAt + gapFor() - now());
+            timer = setTimer(fire, wait);
+        };
+        const fire = async () => {
+            timer = null;
+            if (running || pending.size === 0) return;
+            const reasons = new Set(pending);
+            pending.clear();
+            running = true;
+            lastRunAt = now();
+            try {
+                if (typeof run === 'function') await run({ reasons });
+            } catch (e) {
+                console.warn('[Realtime Sync] Catch-up run failed:', e && e.message ? e.message : e);
+            } finally {
+                running = false;
+                if (pending.size > 0) arm();
+            }
+        };
+
+        return {
+            request(reason) {
+                pending.add(String(reason || 'unspecified'));
+                if (running) return; // coalesced: one rerun after the current run
+                arm();
+            },
+            cancel() {
+                if (timer !== null) clearTimer(timer);
+                timer = null;
+                pending.clear();
+            },
+            isBusy() {
+                return running;
+            }
+        };
+    };
+
+    /**
+     * Decodes ONLY the `role` claim of a JWT for a diagnostic log. Never throws, never stores the token.
+     * @param {string} token
+     * @returns {'authenticated'|'anon'|'unknown'}
+     */
+    NeoRealtimeSync.decodeJwtRole = function(token) {
+        try {
+            if (typeof token !== 'string' || !token) return 'unknown';
+            const parts = token.split('.');
+            if (parts.length !== 3 || !parts[1]) return 'unknown';
+            let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            const claims = JSON.parse(window.atob(b64));
+            const role = claims && claims.role;
+            return (role === 'authenticated' || role === 'anon') ? role : 'unknown';
+        } catch (_e) {
+            return 'unknown';
+        }
+    };
+
+    // djb2 string hash. Used to remember WHICH token the channel joined with, without keeping the token.
+    const hashString = (str) => {
+        let h = 5381;
+        const s = String(str);
+        for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+        return h >>> 0;
+    };
+
     // We access globals safely using typeof to avoid ReferenceErrors for top-level let declarations
     const getGlobal = (name) => {
         try {
@@ -93,58 +263,169 @@
         console.warn("[Realtime Sync] supabaseClient not found. Aborting sync.");
         return;
     }
+    // Window/document/auth listeners must exist exactly once per page.
+    if (window.__neoRealtimeSyncBooted) {
+        console.warn("[Realtime Sync] Already booted. Skipping duplicate boot.");
+        return;
+    }
+    window.__neoRealtimeSyncBooted = true;
 
-    const channel = supabaseClient.channel('neogleamz-global-sync');
-    
+    const client = supabaseClient;
+    const CHANNEL_TOPIC = 'neogleamz-global-sync';
+    const FOCUS_GUARD_CAP_MS = 10000;       // owner decision Q4: max deferral while a guarded field has focus
+    const TIER2_GAP_MS = 120000;            // owner decision Q2: full reload after a 2+ minute gap
+    const TIER2_REASONS = ['visible', 'online', 'resubscribed', 'token', 'retry'];
+    const CAP_EXEMPT_RENDERS = ['loadData', 'fetchSalesData']; // full reloads never interrupt typing (Q2)
+    const REMOVE_CHANNEL_TIMEOUT_MS = 3000;
+
+    const state = {
+        channel: null,
+        generation: 0,
+        lastStatus: null,
+        attempt: 0,
+        retryTimer: null,
+        intentional: false,
+        lastSubscribedAt: 0,
+        hiddenAt: 0,
+        offlineAt: 0,
+        lostAt: 0,
+        joinedTokenHash: null,
+        signedIn: false,
+        indicator: 'initial',
+        indicatorHidden: true,
+        lastSyncAt: 0,
+        catchUpFailed: false,
+        catchUpAttempt: 0,
+        catchUpRetryTimer: null
+    };
+
+    const errMsg = (e) => (e && e.message) ? e.message : String(e || 'unknown error');
+
     let pendingRenders = new Set();
-    let isBlurListenerAttached = false;
     let debounceTimers = {};
+    let guardedEl = null;          // the element currently holding our one blur listener
+    let deferralWatchdog = null;   // hard cap timer for deferred renders
 
-    // ACTIVE FOCUS GUARD
-    // Prevents UI focus stealing if a user is currently typing in a grid or pane
-    function queueRender(renderFnStr) {
-        if (document.activeElement && 
-           ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && 
-           document.activeElement.closest('.table-wrap, .task-list, .executive-pane, .te-flyout, .te-task-rows-wrapper, .task-item-content')) 
-        {
-            pendingRenders.add(renderFnStr);
-            if (!isBlurListenerAttached) {
-                const triggerRenders = () => {
-                    document.activeElement.removeEventListener('blur', triggerRenders);
-                    isBlurListenerAttached = false;
-                    setTimeout(() => {
-                        if (!document.activeElement || !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
-                            pendingRenders.forEach(fn => {
-                                const renderFn = getGlobal(fn);
-                                if (typeof renderFn === 'function') {
-                                    console.log(`[Realtime Sync] Executing queued render: ${fn}`);
-                                    renderFn();
-                                }
-                            });
-                            pendingRenders.clear();
-                        }
-                    }, 150);
-                };
-                document.activeElement.addEventListener('blur', triggerRenders);
-                isBlurListenerAttached = true;
+    const GUARDED_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
+    const GUARDED_SCOPE = '.table-wrap, .task-list, .executive-pane, .te-flyout, .te-task-rows-wrapper, .task-item-content';
+
+    function isGuardedFocus(el) {
+        return !!(el && GUARDED_TAGS.includes(el.tagName) && typeof el.closest === 'function' && el.closest(GUARDED_SCOPE));
+    }
+
+    function runQueuedRender(fn) {
+        const renderFn = getGlobal(fn);
+        if (typeof renderFn === 'function') {
+            console.log(`[Realtime Sync] Executing queued render: ${fn}`);
+            try {
+                renderFn();
+            } catch (e) {
+                console.error(`[Realtime Sync] Queued render ${fn} failed:`, e);
             }
-        } else {
-            if (debounceTimers[renderFnStr]) clearTimeout(debounceTimers[renderFnStr]);
-            debounceTimers[renderFnStr] = setTimeout(() => {
-                const renderFn = getGlobal(renderFnStr);
-                if (typeof renderFn === 'function') {
-                    renderFn();
-                }
-            }, 50);
         }
     }
 
-    channel.on('postgres_changes', { event: '*', schema: 'public' }, payload => {
+    function detachBlur() {
+        if (guardedEl) {
+            guardedEl.removeEventListener('blur', onGuardedBlur);
+            guardedEl = null;
+        }
+    }
+
+    function armBlur(el) {
+        if (guardedEl === el) return;
+        detachBlur();
+        guardedEl = el;
+        el.addEventListener('blur', onGuardedBlur, { once: true });
+    }
+
+    function clearWatchdog() {
+        if (deferralWatchdog) {
+            clearTimeout(deferralWatchdog);
+            deferralWatchdog = null;
+        }
+    }
+
+    function armWatchdog() {
+        if (deferralWatchdog) return;
+        deferralWatchdog = setTimeout(onDeferralCap, FOCUS_GUARD_CAP_MS);
+    }
+
+    // Flush deferred renders. `respectExempt` keeps full reloads (loadData) pending while a guarded field still has focus.
+    function flushPending(respectExempt) {
+        const stillTyping = respectExempt && isGuardedFocus(document.activeElement);
+        const fns = Array.from(pendingRenders).filter(fn => !(stillTyping && CAP_EXEMPT_RENDERS.includes(fn)));
+        fns.forEach(fn => pendingRenders.delete(fn));
+        clearWatchdog();
+        if (pendingRenders.size > 0) {
+            // Only cap-exempt reloads remain: wait for the user to leave the field (re-checked every cap period).
+            armBlur(document.activeElement);
+            armWatchdog();
+        } else {
+            detachBlur();
+        }
+        fns.forEach(runQueuedRender);
+    }
+
+    function onGuardedBlur() {
+        guardedEl = null; // { once: true } already removed the listener
+        setTimeout(() => {
+            if (pendingRenders.size === 0) return;
+            const active = document.activeElement;
+            if (isGuardedFocus(active)) {
+                // Focus moved to another guarded field (e.g. Tab): keep pending, re-arm on the new element.
+                armBlur(active);
+                armWatchdog();
+                return;
+            }
+            flushPending(false);
+        }, 150);
+    }
+
+    function onDeferralCap() {
+        deferralWatchdog = null;
+        if (pendingRenders.size === 0) return;
+        console.log(`[Realtime Sync] Focus guard cap (${FOCUS_GUARD_CAP_MS} ms) reached: flushing queued renders.`);
+        flushPending(true);
+    }
+
+    // ACTIVE FOCUS GUARD (bounded)
+    // Prevents UI focus stealing if a user is currently typing in a grid or pane. Deferred renders flush on
+    // blur, on the next unfocused queueRender, or after FOCUS_GUARD_CAP_MS at the latest (full reloads excepted).
+    function queueRender(renderFnStr) {
+        const active = document.activeElement;
+        if (isGuardedFocus(active)) {
+            pendingRenders.add(renderFnStr);
+            armBlur(active);
+            armWatchdog();
+            return;
+        }
+        if (pendingRenders.size > 0) flushPending(false);
+        if (debounceTimers[renderFnStr]) clearTimeout(debounceTimers[renderFnStr]);
+        debounceTimers[renderFnStr] = setTimeout(() => {
+            delete debounceTimers[renderFnStr];
+            const renderFn = getGlobal(renderFnStr);
+            if (typeof renderFn === 'function') {
+                renderFn();
+            }
+        }, 50);
+    }
+
+    function handleChange(payload) {
         const table = payload.table;
         const eventType = payload.eventType;
         const newRecord = payload.new;
         const oldRecord = payload.old;
-        
+
+        // A sales ledger catch-up fetch is in flight: remember this event so the in-place replace cannot lose it.
+        const ledgerRefresh = window.neoLedgerRefresh;
+        if (table === 'sales_ledger' && ledgerRefresh && ledgerRefresh.inFlight && ledgerRefresh.touched) {
+            const touchedRec = eventType === 'DELETE' ? (oldRecord || {}) : (newRecord || {});
+            if (touchedRec.id !== undefined && touchedRec.id !== null) {
+                ledgerRefresh.touched.set(String(touchedRec.id), { eventType, record: touchedRec });
+            }
+        }
+
         console.log(`[Realtime Sync] Mutated [${table}] via [${eventType}]`);
         
         // Dispatch global event for custom listeners that need highly specific granular updates
@@ -275,16 +556,7 @@
                     queueRender('loadData');
                 }
             }
-            queueRender('renderSalesTable');
-            queueRender('fetchUnfulfilledOrders');
-            queueRender('renderActualNetList');
-            queueRender('renderSimulatorOrder');
-            queueRender('renderCeoTerminal');
-            queueRender('renderUnifiedBuilderTable');
-            queueRender('renderLtvWhalesTable');
-            queueRender('renderVelocityzFGI');
-            queueRender('renderAnalyticsDashboard');
-            queueRender('updateHubStats');
+            SALES_REPAINT_FNS.forEach(fn => queueRender(fn));
         }
 
         // 4b. Shopify Webhook Logs (project summary fields and immediately drop heavy JSONB payload)
@@ -565,11 +837,383 @@
             queueRender('renderPresetDropdown');
             queueRender('renderParcelPresetDropdown');
         }
-        
-    }).subscribe((status) => {
+
+    }
+
+    // ==========================================
+    // LIVE SYNC STATUS LABEL (#liveSyncStatus)
+    // ==========================================
+    // Fixed strings only, via textContent / className / setAttribute. Raw errors go to the console, never the DOM.
+    function formatClock(ts) {
+        try {
+            return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        } catch (_e) {
+            return new Date(ts).toISOString().slice(11, 19);
+        }
+    }
+
+    function setIndicator(stateName, opts = {}) {
+        const def = INDICATOR_STATES[stateName] || INDICATOR_STATES.initial;
+        const hide = !!opts.hidden;
+        state.indicator = INDICATOR_STATES[stateName] ? stateName : 'initial';
+        state.indicatorHidden = hide;
+        const el = document.getElementById('liveSyncStatus');
+        if (!el) return;
+        el.hidden = hide;
+        // The mod-* classes set display:block, which beats the [hidden] UA rule; inline display wins over both.
+        el.style.display = hide ? 'none' : '';
+        el.className = 'status-bar ' + (hide ? 'status-idle' : def.cls);
+        el.setAttribute('data-state', hide ? 'hidden' : state.indicator);
+        if (el.textContent !== def.text) el.textContent = def.text; // role="status" announces text changes only
+        el.setAttribute('title', state.lastSyncAt ? 'Last synced ' + formatClock(state.lastSyncAt) : def.text);
+    }
+
+    // Re-derive the label from current state (after a catch-up or a transient label).
+    function settleIndicator() {
+        if (!state.signedIn) return;
+        if (navigator.onLine === false) return setIndicator('offline');
+        if (state.catchUpFailed) return setIndicator('error');
+        if (state.lastStatus === 'SUBSCRIBED') return setIndicator('connected');
+        if (state.attempt >= 3) return setIndicator('error');
+        if (state.attempt > 0) return setIndicator('reconnecting');
+        return setIndicator('initial');
+    }
+
+    function markLost(ts) {
+        if (!state.lostAt) state.lostAt = ts;
+    }
+
+    // ==========================================
+    // CHANNEL LIFECYCLE
+    // ==========================================
+    // All connect/teardown work is serialized through one promise chain so overlapping triggers
+    // (auth events, retry timer, visibility, online) can never build two channels at once.
+    let lifecycle = Promise.resolve();
+    function enqueue(op) {
+        lifecycle = lifecycle.then(op).catch(e => console.warn('[Realtime Sync] Lifecycle step failed:', errMsg(e)));
+        return lifecycle;
+    }
+
+    function clearRetry() {
+        if (state.retryTimer) {
+            clearTimeout(state.retryTimer);
+            state.retryTimer = null;
+        }
+    }
+
+    function clearCatchUpRetry() {
+        if (state.catchUpRetryTimer) {
+            clearTimeout(state.catchUpRetryTimer);
+            state.catchUpRetryTimer = null;
+        }
+    }
+
+    async function teardown(intentional) {
+        state.intentional = !!intentional;
+        clearRetry();
+        state.generation += 1; // late callbacks from the old channel (e.g. its CLOSED) are now ignored
+        state.lastStatus = null;
+        const old = state.channel;
+        state.channel = null;
+        if (!old) return;
+        let timeoutId = null;
+        try {
+            await Promise.race([
+                Promise.resolve(client.removeChannel(old)),
+                new Promise(resolve => { timeoutId = setTimeout(resolve, REMOVE_CHANNEL_TIMEOUT_MS); })
+            ]);
+        } catch (e) {
+            console.warn('[Realtime Sync] removeChannel failed:', errMsg(e));
+        } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+        }
+    }
+
+    async function connect() {
+        const gen = ++state.generation;
+        let session = null;
+        try {
+            const res = await client.auth.getSession();
+            session = res && res.data ? res.data.session : null;
+        } catch (e) {
+            console.warn('[Realtime Sync] getSession failed:', errMsg(e));
+        }
+        if (gen !== state.generation) return;
+        if (!session || !session.access_token) {
+            // Logged out / login screen: the auth listener calls connect() after SIGNED_IN.
+            state.signedIn = false;
+            state.joinedTokenHash = null;
+            setIndicator('initial', { hidden: true });
+            return;
+        }
+        state.signedIn = true;
+        // Explicit token push BEFORE the join, so the channel never joins as anon (RLS would silently drop every event).
+        if (client.realtime && typeof client.realtime.setAuth === 'function') {
+            try {
+                await Promise.resolve(client.realtime.setAuth(session.access_token));
+            } catch (e) {
+                console.warn('[Realtime Sync] Token push failed:', errMsg(e));
+            }
+        }
+        console.log(`[Realtime Sync] join token role: ${NeoRealtimeSync.decodeJwtRole(session.access_token)}`);
+        if (gen !== state.generation) return;
+        state.joinedTokenHash = hashString(session.access_token);
+        state.intentional = false;
+        state.lastStatus = null;
+        if (state.indicatorHidden || state.indicator === 'initial') setIndicator('initial');
+        else if (state.indicator === 'offline') setIndicator('reconnecting');
+
+        // supabase-js returns the EXISTING channel for a topic that is still registered (and .on() after
+        // subscribe() throws), so fall back to a per-generation topic if the old one has not been released yet.
+        const fullTopic = 'realtime:' + CHANNEL_TOPIC;
+        const topicTaken = typeof client.getChannels === 'function' && client.getChannels().some(c => c && c.topic === fullTopic);
+        const channel = client.channel(topicTaken ? `${CHANNEL_TOPIC}-${gen}` : CHANNEL_TOPIC);
+        state.channel = channel;
+        channel
+            .on('postgres_changes', { event: '*', schema: 'public' }, handleChange)
+            .subscribe((status, err) => onChannelStatus(gen, status, err));
+    }
+
+    function reconnect() {
+        return enqueue(async () => {
+            await teardown(false);
+            await connect();
+        });
+    }
+
+    function scheduleRetry() {
+        if (state.retryTimer) return;            // one retry timer at a time
+        if (navigator.onLine === false) return;  // wait for the 'online' event instead of hammering
+        const delay = NeoRealtimeSync.nextBackoffMs(Math.max(0, state.attempt - 1));
+        state.retryTimer = setTimeout(() => {
+            state.retryTimer = null;
+            if (state.lastStatus === 'SUBSCRIBED') return; // the library rejoined by itself
+            reconnect();
+        }, delay);
+    }
+
+    function onChannelStatus(gen, status, err) {
+        if (gen !== state.generation) return; // stale callback from a removed channel
+        state.lastStatus = status;
+        const isFailure = FAILURE_STATUSES.includes(status) || (status === 'CLOSED' && !state.intentional);
+        if (isFailure) {
+            state.attempt += 1;
+            markLost(Date.now());
+        }
+        const action = NeoRealtimeSync.statusToAction(status, {
+            intentional: state.intentional,
+            attempt: state.attempt,
+            online: navigator.onLine !== false
+        });
+        if (action.noop) return;
+        if (action.log === 'warn') {
+            console.warn(`[Realtime Sync] Channel status ${status} (attempt ${state.attempt}).`, err ? errMsg(err) : '');
+        }
         if (status === 'SUBSCRIBED') {
             console.log("[Realtime Sync] Connected to PostgreSQL replication stream.");
+            state.lastSubscribedAt = Date.now();
         }
+        if (action.resetBackoff) state.attempt = 0;
+        if (action.cancelRetry) clearRetry();
+        setIndicator(action.indicator === 'connected' && state.catchUpFailed ? 'error' : action.indicator);
+        if (action.scheduleRetry) scheduleRetry();
+        if (action.catchUp) scheduler.request('resubscribed');
+    }
+
+    // ==========================================
+    // CATCH-UP (realtime does not replay missed events)
+    // ==========================================
+    function isShown(id) {
+        const el = document.getElementById(id);
+        return !!(el && typeof el.getClientRects === 'function' && el.getClientRects().length > 0);
+    }
+
+    function repaintSalesViews() {
+        SALES_REPAINT_FNS.forEach(fn => {
+            // PACKERZ re-queries Supabase and flashes a loading row; only refresh it when it is on screen.
+            if (fn === 'fetchUnfulfilledOrders' && !isShown('packerzAwaitingQueue')) return;
+            queueRender(fn);
+        });
+    }
+
+    function scheduleCatchUpRetry() {
+        if (state.catchUpRetryTimer) return;
+        state.catchUpAttempt += 1;
+        const delay = NeoRealtimeSync.nextBackoffMs(state.catchUpAttempt - 1);
+        state.catchUpRetryTimer = setTimeout(() => {
+            state.catchUpRetryTimer = null;
+            scheduler.request('retry');
+        }, delay);
+    }
+
+    async function runCatchUp({ reasons }) {
+        if (!state.signedIn) return;
+        if (navigator.onLine === false) return settleIndicator();
+        if (typeof window.refreshSalesLedger !== 'function') return;
+        const reasonList = Array.from(reasons || []);
+        const gapMs = state.lostAt ? Date.now() - state.lostAt : 0;
+        const longGap = gapMs >= TIER2_GAP_MS;
+        if (longGap && (state.indicator === 'connected' || state.indicator === 'reconnecting')) setIndicator('refreshing');
+
+        // Tier 1 (always first): the sales ledger only.
+        let res;
+        try {
+            res = await window.refreshSalesLedger({ reason: reasonList.join(',') });
+        } catch (e) {
+            res = { ok: false, error: e };
+        }
+        if (res && res.skipped) return settleIndicator(); // boot: loadData has not stamped the ledger yet
+        if (!res || res.ok === false) {
+            state.catchUpFailed = true;
+            console.warn('[Realtime Sync] Orders could not be refreshed:', res && res.refused ? res.refused : errMsg(res && res.error));
+            setIndicator('error');
+            scheduleCatchUpRetry(); // stale rows stay on screen
+            return;
+        }
+        state.catchUpFailed = false;
+        state.catchUpAttempt = 0;
+        clearCatchUpRetry();
+        state.lastSyncAt = Date.now();
+        if (res.changed) {
+            console.log(`[Realtime Sync] Catch-up (${reasonList.join(', ')}): sales ledger changed (+${res.added || 0} / -${res.removed || 0}), repainting.`);
+            repaintSalesViews();
+        }
+
+        // Tier 2 (only after a 2+ minute gap): everything else piggybacks on loadData(true), through the focus guard.
+        if (longGap && reasonList.some(r => TIER2_REASONS.includes(r))) {
+            console.log(`[Realtime Sync] Catch-up after a ${Math.round(gapMs / 1000)}s gap: queueing full reload (loadData).`);
+            queueRender('loadData');
+            state.lostAt = 0;
+        } else if (state.lastStatus === 'SUBSCRIBED' && document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+            state.lostAt = 0;
+        }
+        settleIndicator();
+    }
+
+    const scheduler = NeoRealtimeSync.createCatchUpScheduler({ run: runCatchUp });
+    NeoRealtimeSync.requestCatchUp = (reason) => scheduler.request(reason || 'manual');
+
+    // ==========================================
+    // AUTH, VISIBILITY AND NETWORK TRIGGERS (registered exactly once)
+    // ==========================================
+    function handleAuthEvent(event, session) {
+        if (event === 'SIGNED_OUT') {
+            state.signedIn = false;
+            scheduler.cancel();
+            clearCatchUpRetry();
+            enqueue(async () => {
+                await teardown(true);
+                state.joinedTokenHash = null;
+                setIndicator('initial', { hidden: true });
+            });
+            return;
+        }
+        if (event !== 'SIGNED_IN' && event !== 'INITIAL_SESSION' && event !== 'TOKEN_REFRESHED') return;
+        if (!session || !session.access_token) return;
+        const tokenHash = hashString(session.access_token);
+        enqueue(async () => {
+            // auth-js re-emits SIGNED_IN on every tab refocus with the SAME token: no rejoin needed then.
+            if (state.channel && state.joinedTokenHash === tokenHash) return;
+            await teardown(false);
+            await connect();
+            scheduler.request(event === 'TOKEN_REFRESHED' ? 'token' : 'login');
+        });
+    }
+
+    function onBecameVisible(reason) {
+        if (!state.signedIn) return;
+        enqueue(async () => {
+            let session = null;
+            try {
+                // Lets supabase-js refresh an expired token after sleep (TOKEN_REFRESHED follows).
+                const res = await client.auth.getSession();
+                session = res && res.data ? res.data.session : null;
+            } catch (e) {
+                console.warn('[Realtime Sync] getSession failed:', errMsg(e));
+            }
+            if (!session || !session.access_token) return;
+            const tokenChanged = state.joinedTokenHash !== hashString(session.access_token);
+            const unhealthy = !state.channel || (state.lastStatus !== null && state.lastStatus !== 'SUBSCRIBED');
+            if (tokenChanged || unhealthy) {
+                await teardown(false);
+                await connect();
+            }
+        });
+        // Always: a half-dead socket after sleep can still read SUBSCRIBED for a while.
+        scheduler.request(reason);
+    }
+
+    const onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+            state.hiddenAt = Date.now();
+            markLost(state.hiddenAt);
+            return;
+        }
+        onBecameVisible('visible');
+    };
+    const onPageShow = (e) => {
+        if (e && e.persisted) onBecameVisible('visible');
+    };
+    const onOnline = () => {
+        if (!state.signedIn) return;
+        console.log('[Realtime Sync] Network back online: reconnecting.');
+        setIndicator('reconnecting');
+        reconnect();
+        scheduler.request('online');
+    };
+    const onOffline = () => {
+        state.offlineAt = Date.now();
+        markLost(state.offlineAt);
+        clearRetry();
+        clearCatchUpRetry();
+        if (state.signedIn) setIndicator('offline');
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    let authSubscription = null;
+    try {
+        // Deferred: supabase-js can deadlock if the callback awaits other auth calls synchronously.
+        const res = client.auth.onAuthStateChange((event, session) => {
+            setTimeout(() => handleAuthEvent(event, session), 0);
+        });
+        authSubscription = res && res.data ? res.data.subscription : null;
+    } catch (e) {
+        console.warn('[Realtime Sync] Could not register auth listener:', errMsg(e));
+    }
+
+    // Diagnostics for tests and the console (no secrets).
+    NeoRealtimeSync._debug = () => ({
+        generation: state.generation,
+        lastStatus: state.lastStatus,
+        attempt: state.attempt,
+        indicator: state.indicator,
+        signedIn: state.signedIn,
+        pendingRenders: pendingRenders.size
     });
+    NeoRealtimeSync._queueRender = queueRender;
+    // Test hook: removes every listener/timer this boot registered, so a fresh boot can be evaluated.
+    NeoRealtimeSync._dispose = async () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+        if (authSubscription && typeof authSubscription.unsubscribe === 'function') authSubscription.unsubscribe();
+        scheduler.cancel();
+        clearCatchUpRetry();
+        clearWatchdog();
+        detachBlur();
+        pendingRenders.clear();
+        Object.keys(debounceTimers).forEach(k => clearTimeout(debounceTimers[k]));
+        debounceTimers = {};
+        state.signedIn = false;
+        await teardown(true);
+        window.__neoRealtimeSyncBooted = false;
+    };
+
+    enqueue(connect);
 
 })();

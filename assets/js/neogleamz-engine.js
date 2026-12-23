@@ -1676,6 +1676,166 @@ window.fetchAllSalesLedgerRows = async function(client) {
 };
 
 // ==========================================
+// SALES LEDGER CATCH-UP REFRESH (sales-only, no repaint)
+// ==========================================
+// Used by system-realtime-sync.js after a reconnect / wake / online / login / ORDERZ open, because Realtime
+// never replays events missed while the channel was down. Cheap: one keyset pass over sales_ledger only
+// (loadData fetches 9 tables). Never touches the DOM; the realtime module owns the repaint list.
+// Plan: docs/plans/fix-orderz-missing-latest-orders-1.md (S2).
+
+/** Realtime events that arrive while a refresh fetch is in flight are recorded here (keyed by id). */
+window.neoLedgerRefresh = window.neoLedgerRefresh || { inFlight: false, touched: new Map() };
+
+/**
+ * Order-independent djb2 fingerprint of ledger rows: id + every field (keys sorted), rows sorted by id.
+ * @param {Array<Object>} rows
+ * @returns {string}
+ */
+window.computeLedgerFingerprint = function(rows) {
+    const list = Array.isArray(rows) ? rows.slice() : [];
+    const idOf = (r) => (r && r.id !== undefined && r.id !== null) ? String(r.id) : '';
+    list.sort((a, b) => {
+        const ia = idOf(a);
+        const ib = idOf(b);
+        if (ia === ib) return 0;
+        return ia < ib ? -1 : 1;
+    });
+    let h = 5381;
+    const feed = (s) => {
+        for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    };
+    list.forEach(row => {
+        feed(idOf(row));
+        feed('\u0001');
+        if (row && typeof row === 'object') {
+            Object.keys(row).sort().forEach(k => {
+                let v;
+                try { v = JSON.stringify(row[k]); } catch (_e) { v = String(row[k]); }
+                feed(k);
+                feed('=');
+                feed(v === undefined ? 'undefined' : v);
+                feed('\u0002');
+            });
+        }
+        feed('\u0003');
+    });
+    return (h >>> 0).toString(16) + ':' + list.length;
+};
+
+/**
+ * Pure decision: may the fetched rows replace the in-memory ledger, and did anything change?
+ * Refuses an EMPTY fetch when the cache is not empty: an anon / expired token makes RLS return zero rows
+ * with no error, and replacing would blank ORDERZ to "No sales synced yet.".
+ * @param {Array<Object>} currentRows
+ * @param {Array<Object>} fetchedRows
+ * @param {string|null} lastFingerprint - fingerprint of the last server snapshot applied.
+ * @returns {{ok: boolean, reason: string, changed: boolean, added: number, removed: number, fingerprint: (string|null)}}
+ */
+window.planLedgerReplace = function(currentRows, fetchedRows, lastFingerprint) {
+    const current = Array.isArray(currentRows) ? currentRows : [];
+    const fetched = Array.isArray(fetchedRows) ? fetchedRows : [];
+    if (fetched.length === 0 && current.length > 0) {
+        return { ok: false, reason: 'empty-fetch', changed: false, added: 0, removed: 0, fingerprint: null };
+    }
+    const idOf = (r) => String(r && r.id);
+    const currentIds = new Set(current.map(idOf));
+    const fetchedIds = new Set(fetched.map(idOf));
+    let added = 0;
+    fetchedIds.forEach(id => { if (!currentIds.has(id)) added += 1; });
+    let removed = 0;
+    currentIds.forEach(id => { if (!fetchedIds.has(id)) removed += 1; });
+    const fingerprint = window.computeLedgerFingerprint(fetched);
+    const changed = added > 0 || removed > 0 || fingerprint !== lastFingerprint;
+    return { ok: true, reason: changed ? 'changed' : 'unchanged', changed, added, removed, fingerprint };
+};
+
+/** Same rule as loadData's mapUUID(saleR.data, 'recipe_item_uuid', 'internal_recipe_name', 'RECIPE:::'). */
+function rehydrateLedgerRecipeName(row) {
+    if (!row || !row.recipe_item_uuid || !window.uuidToNameMap) return;
+    const mappedName = window.uuidToNameMap[row.recipe_item_uuid];
+    if (!mappedName) return;
+    row.internal_recipe_name = mappedName.startsWith('RECIPE:::') ? mappedName.replace('RECIPE:::', '') : mappedName;
+}
+
+function getLiveSalesDB() {
+    if (typeof salesDB !== 'undefined' && Array.isArray(salesDB)) return salesDB;
+    return Array.isArray(window.salesDB) ? window.salesDB : null;
+}
+
+let ledgerRefreshPromise = null;
+
+/**
+ * Re-reads sales_ledger and replaces the in-memory `salesDB` IN PLACE (same array reference) when it changed.
+ * Coalesces concurrent calls into one in-flight promise. Never rejects.
+ * @param {{reason?: string}} [opts]
+ * @returns {Promise<Object>} {skipped} | {ok:false, error, refused?} | {ok:true, changed:false} | {ok:true, changed:true, added, removed}
+ */
+window.refreshSalesLedger = function(opts = {}) {
+    if (ledgerRefreshPromise) return ledgerRefreshPromise;
+    const tracker = window.neoLedgerRefresh;
+    ledgerRefreshPromise = (async () => {
+        if (!window.neoLedgerLoadedAt) return { skipped: 'not-loaded' };
+        const current = getLiveSalesDB();
+        if (!current) return { skipped: 'not-loaded' };
+        tracker.inFlight = true;
+        tracker.touched = new Map();
+        try {
+            let res;
+            try {
+                res = await window.fetchAllSalesLedgerRows(typeof supabaseClient !== 'undefined' ? supabaseClient : undefined);
+            } catch (e) {
+                res = { data: null, error: e };
+            }
+            if (!res || res.error || !Array.isArray(res.data)) {
+                return { ok: false, error: (res && res.error) || new Error('Sales ledger refresh returned no data') };
+            }
+            // loadData reassigned salesDB while we were fetching: it already holds a newer snapshot.
+            if (getLiveSalesDB() !== current) return { ok: true, changed: false, skipped: 'superseded' };
+
+            const rows = res.data;
+            rows.forEach(rehydrateLedgerRecipeName);
+            const plan = window.planLedgerReplace(current, rows, window.neoLedgerFingerprint || null);
+            if (!plan.ok) {
+                console.warn(`[Engine] Sales ledger refresh refused (${plan.reason}); keeping ${current.length} cached rows.`);
+                return { ok: false, refused: plan.reason, error: new Error('Sales ledger refresh refused: ' + plan.reason) };
+            }
+            if (!plan.changed) {
+                if (opts && opts.reason) console.log(`[Engine] Sales ledger refresh (${opts.reason}): no change.`);
+                return { ok: true, changed: false, added: 0, removed: 0 };
+            }
+
+            // Replace in place so every holder of the array reference stays valid.
+            current.length = 0;
+            for (let i = 0; i < rows.length; i++) current.push(rows[i]);
+
+            // Re-apply realtime events that landed during the fetch (a mid-fetch webhook row must not be lost).
+            tracker.touched.forEach((entry, id) => {
+                const idx = current.findIndex(r => String(r.id) === id);
+                if (entry.eventType === 'DELETE') {
+                    if (idx !== -1) current.splice(idx, 1);
+                    return;
+                }
+                const rec = entry.record;
+                if (!rec) return;
+                rehydrateLedgerRecipeName(rec);
+                if (idx !== -1) current[idx] = rec;
+                else current.push(rec);
+            });
+
+            window.neoLedgerLoadedAt = Date.now();
+            window.neoLedgerFingerprint = plan.fingerprint;
+            return { ok: true, changed: true, added: plan.added, removed: plan.removed };
+        } finally {
+            tracker.inFlight = false;
+            tracker.touched = new Map();
+        }
+    })();
+    const done = () => { ledgerRefreshPromise = null; };
+    ledgerRefreshPromise.then(done, done);
+    return ledgerRefreshPromise;
+};
+
+// ==========================================
 // SHOPIFY BILLING CSV (label postage) - pure helpers
 // ==========================================
 // Used by window.change_handleShopifyBillingUpload (system-tools-module.js), which cannot be

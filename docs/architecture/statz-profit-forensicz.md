@@ -53,8 +53,8 @@ Every item was verified in code or live data unless marked *inferred*.
 | D6 | STATZ pane waterfall cannot close | `analytics-module.js:99-108` (starts at product-only gross, draws NET from zero) | The existing "Profit Waterfall" visibly doesn't add up |
 | D7 | Trends chart uses a different "captured" (`s.total + s.exchAdj`), one point per day | `analytics-module.js:51`, `:195-202` | Chart totals disagree with the KPI |
 | D8 | COGS uses today's BOM cost, contradicting Master Reference §10.C (snapshot-first) | `neogleamz-engine.js:315` vs `tools/SK8Lytz_App_Master_Reference.md:723` | Editing a recipe today rewrites past profit (live − snapshot = +$1.33 today) |
-| D9 | `dbActualPayout` is never assigned anywhere in the client | read at `neogleamz-engine.js:256`; payout branch `:410-416` never runs | Every fee is an estimate; Reference §10.B describes the opposite |
-| D10 | `actual_payout` is itself an estimate, not a payout | webhook writes `total − (2.9% + $0.30)` for every channel (`supabase/functions/shopify-webhook/index.ts:353,377`); backfill duplicates order payouts onto every row for 6 orders (`scripts/backfill-shopify-operational-data.js:218,255-262`) | No trustworthy "actual fee" source exists today |
+| D9 | `dbActualPayout` is never assigned anywhere in the client | read at `neogleamz-engine.js:450`; payout branch `:617-618` never runs (refs refreshed 2026-12-23) | Every fee is an estimate; Reference §10.B describes the opposite |
+| D10 | `actual_payout` is itself an estimate, not a payout | webhook writes `total − (2.9% + $0.30)` for every channel (`supabase/functions/shopify-webhook/index.ts:406`, written per row at `:523`, `:632`, `:679`); backfill duplicates order payouts onto every row for 6 orders (`scripts/backfill-shopify-operational-data.js:227-232` capture-row pick, `:234-237` duplicate detection, `:371-380` apply writes; refs refreshed 2026-12-23). **Payout de-dup deferred 2026-12-23** to `feat/real-fees-and-exact-refunded-tax` Step A6 (script rewrite) and A7 (webhook stops writing estimated payouts): running today's `--apply` changes no visible number, the next `orders/updated` re-writes estimated payouts onto every row, and the current script treats an empty Shopify `fees` list as a zero fee (false `payout = total` for non-Shopify-Payments orders). | No trustworthy "actual fee" source exists today |
 | D11 | Gross is order-dependent by $7.40 | the "first shippable" row can be cost-only (`neogleamz-engine.js:302-308`, `:440-444`); `loadData` orders only by `sale_date` (`index.html:4712`) | 512 of 1,024 tie orders give $6,185.26 instead of $6,192.66 (#1014) |
 | D12 | Webhook type `'Refund'` is unknown to the engine and the dropdown | emitted at `index.ts:517`; absent from `neogleamz-engine.js:172-188` and all engine type lists | #1005, #1009, #1063 are treated as normal sales; #1063's partial refund is never deducted because `refunded_amount` is only stored on returned rows (`index.ts:493`) |
 | D13 | Stored `net_profit` disagrees with the engine | Σ drift −$41.69 over 22 orders: old snapshots without shipping −$65.76; stale fees +$15.88; webhook counts tax as profit +$5.72 (`index.ts:533`, `:624`); IGNORE phantom fees +$2.45 | Two competing "nets" |
@@ -225,7 +225,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 - Build the journal ahead of time in `requestIdleCallback`.
 
 **RLS**
-- **Today:** `sales_ledger` is `authenticated_full_access USING(true)` plus `GRANT ALL TO anon` (`schema.sql:3468`, `:9784`); the `TO authenticated` policy is what keeps anon out. The *local* config has open sign-ups with no email confirmation (`supabase/config.toml:169,204,209`). Production sign-ups were disabled on 2026-06-17 (`/auth/v1/settings` → `disable_signup: true`, prior security review). **Re-verify before shipping a financial export,** because any authenticated account can read every financial row.
+- **Today:** `sales_ledger` is `authenticated_full_access USING(true)` plus `GRANT ALL TO anon` (`schema.sql:3468`, `:9784`); the `TO authenticated` policy is what keeps anon out. The *local* config has open sign-ups with no email confirmation (`supabase/config.toml:169,204,209`). Production sign-ups were disabled on 2026-06-17 (`/auth/v1/settings` → `disable_signup: true`, prior security review). **Re-verify before shipping a financial export,** because any authenticated account can read every financial row. **Re-verified 2026-12-23:** see §4.4 (Q-E result).
 - **Future `v_profit_journal` view:** `WITH (security_invoker = true)`, revoke `anon`/`public`, exclude `*_hash`.
 - **Future RPC:** `SECURITY INVOKER`, `SET search_path = ''`.
 
@@ -360,7 +360,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 2. Units: 82 (kept) or 86 (`isRealSale`)? (Recommended: 82.)
 3. What is the real eBay fee rate? (Final value + promoted listings + per-order fee.) It drives 72% of fees.
 4. What changed on 2026-06-05 that stopped label costs being recorded (the `Label:` tag habit? the Billing CSV import)? Fix at the source, then backfill.
-5. Re-confirm production sign-ups are still disabled (set 2026-06-17); any authenticated account can read all financial rows.
+5. ~~Re-confirm production sign-ups are still disabled (set 2026-06-17); any authenticated account can read all financial rows.~~ **RESOLVED 2026-12-23 (PASS):** `GET /auth/v1/settings` with the publishable key shows `disable_signup = true`; see §4.4. Re-run if auth settings ever change.
 6. D19 inferred behaviors: confirm or correct each before the engine changes.
 
 ### 4.3 Acceptance criteria (carry into the plan)
@@ -370,3 +370,16 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 - `npm test`: new `profit-journal.test.js` fixtures (standard, multi-line, exchange chain, gift, warranty, IGNORE, partial refund, eBay, `'Refund'` type) pass; existing suites stay green.
 - `node scripts/xss-audit.js` reports zero findings, **and** every new sink is reviewed by hand (scanner blind spot).
 - CSV round-trips in Excel with no formula execution, negative numbers stay numeric, and no `*_hash` column appears.
+
+### 4.4 Go-live record (2026-12-23)
+
+Source plan: `docs/plans/chore-profit-forensicz-go-live-2.md`. Owner accepted all defaults on 2026-12-23.
+
+| Step | Result |
+|---|---|
+| 1. Deploy `shopify-webhook` | **Done 2026-12-23, v54** (owner approved). |
+| 2. Payout cleanup (`scripts/backfill-shopify-operational-data.js --apply`) | **Deferred** into `feat/real-fees-and-exact-refunded-tax` Step A6 (script rewrite with the empty-fees fix and a wider rollback CSV), with A7 stopping the webhook from re-writing estimated payouts. Not run; script unchanged. Reasons in the D10 row. |
+| 3. Q-E: production sign-ups disabled? | **PASS 2026-12-23.** Method (read-only, no secrets): `GET https://qefmeivpjyaukbwadgaz.supabase.co/auth/v1/settings` with the publishable key as `apikey`. Results: `disable_signup = true`; `external.anonymous_users = false`; email is the only enabled provider. Anonymous REST read of `sales_ledger` with the publishable key returned `[]` (anon blocked by the `TO authenticated` policy). `auth.users`: 8 accounts, 0 anonymous, none created since 2026-06-17; the owner confirmed all 8 are known people. Re-run if auth settings change. |
+| 4. Export CSV | **Enabled 2026-12-23** (`PF_EXPORT_ENABLED = true`, `profit-forensicz-module.js:25`). All 19 allowlisted columns kept: `order_id, date, channel, types, units_kept, charges, refunds, tax_passthrough, gross_ex_tax, fees, fee_basis, postage, postage_basis, cogs, cogs_basis, net, residual, flags, postage_source`. No PII, no `*_hash`, no `engineParts`. Exports the **current filtered scope**. Button is `#pfExportBtn` (`data-click="click_pfExportCsv"`), wrapped in `executeWithButtonAction('pfExportBtn','Exporting...','Exported!')`. Formula-injection guard covers `= + - @ TAB CR` and the full-width variants. |
+
+**Rollback / kill switch:** set `PF_EXPORT_ENABLED` back to `false` and ship; the button is removed on next dialog open and the handler no-ops. Do this immediately if sign-ups or anonymous sign-ins are ever re-enabled, an unknown account appears in Users, or a PII column is found in the CSV.

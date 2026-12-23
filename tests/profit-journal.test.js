@@ -343,9 +343,70 @@ describe('Scope math: ledger totals row equals the bridge for every scope', () =
 
 // ---------- CSV ----------
 describe('CSV builder and cell guard (behind PF_EXPORT_ENABLED)', () => {
-    test('export stays disabled and the button is never rendered', () => {
-        expect(PF.PF_EXPORT_ENABLED).toBe(false);
+    test('export is enabled and the button is created by script, not static markup', () => {
+        expect(PF.PF_EXPORT_ENABLED).toBe(true);
         expect(INDEX_HTML.slice(INDEX_HTML.indexOf('<!-- PF:BEGIN -->')).includes('id="pfExportBtn"')).toBe(false);
+    });
+
+    test('flag contract: exactly one enabled constant; the button and the handler both honor the off-switch', () => {
+        expect(MODULE_SRC.match(/const PF_EXPORT_ENABLED = true;/g)).toHaveLength(1);
+        expect(MODULE_SRC.match(/const PF_EXPORT_ENABLED\b/g)).toHaveLength(1);
+        const ensure = MODULE_SRC.slice(MODULE_SRC.indexOf('function ensureExportButton()'));
+        expect(ensure.slice(0, ensure.indexOf('\n    }\n'))).toMatch(/if \(!PF_EXPORT_ENABLED\) \{ if \(existing\) existing\.remove\(\); return; \}/);
+        const handler = MODULE_SRC.slice(MODULE_SRC.indexOf('window.click_pfExportCsv = async function'));
+        const firstStatement = handler.split('\n')[1].trim();
+        expect(firstStatement).toBe('if (!PF_EXPORT_ENABLED || !ready()) return;');
+    });
+
+    test('CSV_HEADER is the frozen 19-column allowlist with no PII-looking column', () => {
+        expect([...PF.CSV_HEADER]).toEqual(['order_id', 'date', 'channel', 'types', 'units_kept', 'charges', 'refunds', 'tax_passthrough', 'gross_ex_tax', 'fees', 'fee_basis', 'postage', 'postage_basis', 'cogs', 'cogs_basis', 'net', 'residual', 'flags', 'postage_source']);
+        expect(Object.isFrozen(PF.CSV_HEADER)).toBe(true);
+        PF.CSV_HEADER.forEach((h) => expect(h).not.toMatch(/hash|email|phone|name$|address|city|zip|tracking|tags|engine/i));
+    });
+
+    // Minimal quote-aware CSV row splitter (the exported cells contain commas only inside quotes).
+    const splitCsvRow = (row) => {
+        const cells = [];
+        let cur = '';
+        let inQ = false;
+        for (let i = 0; i < row.length; i++) {
+            const ch = row[i];
+            if (inQ) {
+                if (ch === '"' && row[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') { inQ = false; } else { cur += ch; }
+            } else if (ch === '"') { inQ = true; } else if (ch === ',') { cells.push(cur); cur = ''; } else { cur += ch; }
+        }
+        cells.push(cur);
+        return cells;
+    };
+
+    test('every exported row parses to exactly 19 cells; no engineParts, no object dump; PII columns on the row never leak', () => {
+        const sentinels = { customer_email_hash: 'SENT_EMAIL_HASH', customer_phone_hash: 'SENT_PHONE_HASH', shipping_name_hash: 'SENT_NAME_HASH', shipping_address_hash: 'SENT_ADDR_HASH', shipping_city: 'SENT_CITY', shipping_zip: 'SENT_ZIP', tracking_number: 'SENT_TRACK', tags: 'SENT_TAGS' };
+        const rows = rawRows(GLOBAL_IDS).map((r, i) => (i === 0 ? { ...r, ...sentinels } : r));
+        rows.push(line({ order_id: '=HYPERLINK("http://evil","x")', actual_sale_price: 10, total: 10, ...sentinels }));
+        const csv = PF.buildCsv(PF.buildProfitJournal(processRows(rows)), null);
+        expect(csv).not.toMatch(/engineParts|engine_parts|\{|\[object/i);
+        expect(csv).not.toMatch(/SENT_/);
+        const lines = csv.split('\r\n');
+        expect(lines[0]).toBe(PF.CSV_HEADER.map((h) => '"' + h + '"').join(','));
+        expect(lines.length).toBeGreaterThan(2);
+        lines.forEach((l) => expect(splitCsvRow(l)).toHaveLength(19));
+    });
+
+    test.each([
+        [' =1+1'], ['\n=2'], ['=cmd|\' /C calc\'!A0'], ['-1+1'], ['@SUM(1)'], ['+1+1'], ['\t=1'], ['\r=1'], ['＝1+1'], ['＋1'], ['－1'], ['＠x']
+    ])('order_id %j is neutralized end to end through buildCsv', (hostileId) => {
+        const j = PF.buildProfitJournal(processRows([line({ order_id: hostileId, actual_sale_price: 10, total: 10, cogs_at_sale: 1 })]));
+        const csv = PF.buildCsv(j, null);
+        // First data cell starts with a quote then the apostrophe guard (the id may contain a newline, so match on the raw text).
+        expect(csv.split('\r\n').slice(1).join('\r\n').startsWith('"\'')).toBe(true);
+        // Money cells stay numeric (unquoted, 2 decimals) and the plain id stays plain.
+        const plain = PF.buildCsv(PF.buildProfitJournal(processRows([line({ order_id: '#1063', actual_sale_price: 10, total: 10, cogs_at_sale: 1 })])), null);
+        expect(plain.split('\r\n')[1].startsWith('"#1063"')).toBe(true);
+        expect(plain.split('\r\n')[1]).toMatch(/,10\.00,/);
+    });
+
+    test('a leading pipe (DDE-style) is not guarded but cannot run without =, +, - or @ (documented, accepted)', () => {
+        expect(PF.csvCell('|cmd')).toBe('"|cmd"');
     });
 
     test.each([
@@ -514,8 +575,18 @@ describe('Dialog: states, keyboard, delegator-style interaction', () => {
         // Headline parts add to $100.00.
         const parts = qa('#pfHeadline .pf-hl-part, #pfHeadline .pf-hl-kept').map((e) => Math.round(parseFloat(e.textContent.replace(/[^0-9.]/g, '')) * 100));
         expect(parts.reduce((a, b) => a + b, 0)).toBe(10000);
-        // Export CSV is not rendered while PF_EXPORT_ENABLED is false.
-        expect(document.getElementById('pfExportBtn')).toBeNull();
+        // Export CSV is rendered (PF_EXPORT_ENABLED = true): script-created, delegator token, no inline handler, first action.
+        const exportBtn = document.getElementById('pfExportBtn');
+        expect(exportBtn).not.toBeNull();
+        expect(exportBtn.textContent).toBe('Export CSV');
+        expect(exportBtn.type).toBe('button');
+        expect(exportBtn.getAttribute('data-click')).toBe('click_pfExportCsv');
+        expect(exportBtn.hasAttribute('onclick')).toBe(false);
+        expect(ref('actions').firstElementChild).toBe(exportBtn);
+        // Re-opening never duplicates it.
+        dlgEl().close();
+        open('net');
+        expect(document.querySelectorAll('#pfExportBtn')).toHaveLength(1);
     });
 
     test('hub lens values equal the dialog tile values (hub never disagrees with the modal)', () => {
@@ -801,11 +872,101 @@ describe('Dialog: states, keyboard, delegator-style interaction', () => {
         delete window.DOMPurify;
     });
 
-    test('Export CSV handler is a no-op while PF_EXPORT_ENABLED is false', async () => {
-        open('net');
-        window.URL.createObjectURL = jest.fn();
-        await window.click_pfExportCsv();
-        expect(window.URL.createObjectURL).not.toHaveBeenCalled();
+    describe('Export CSV click flow (PF_EXPORT_ENABLED = true)', () => {
+        let realCreate;
+        let realRevoke;
+        let realExec;
+        let realAnchorClick;
+        let realBlob;
+        let blobs;
+        let anchorsClicked;
+        beforeEach(() => {
+            realBlob = window.Blob;
+            window.Blob = function RecordingBlob(parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+            realCreate = window.URL.createObjectURL;
+            realRevoke = window.URL.revokeObjectURL;
+            realExec = window.executeWithButtonAction;
+            realAnchorClick = window.HTMLAnchorElement.prototype.click;
+            blobs = [];
+            anchorsClicked = [];
+            window.URL.createObjectURL = jest.fn((blob) => { blobs.push(blob); return 'blob:pf-test'; });
+            window.URL.revokeObjectURL = jest.fn();
+            window.HTMLAnchorElement.prototype.click = function () { anchorsClicked.push({ href: this.href, download: this.download, attached: document.body.contains(this) }); };
+            window.executeWithButtonAction = jest.fn(async (_id, _loading, _done, cb) => cb());
+        });
+        afterEach(() => {
+            jest.runOnlyPendingTimers(); // flush the deferred revokeObjectURL while the stub is still installed
+            window.Blob = realBlob;
+            window.URL.createObjectURL = realCreate;
+            window.URL.revokeObjectURL = realRevoke;
+            window.HTMLAnchorElement.prototype.click = realAnchorClick;
+            if (realExec === undefined) delete window.executeWithButtonAction; else window.executeWithButtonAction = realExec;
+        });
+
+        // The real Blob is swapped for a recorder so the exact CSV text can be asserted synchronously.
+        const readBlob = async (blob) => blob.parts.join('');
+
+        test('the real delegator click runs the export through executeWithButtonAction and downloads a BOM-prefixed CSV', async () => {
+            open('net');
+            document.getElementById('pfExportBtn').click();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(window.executeWithButtonAction).toHaveBeenCalledTimes(1);
+            const args = window.executeWithButtonAction.mock.calls[0];
+            expect(args.slice(0, 3)).toEqual(['pfExportBtn', 'Exporting...', 'Exported!']);
+            expect(typeof args[3]).toBe('function');
+            expect(blobs).toHaveLength(1);
+            expect(blobs[0].type).toBe('text/csv;charset=utf-8');
+            const text = await readBlob(blobs[0]);
+            expect(text.startsWith('﻿')).toBe(true);
+            expect(text.slice(1).split('\r\n')[0]).toBe(PF.CSV_HEADER.map((h) => '"' + h + '"').join(','));
+            expect(anchorsClicked).toHaveLength(1);
+            expect(anchorsClicked[0].download).toMatch(/^profit-forensicz-\d{4}-\d{2}-\d{2}\.csv$/);
+            expect(anchorsClicked[0].attached).toBe(true);
+            // The temporary anchor is removed again.
+            expect(document.body.querySelectorAll('a[download]')).toHaveLength(0);
+        });
+
+        test('export covers the current filtered scope only', async () => {
+            open('net');
+            typeSearch('ebay');
+            await window.click_pfExportCsv();
+            const text = await readBlob(blobs[0]);
+            expect(text.slice(1).split('\r\n')).toHaveLength(2); // header + the single eBay order
+        });
+
+        test('an empty scope exports a header-only file (valid CSV)', async () => {
+            open('net');
+            typeSearch('zzz-no-such-order');
+            await window.click_pfExportCsv();
+            const text = await readBlob(blobs[0]);
+            expect(text.slice(1).split('\r\n')).toHaveLength(1);
+        });
+
+        test('error state: a failing download shows the in-dialog banner and no rejection escapes', async () => {
+            open('net');
+            window.URL.createObjectURL = jest.fn(() => { throw new Error('blob boom'); });
+            await expect(window.click_pfExportCsv()).resolves.toBeUndefined();
+            const status = ref('status');
+            expect(status.hidden).toBe(false);
+            expect(status.getAttribute('data-pf-kind')).toBe('error');
+            expect(ref('status-text').textContent).toMatch(/^Export failed: blob boom/);
+        });
+
+        test('without executeWithButtonAction the export still runs (fallback path)', async () => {
+            delete window.executeWithButtonAction;
+            open('net');
+            await window.click_pfExportCsv();
+            expect(blobs).toHaveLength(1);
+        });
+
+        test('closed dialog: the handler is a no-op', async () => {
+            open('net');
+            dlgEl().close();
+            await window.click_pfExportCsv();
+            expect(window.URL.createObjectURL).not.toHaveBeenCalled();
+            expect(window.executeWithButtonAction).not.toHaveBeenCalled();
+        });
     });
 });
 
