@@ -2242,6 +2242,103 @@ function updateWebhookFilterButtons() {
     });
 }
 
+function getWebhookTopicStyle(topic, eventId) {
+    const t = String(topic || '').toLowerCase();
+    const isForce = String(eventId || '').startsWith('force-sync-');
+    if (isForce) return { label: 'FORCE SYNC', color: '#22d3ee', bg: 'rgba(34,211,238,0.12)', border: 'rgba(34,211,238,0.35)' };
+    if (t === 'orders/create') return { label: t, color: '#10b981', bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)' };
+    if (t === 'orders/updated') return { label: t, color: '#60a5fa', bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.35)' };
+    if (t.startsWith('fulfillments/')) return { label: t, color: '#f59e0b', bg: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.35)' };
+    if (t.startsWith('products/')) return { label: t, color: '#c084fc', bg: 'rgba(192,132,252,0.12)', border: 'rgba(192,132,252,0.35)' };
+    return { label: t || 'unknown', color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)' };
+}
+
+function getWebhookChannelBadge(tags) {
+    const s = String(tags || '').toLowerCase();
+    if (s.includes('etsy')) return { label: 'ETSY', color: '#fb923c', bg: 'rgba(251,146,60,0.14)', border: 'rgba(251,146,60,0.35)' };
+    if (s.includes('ebay')) return { label: 'EBAY', color: '#facc15', bg: 'rgba(250,204,21,0.14)', border: 'rgba(250,204,21,0.35)' };
+    return null;
+}
+
+function formatWebhookShortDateTime(iso) {
+    if (!iso) return '--/-- --:--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '--/-- --:--';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `${mm}/${dd} ${time}`;
+}
+
+function computeWebhookDiffs(logs) {
+    // Walk oldest -> newest per order so each event knows what actually changed vs the prior webhook
+    const ordered = [...logs].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+    const prevByOrder = new Map();
+    const diffByKey = new Map();
+
+    ordered.forEach(log => {
+        const key = String(log.id || log.shopify_event_id || '');
+        const topic = String(log.topic || '').toLowerCase();
+        const isForce = String(log.shopify_event_id || '').startsWith('force-sync-');
+        const orderKey = log.order_name || (log.fulfill_order_id ? `id:${log.fulfill_order_id}` : null);
+
+        let badge = { text: 'EVENT', color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)' };
+
+        if (isForce) {
+            badge = { text: '⚡ MANUAL SYNC', color: '#22d3ee', bg: 'rgba(34,211,238,0.14)', border: 'rgba(34,211,238,0.35)' };
+        } else if (topic.startsWith('fulfillments/')) {
+            badge = log.tracking
+                ? { text: '🚚 TRACKING ADDED', color: '#f59e0b', bg: 'rgba(245,158,11,0.14)', border: 'rgba(245,158,11,0.4)' }
+                : { text: '📦 FULFILLMENT', color: '#f59e0b', bg: 'rgba(245,158,11,0.14)', border: 'rgba(245,158,11,0.4)' };
+        } else if (topic.startsWith('products/')) {
+            badge = { text: '🏷️ PRODUCT', color: '#c084fc', bg: 'rgba(192,132,252,0.14)', border: 'rgba(192,132,252,0.35)' };
+        } else if (orderKey && topic.startsWith('orders/')) {
+            const prev = prevByOrder.get(orderKey);
+            if (!prev) {
+                badge = topic === 'orders/create'
+                    ? { text: '🆕 NEW ORDER', color: '#10b981', bg: 'rgba(16,185,129,0.14)', border: 'rgba(16,185,129,0.4)' }
+                    : { text: '🆕 FIRST SEEN', color: '#10b981', bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)' };
+            } else {
+                const changes = [];
+                if (String(prev.fulfillment_status || '') !== String(log.fulfillment_status || '')) {
+                    changes.push(String(log.fulfillment_status || '').toLowerCase() === 'fulfilled'
+                        ? '📦 FULFILLED'
+                        : `📦 ${log.fulfillment_status || 'UNFULFILLED'}`);
+                }
+                if (String(prev.financial_status || '') !== String(log.financial_status || '')) {
+                    changes.push(`💳 ${(log.financial_status || 'updated').toUpperCase()}`);
+                }
+                if (String(prev.total_price || '') !== String(log.total_price || '')) {
+                    changes.push(`💰 $${parseFloat(prev.total_price || 0).toFixed(2)}→$${parseFloat(log.total_price || 0).toFixed(2)}`);
+                }
+                if (String(prev.tags || '') !== String(log.tags || '')) {
+                    changes.push('🏷️ TAGS');
+                }
+                if (changes.length > 0) {
+                    const isFulfill = changes.some(c => c.includes('FULFILLED'));
+                    badge = isFulfill
+                        ? { text: changes.join(' • '), color: '#34d399', bg: 'rgba(52,211,153,0.14)', border: 'rgba(52,211,153,0.4)' }
+                        : { text: changes.join(' • '), color: '#fbbf24', bg: 'rgba(251,191,36,0.14)', border: 'rgba(251,191,36,0.4)' };
+                } else {
+                    badge = { text: '↻ NO CHANGE', color: '#64748b', bg: 'rgba(100,116,139,0.1)', border: 'rgba(100,116,139,0.28)' };
+                }
+            }
+            prevByOrder.set(orderKey, log);
+        }
+
+        if (key) diffByKey.set(key, badge);
+    });
+
+    return diffByKey;
+}
+
+function makeMiniPill(text, color, bg, border) {
+    const pill = document.createElement('span');
+    pill.style.cssText = `color:${color}; background:${bg}; border:1px solid ${border}; padding:1px 6px; border-radius:4px; font-size:9px; font-weight:800; white-space:nowrap; flex-shrink:0;`;
+    pill.textContent = text;
+    return pill;
+}
+
 window.renderWebhookLiveConsole = function() {
     const total = cachedWebhookLogs.length;
     const processed = cachedWebhookLogs.filter(l => l.status === 'processed').length;
@@ -2275,50 +2372,64 @@ window.renderWebhookLiveConsole = function() {
         return;
     }
 
-    const recent = cachedWebhookLogs.slice(0, 20);
+    const diffMap = computeWebhookDiffs(cachedWebhookLogs);
+    const recent = cachedWebhookLogs.slice(0, 25);
     const frag = document.createDocumentFragment();
     recent.forEach(log => {
+        const key = String(log.id || log.shopify_event_id || '');
+        const diff = diffMap.get(key);
+        const topicStyle = getWebhookTopicStyle(log.topic, log.shopify_event_id);
+        const chBadge = getWebhookChannelBadge(log.tags);
+
         const row = document.createElement('div');
         row.setAttribute('data-click', 'click_openWebhookFromFeed');
         row.setAttribute('data-event-id', String(log.shopify_event_id || ''));
-        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 6px; border-radius:3px; border-bottom:1px solid rgba(255,255,255,0.04); cursor:pointer; background:rgba(255,255,255,0.02);';
+        row.style.cssText = `display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 7px; border-radius:4px; border-left:3px solid ${topicStyle.color}; border-bottom:1px solid rgba(255,255,255,0.04); cursor:pointer; background:rgba(255,255,255,0.02);`;
 
         const left = document.createElement('div');
-        left.style.cssText = 'display:flex; align-items:center; gap:8px; min-width:0; flex:1;';
+        left.style.cssText = 'display:flex; align-items:center; gap:6px; min-width:0; flex:1; overflow:hidden;';
 
         const timeSpan = document.createElement('span');
-        timeSpan.style.cssText = 'color:#64748b; flex-shrink:0;';
-        const d = log.created_at ? new Date(log.created_at) : null;
-        timeSpan.textContent = d && !Number.isNaN(d.getTime())
-            ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-            : '--:--';
+        timeSpan.style.cssText = 'color:#64748b; flex-shrink:0; font-size:9px; min-width:78px;';
+        timeSpan.textContent = formatWebhookShortDateTime(log.created_at);
 
-        const topicSpan = document.createElement('span');
-        topicSpan.style.cssText = 'color:#93c5fd; font-weight:700; flex-shrink:0;';
-        topicSpan.textContent = String(log.topic || 'unknown');
+        const topicPill = makeMiniPill(topicStyle.label, topicStyle.color, topicStyle.bg, topicStyle.border);
 
-        const refSpan = document.createElement('span');
-        refSpan.style.cssText = 'color:#f8fafc; font-weight:800; flex-shrink:0;';
-        refSpan.textContent = (log.ref_label && log.ref_label !== '—') ? log.ref_label : '';
+        left.appendChild(timeSpan);
+        left.appendChild(topicPill);
+
+        if (log.ref_label && log.ref_label !== '—') {
+            const refSpan = document.createElement('span');
+            refSpan.style.cssText = 'color:#f8fafc; font-weight:900; flex-shrink:0;';
+            refSpan.textContent = log.ref_label;
+            left.appendChild(refSpan);
+        }
+
+        if (chBadge) {
+            left.appendChild(makeMiniPill(chBadge.label, chBadge.color, chBadge.bg, chBadge.border));
+        }
+
+        if (diff) {
+            left.appendChild(makeMiniPill(diff.text, diff.color, diff.bg, diff.border));
+        }
 
         const detailSpan = document.createElement('span');
-        detailSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
+        detailSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:9px;';
         const detailText = (log.details_label && log.details_label !== '—') ? log.details_label : String(log.shopify_event_id || '');
         detailSpan.textContent = detailText;
         detailSpan.title = `${log.shopify_event_id || ''} — ${detailText}`;
-
-        left.appendChild(timeSpan);
-        left.appendChild(topicSpan);
-        if (refSpan.textContent) left.appendChild(refSpan);
         left.appendChild(detailSpan);
 
-        const badge = document.createElement('span');
-        const c = getWebhookStatusColor(log.status);
-        badge.style.cssText = `color:${c}; font-weight:900; text-transform:uppercase; font-size:9px; flex-shrink:0;`;
-        badge.textContent = String(log.status || 'unknown');
+        const statusC = getWebhookStatusColor(log.status);
+        const statusPill = makeMiniPill(
+            String(log.status || 'unknown').toUpperCase(),
+            statusC,
+            `${statusC}20`,
+            `${statusC}55`
+        );
 
         row.appendChild(left);
-        row.appendChild(badge);
+        row.appendChild(statusPill);
         frag.appendChild(row);
     });
     feed.appendChild(frag);
@@ -2536,6 +2647,7 @@ window.renderWebhooksTable = function() {
     if (!wrap) return;
 
     const logs = getFilteredAndSortedWebhookLogs();
+    const diffMap = computeWebhookDiffs(cachedWebhookLogs);
     const countSummary = document.getElementById('webhookModalCountSummary');
     if (countSummary) {
         countSummary.textContent = `${logs.length} of ${cachedWebhookLogs.length} events`;
@@ -2544,17 +2656,18 @@ window.renderWebhooksTable = function() {
     // Seed clean default column widths once (avoids empty-header 105px trap in applyTableInteractivity)
     if (typeof window.cloudTablePrefs === 'object' && window.cloudTablePrefs !== null) {
         const prefKey = 'webhooksTableWrap_wh-row';
-        if (!window.cloudTablePrefs[prefKey]) {
+        if (!window.cloudTablePrefs[prefKey] || !window.cloudTablePrefs[prefKey].widths?.['What Changed']) {
             window.cloudTablePrefs[prefKey] = {
-                order: ['Sel', 'Order / Ref', 'Topic', 'Details', 'Timestamp', 'Status', 'Event ID'],
+                order: ['Sel', 'Order / Ref', 'What Changed', 'Topic', 'Details', 'Timestamp', 'Status', 'Event ID'],
                 widths: {
                     'Sel': '48px',
                     'Order / Ref': '130px',
-                    'Topic': '155px',
-                    'Details': '260px',
+                    'What Changed': '165px',
+                    'Topic': '145px',
+                    'Details': '240px',
                     'Timestamp': '175px',
                     'Status': '105px',
-                    'Event ID': '260px'
+                    'Event ID': '240px'
                 }
             };
         }
@@ -2563,6 +2676,7 @@ window.renderWebhooksTable = function() {
     const columns = [
         { label: 'Sel', key: null, align: 'center' },
         { label: 'Order / Ref', key: 'ref_label', align: 'left' },
+        { label: 'What Changed', key: null, align: 'left' },
         { label: 'Topic', key: 'topic', align: 'left' },
         { label: 'Details', key: 'details_label', align: 'left' },
         { label: 'Timestamp', key: 'created_at', align: 'left' },
@@ -2599,7 +2713,7 @@ window.renderWebhooksTable = function() {
         const emptyTr = document.createElement('tr');
         emptyTr.className = 'wh-row';
         const emptyTd = document.createElement('td');
-        emptyTd.colSpan = 7;
+        emptyTd.colSpan = 8;
         emptyTd.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-style:italic;';
         emptyTd.textContent = 'No webhook logs match the current filter.';
         emptyTr.appendChild(emptyTd);
@@ -2631,10 +2745,20 @@ window.renderWebhooksTable = function() {
             tdRef.title = String(log.ref_label || '—');
             tdRef.textContent = String(log.ref_label || '—');
 
+            const diff = diffMap.get(String(log.id || log.shopify_event_id || ''));
+            const tdDiff = document.createElement('td');
+            tdDiff.style.cssText = 'padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            if (diff) {
+                tdDiff.appendChild(makeMiniPill(diff.text, diff.color, diff.bg, diff.border));
+            } else {
+                tdDiff.textContent = '—';
+            }
+
+            const topicStyle = getWebhookTopicStyle(log.topic, log.shopify_event_id);
             const tdTopic = document.createElement('td');
-            tdTopic.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#93c5fd; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdTopic.style.cssText = `padding:6px 8px; font-family:monospace; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);`;
             tdTopic.title = String(log.topic || 'N/A');
-            tdTopic.textContent = String(log.topic || 'N/A');
+            tdTopic.appendChild(makeMiniPill(topicStyle.label, topicStyle.color, topicStyle.bg, topicStyle.border));
 
             const tdDetails = document.createElement('td');
             tdDetails.style.cssText = 'padding:7px 10px; font-size:10px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
@@ -2650,16 +2774,17 @@ window.renderWebhooksTable = function() {
 
             const tdStatus = document.createElement('td');
             const statusColor = getWebhookStatusColor(log.status);
-            tdStatus.style.cssText = `padding:7px 10px; text-align:center; color:${statusColor}; font-weight:800; font-size:10px; text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);`;
-            tdStatus.textContent = String(log.status || 'unknown');
+            tdStatus.style.cssText = 'padding:6px 8px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdStatus.appendChild(makeMiniPill(String(log.status || 'unknown').toUpperCase(), statusColor, `${statusColor}20`, `${statusColor}55`));
 
             const tdId = document.createElement('td');
-            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
             tdId.title = evId;
             tdId.textContent = evId;
 
             tr.appendChild(tdSel);
             tr.appendChild(tdRef);
+            tr.appendChild(tdDiff);
             tr.appendChild(tdTopic);
             tr.appendChild(tdDetails);
             tr.appendChild(tdTime);
