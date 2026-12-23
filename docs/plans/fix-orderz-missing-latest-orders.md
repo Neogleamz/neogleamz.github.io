@@ -15,6 +15,20 @@ The newest orders show on **FULFILLZ → PACKERZ** but not on **REVENUEZ → ORD
 - Table size: 93 rows / 83 orders. ORDERZ loads through `window.fetchAllSalesLedgerRows` (`neogleamz-engine.js:1652`, keyset pages of 1000 on `id`), so the whole ledger is one page. **Paging is ruled out.**
 - PACKERZ re-queries Supabase every time it opens. ORDERZ renders from the in-memory `salesDB` loaded once by `loadData` (`index.html:~5130`), then kept current by Realtime: `system-realtime-sync.js:260-278` pushes INSERT/UPDATE into `salesDB` and queues `renderSalesTable`.
 
+## Phase 0 result (owner, 2026-12-23): H1 CONFIRMED
+
+A hard refresh of ORDERZ made the missing orders appear. Data, loader, render and filters are fine; the in-memory ledger went stale.
+
+**Likely root cause (code read):** the global Realtime channel's subscribe callback (`system-realtime-sync.js:569-573`) only handles `SUBSCRIBED`. `CHANNEL_ERROR`, `TIMED_OUT` and `CLOSED` are ignored, and there is no `visibilitychange` / `online` handler and no catch-up refetch. Supabase Realtime does not replay changes missed while disconnected, so after a laptop sleep, network change or socket drop, every webhook INSERT during the gap is lost from `salesDB` (and from `taskEngineDB`, `inventoryDB`, `workOrdersDB`, `printQueueDB` too — same channel) until a manual refresh. PACKERZ is unaffected because it re-queries on open. Publication is fine: `sales_ledger` is in `supabase_realtime` (verified).
+
+Secondary suspect (verify while fixing): the focus guard (`queueRender`, ~lines 44-80) defers renders until the focused element blurs; if focus sits in an input that never blurs, the repaint waits indefinitely.
+
+**Fix direction (replaces the H1 bullet in Proposed Approach):**
+1. Handle every subscribe status: on `CHANNEL_ERROR` / `TIMED_OUT` / `CLOSED`, log, show a small visible "Live sync paused — reconnecting" state, and resubscribe with backoff.
+2. On every (re)`SUBSCRIBED` after the first, and on `visibilitychange` → visible and `online`, run a catch-up refetch: `loadData(true)` for the sales ledger (cheap: one keyset page today) plus the existing refetchers for the other cached tables, then repaint (ORDERZ, STATZ hub, open PROFIT FORENSICZ dialog via `neogleamz:processed-sales`).
+3. Debounce the catch-up so a flapping connection cannot stampede Supabase.
+4. Tests: unit-test the status → action mapping and the debounce as pure functions (jsdom), with a mock channel.
+
 ## Hypotheses (check in this order)
 
 | # | Hypothesis | How to confirm |
