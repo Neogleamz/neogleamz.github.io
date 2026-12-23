@@ -15,7 +15,11 @@ This document acts as the permanent, living task tracker integrated directly wit
 > * **🟡 P2 Medium Priority:** UI enhancements, workflow automations, and quality-of-life updates.
 > * **🟢 P3 Backlog:** Approved ideas and long-term targets pending active development.
 ### 🔴 P0 Critical (Blockers & Hotfixes)
-*Clean sweep — all P0 blockers/hotfixes successfully completed and archived!* ✅
+### Target: `main`
+**Epic: Latest Orders Missing from ORDERZ (branch `fix/orderz-missing-latest-orders`)**
+*(Logged by `/idea_intake` from an owner report — 2026-12-23)*
+
+- [ ] `fix/orderz-missing-latest-orders` : **Latest Orders Missing from REVENUEZ → ORDERZ** - The newest orders show on FULFILLZ → PACKERZ but not on REVENUEZ → ORDERZ. Verified read-only: the rows ARE in `sales_ledger` (`#E-4291758953` Etsy and `#1082` draft/NEEDS ATTENTION from 2026-12-23, `#1081`, `#1080`, ...), so the webhook worked; 93 rows = one page, so the new keyset loader is ruled out. PACKERZ re-queries Supabase on open; ORDERZ renders the in-memory `salesDB` kept current by Realtime. Hypotheses: stale in-memory ledger / Realtime not repainting (H1), `renderSalesTable` throwing on a new row shape such as the Etsy `#E-` id or the price-0 NEEDS ATTENTION row (H2), a leftover filter (H3), grouping dropping the order (H4). Phase 0 starts with a hard refresh + console check. ORDERZ feeds STATZ and PROFIT FORENSICZ totals, so those may understate too. (Plan: [docs/plans/fix-orderz-missing-latest-orders.md](../docs/plans/fix-orderz-missing-latest-orders.md)) [Files: assets/js/sales-module.js, assets/js/system-realtime-sync.js, assets/js/neogleamz-engine.js, index.html, tests/orderz-ledger-visibility.test.js]
 
 ### 🟢 P3 Backlog (Ideas & Sandbox)
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
