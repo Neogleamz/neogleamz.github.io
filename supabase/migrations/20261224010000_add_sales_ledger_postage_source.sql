@@ -1,4 +1,6 @@
--- NOT APPLIED. Apply manually in the Supabase SQL Editor after owner approval.
+-- APPLIED to production (qefmeivpjyaukbwadgaz) on 2026-12-23 with owner approval, via
+-- `npx supabase db query --linked -f <this file>` (Management API; not `db push`). Verified: column
+-- present (text, nullable), CHECK present, 0 violators, 93/93 rows NULL.
 --
 -- Migration: Add nullable public.sales_ledger.postage_source (label postage basis).
 -- Date: 2026-12-24
