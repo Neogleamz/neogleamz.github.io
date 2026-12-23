@@ -15,7 +15,12 @@ This document acts as the permanent, living task tracker integrated directly wit
 > * **🟡 P2 Medium Priority:** UI enhancements, workflow automations, and quality-of-life updates.
 > * **🟢 P3 Backlog:** Approved ideas and long-term targets pending active development.
 ### 🔴 P0 Critical (Blockers & Hotfixes)
-*Clean sweep — all P0 blockers/hotfixes successfully completed and archived!* ✅
+
+### Target: `main`
+**Epic: Sales Ledger Order Duplication Race & Fulfillment Sync Integrity (branch `fix/sales-ledger-order-duplication-race`)**
+*(Logged by `/idea_intake` following `/whiteboard_mode` session + dual validation sweep — 2026-12-23)*
+
+- [ ] `fix/sales-ledger-order-duplication-race` : **Sales Ledger Order Duplication Race, Fulfillment Merge Integrity & Defense-in-Depth** - Clean up existing duplicate `sales_ledger` rows and permanently eliminate order duplication caused by the missing replacement unique index after `sales_ledger_order_sku_unique` was dropped (2026-06-30) combined with `shopify-webhook`'s TOCTOU check-then-insert race and ignored `23505` webhook retries. Fixes: (1) transactional Supabase migration (after live read-only PRE-CHECK) coalescing operational/manual fields onto canonical winners, hard-deleting duplicate clones, and adding partial unique index `idx_sales_ledger_order_line_item_unique` on `(order_id, line_item_id) WHERE line_item_id IS NOT NULL AND line_item_id <> ''`; (2) `shopify-webhook` + `shopify-force-sync` hardening (event-ID deduplication, bounded `23505` retry loop, monotonic fulfillment/tracking merge, `dbShippingCost` `Label:` tag vs Billing CSV preservation fix, `fulfillments/create` + `products/*` log completion, deterministic force-sync webhook ID, and CRITICAL admin-JWT auth fix for unauthenticated `replay` bypass + `Object.assign` injection); (3) frontend Vanilla JS hardening (`packerz-module.js` / `sales-module.js` migration to `sales_ledger.id` to eliminate same-SKU QA lockouts and 2x inventory deductions, Packerz duplicate-line Hold Packing guardrail, CSV `.insert().select()` realtime double-push fix + `#` normalization, `executeWithButtonAction` locks on sync/replay/bulk triggers, and replacing dead `fetchSalesData`/`loadSalesLedger` calls with `loadData(true)`); (4) Master Reference schema doc sync. Derived from `/whiteboard_mode` ADR ([docs/architecture/sales-ledger-order-duplication-race.md](file:///d:/GitHub/neogleamz.github.io/docs/architecture/sales-ledger-order-duplication-race.md)). (Plan: [docs/plans/fix-sales-ledger-order-duplication-race.md](file:///d:/GitHub/neogleamz.github.io/docs/plans/fix-sales-ledger-order-duplication-race.md))
 
 ### 🟢 P3 Backlog (Ideas & Sandbox)
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
