@@ -21,7 +21,13 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
 
 ### 🟠 P1 High Priority (Active Epics)
-*Clean sweep — all P1 epics successfully completed and archived!* ✅
+
+### Target: `main`
+**Epic: STATZ Profit Breakdown — PROFIT FORENSICZ (branch `feat/statz-profit-forensicz`)**
+*(Logged by `/idea_intake` following `/whiteboard_mode` session + triple validation sweep — 2026-12-23)*
+
+- [ ] `feat/statz-profit-forensicz` : **PROFIT FORENSICZ — Penny-Exact STATZ Profit Breakdown, Order Ledger & Order X-Ray** - Explain every number on the REVENUEZ → STATZ hub card ($1,058.05 gap between Gross, COGS and Net = sales tax $189.28 + estimated fees $545.21 + label postage $323.56). Phase 0 truth fixes: Gross excludes sales tax, COGS frozen at sale (snapshot-first, never re-multiplied by qty), Net per unit sold (not per ledger row), deterministic carrier row, webhook `net_profit` without tax, partial refunds recorded, paged `loadData` past the 1,000-row cap, payout-duplication repair (owner-approved), relabeled hub rows. Phase 1 MVP: a `<dialog>` with lens tiles + formula receipts, a Penny Bridge that closes to $0.00 for any scope, Red Flagz, a searchable Order Ledger whose totals row equals the bridge, an Order X-Ray drawer with source badges (Snapshot / Estimated / Missing), CSV export and Print P&L, built with DOM APIs only. *Blocked on 8 owner decisions (plan §2) before execution.* Derived from `/whiteboard_mode` ADR ([docs/architecture/statz-profit-forensicz.md](../docs/architecture/statz-profit-forensicz.md)). (Plan: [docs/plans/feat-statz-profit-forensicz.md](../docs/plans/feat-statz-profit-forensicz.md)) [Files: assets/js/neogleamz-engine.js, assets/js/sales-module.js, assets/js/analytics-module.js, assets/js/kpi-reports-module.js, assets/js/profit-forensicz-module.js, assets/js/system-event-delegator.js, index.html, supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, tools/SK8Lytz_App_Master_Reference.md, tests/sales-engine.test.js, tests/profit-journal.test.js]
+
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
 *Clean sweep — all P2 enhancements successfully completed and archived!* ✅
