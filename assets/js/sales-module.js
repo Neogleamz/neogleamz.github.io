@@ -2133,6 +2133,46 @@ function isWebhooksModalOpen() {
     return !!(modal && modal.style.display !== 'none');
 }
 
+function formatWebhookRef(log) {
+    const topic = String(log.topic || '').toLowerCase();
+    if (topic.startsWith('orders/')) {
+        return log.order_name ? String(log.order_name) : (log.fulfill_order_id ? `#${log.fulfill_order_id}` : '—');
+    }
+    if (topic.startsWith('fulfillments/')) {
+        return log.fulfill_order_id ? `Order ID ${log.fulfill_order_id}` : (log.order_name ? String(log.order_name) : '—');
+    }
+    if (topic.startsWith('products/')) {
+        return log.product_title ? String(log.product_title) : '—';
+    }
+    return log.order_name || log.fulfill_order_id || log.product_title || '—';
+}
+
+function formatWebhookDetails(log) {
+    const topic = String(log.topic || '').toLowerCase();
+    const parts = [];
+    if (topic.startsWith('orders/')) {
+        if (log.total_price !== null && log.total_price !== undefined && log.total_price !== '') {
+            const num = parseFloat(log.total_price);
+            parts.push(Number.isFinite(num) ? `$${num.toFixed(2)}` : `$${log.total_price}`);
+        }
+        const statusBits = [log.financial_status, log.fulfillment_status].filter(Boolean);
+        if (statusBits.length > 0) parts.push(statusBits.join(' / '));
+        if (log.tags && String(log.tags).trim() !== '') parts.push(`[${String(log.tags).trim()}]`);
+    } else if (topic.startsWith('fulfillments/')) {
+        if (log.carrier) parts.push(String(log.carrier));
+        if (log.tracking) parts.push(String(log.tracking));
+    } else if (topic.startsWith('products/')) {
+        if (log.product_title) parts.push(String(log.product_title));
+    }
+    return parts.join(' • ') || '—';
+}
+
+function enrichWebhookLog(row) {
+    const ref_label = formatWebhookRef(row);
+    const details_label = formatWebhookDetails(row);
+    return { ...row, ref_label, details_label };
+}
+
 function getFilteredAndSortedWebhookLogs() {
     const q = webhookSearchQuery.trim().toLowerCase();
     const filtered = cachedWebhookLogs.filter(log => {
@@ -2140,10 +2180,18 @@ function getFilteredAndSortedWebhookLogs() {
             return false;
         }
         if (q) {
-            const evId = String(log.shopify_event_id || '').toLowerCase();
-            const topic = String(log.topic || '').toLowerCase();
-            const st = String(log.status || '').toLowerCase();
-            return evId.includes(q) || topic.includes(q) || st.includes(q);
+            const haystack = [
+                log.shopify_event_id,
+                log.topic,
+                log.status,
+                log.ref_label,
+                log.details_label,
+                log.order_name,
+                log.tracking,
+                log.carrier,
+                log.tags
+            ].map(v => String(v || '').toLowerCase()).join(' ');
+            return haystack.includes(q);
         }
         return true;
     });
@@ -2246,16 +2294,23 @@ window.renderWebhookLiveConsole = function() {
             : '--:--';
 
         const topicSpan = document.createElement('span');
-        topicSpan.style.cssText = 'color:#e2e8f0; font-weight:700; flex-shrink:0;';
+        topicSpan.style.cssText = 'color:#93c5fd; font-weight:700; flex-shrink:0;';
         topicSpan.textContent = String(log.topic || 'unknown');
 
-        const idSpan = document.createElement('span');
-        idSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
-        idSpan.textContent = String(log.shopify_event_id || '');
+        const refSpan = document.createElement('span');
+        refSpan.style.cssText = 'color:#f8fafc; font-weight:800; flex-shrink:0;';
+        refSpan.textContent = (log.ref_label && log.ref_label !== '—') ? log.ref_label : '';
+
+        const detailSpan = document.createElement('span');
+        detailSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
+        const detailText = (log.details_label && log.details_label !== '—') ? log.details_label : String(log.shopify_event_id || '');
+        detailSpan.textContent = detailText;
+        detailSpan.title = `${log.shopify_event_id || ''} — ${detailText}`;
 
         left.appendChild(timeSpan);
         left.appendChild(topicSpan);
-        left.appendChild(idSpan);
+        if (refSpan.textContent) left.appendChild(refSpan);
+        left.appendChild(detailSpan);
 
         const badge = document.createElement('span');
         const c = getWebhookStatusColor(log.status);
@@ -2271,26 +2326,27 @@ window.renderWebhookLiveConsole = function() {
 
 window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
     if (!slim || (!slim.id && !slim.shopify_event_id)) return;
+    const enriched = enrichWebhookLog(slim);
 
     const matches = (entry) => (
-        (slim.id && entry.id && String(entry.id) === String(slim.id)) ||
-        (slim.shopify_event_id && entry.shopify_event_id && String(entry.shopify_event_id) === String(slim.shopify_event_id))
+        (enriched.id && entry.id && String(entry.id) === String(enriched.id)) ||
+        (enriched.shopify_event_id && entry.shopify_event_id && String(entry.shopify_event_id) === String(enriched.shopify_event_id))
     );
 
     if (eventType === 'INSERT') {
         const idx = cachedWebhookLogs.findIndex(matches);
         if (idx === -1) {
-            cachedWebhookLogs.unshift(slim);
+            cachedWebhookLogs.unshift(enriched);
             if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
         } else {
-            cachedWebhookLogs[idx] = { ...cachedWebhookLogs[idx], ...slim };
+            cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
         }
     } else if (eventType === 'UPDATE') {
         const idx = cachedWebhookLogs.findIndex(matches);
         if (idx !== -1) {
-            cachedWebhookLogs[idx] = { ...cachedWebhookLogs[idx], ...slim };
+            cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
         } else {
-            cachedWebhookLogs.unshift(slim);
+            cachedWebhookLogs.unshift(enriched);
             if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
         }
     } else if (eventType === 'DELETE') {
@@ -2444,13 +2500,13 @@ window.fetchWebhookLogs = async function(options = {}) {
     try {
         const { data, error } = await supabaseClient
             .from('shopify_webhook_logs')
-            .select('id, shopify_event_id, topic, status, created_at')
+            .select('id, shopify_event_id, topic, status, created_at, order_name:payload->>name, fulfill_order_id:payload->>order_id, product_title:payload->>title, total_price:payload->>total_price, financial_status:payload->>financial_status, fulfillment_status:payload->>fulfillment_status, carrier:payload->>tracking_company, tracking:payload->tracking_numbers->>0, tags:payload->>tags')
             .order('created_at', { ascending: false })
             .limit(100);
 
         if (error) throw error;
 
-        cachedWebhookLogs = data || [];
+        cachedWebhookLogs = (data || []).map(enrichWebhookLog);
         window.renderWebhookLiveConsole();
         if (isWebhooksModalOpen()) {
             window.renderWebhooksTable();
@@ -2490,13 +2546,15 @@ window.renderWebhooksTable = function() {
         const prefKey = 'webhooksTableWrap_wh-row';
         if (!window.cloudTablePrefs[prefKey]) {
             window.cloudTablePrefs[prefKey] = {
-                order: ['Sel', 'Event ID', 'Topic', 'Timestamp', 'Status'],
+                order: ['Sel', 'Order / Ref', 'Topic', 'Details', 'Timestamp', 'Status', 'Event ID'],
                 widths: {
                     'Sel': '48px',
-                    'Event ID': '290px',
-                    'Topic': '190px',
-                    'Timestamp': '190px',
-                    'Status': '115px'
+                    'Order / Ref': '130px',
+                    'Topic': '155px',
+                    'Details': '260px',
+                    'Timestamp': '175px',
+                    'Status': '105px',
+                    'Event ID': '260px'
                 }
             };
         }
@@ -2504,10 +2562,12 @@ window.renderWebhooksTable = function() {
 
     const columns = [
         { label: 'Sel', key: null, align: 'center' },
-        { label: 'Event ID', key: 'shopify_event_id', align: 'left' },
+        { label: 'Order / Ref', key: 'ref_label', align: 'left' },
         { label: 'Topic', key: 'topic', align: 'left' },
+        { label: 'Details', key: 'details_label', align: 'left' },
         { label: 'Timestamp', key: 'created_at', align: 'left' },
-        { label: 'Status', key: 'status', align: 'center' }
+        { label: 'Status', key: 'status', align: 'center' },
+        { label: 'Event ID', key: 'shopify_event_id', align: 'left' }
     ];
 
     const table = document.createElement('table');
@@ -2539,7 +2599,7 @@ window.renderWebhooksTable = function() {
         const emptyTr = document.createElement('tr');
         emptyTr.className = 'wh-row';
         const emptyTd = document.createElement('td');
-        emptyTd.colSpan = 5;
+        emptyTd.colSpan = 7;
         emptyTd.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-style:italic;';
         emptyTd.textContent = 'No webhook logs match the current filter.';
         emptyTr.appendChild(emptyTd);
@@ -2566,15 +2626,20 @@ window.renderWebhooksTable = function() {
             radio.style.cursor = 'pointer';
             tdSel.appendChild(radio);
 
-            const tdId = document.createElement('td');
-            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
-            tdId.title = evId;
-            tdId.textContent = evId;
+            const tdRef = document.createElement('td');
+            tdRef.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdRef.title = String(log.ref_label || '—');
+            tdRef.textContent = String(log.ref_label || '—');
 
             const tdTopic = document.createElement('td');
-            tdTopic.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdTopic.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#93c5fd; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
             tdTopic.title = String(log.topic || 'N/A');
             tdTopic.textContent = String(log.topic || 'N/A');
+
+            const tdDetails = document.createElement('td');
+            tdDetails.style.cssText = 'padding:7px 10px; font-size:10px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdDetails.title = String(log.details_label || '—');
+            tdDetails.textContent = String(log.details_label || '—');
 
             const tdTime = document.createElement('td');
             tdTime.style.cssText = 'padding:7px 10px; font-size:10px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
@@ -2588,11 +2653,18 @@ window.renderWebhooksTable = function() {
             tdStatus.style.cssText = `padding:7px 10px; text-align:center; color:${statusColor}; font-weight:800; font-size:10px; text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);`;
             tdStatus.textContent = String(log.status || 'unknown');
 
+            const tdId = document.createElement('td');
+            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdId.title = evId;
+            tdId.textContent = evId;
+
             tr.appendChild(tdSel);
-            tr.appendChild(tdId);
+            tr.appendChild(tdRef);
             tr.appendChild(tdTopic);
+            tr.appendChild(tdDetails);
             tr.appendChild(tdTime);
             tr.appendChild(tdStatus);
+            tr.appendChild(tdId);
             tbody.appendChild(tr);
         });
     }

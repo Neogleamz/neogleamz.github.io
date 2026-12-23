@@ -287,15 +287,25 @@
             queueRender('updateHubStats');
         }
 
-        // 4b. Shopify Webhook Logs (metadata-only projection — drop heavy JSONB payload immediately)
+        // 4b. Shopify Webhook Logs (project summary fields and immediately drop heavy JSONB payload)
         if (table === 'shopify_webhook_logs') {
             const rec = eventType === 'DELETE' ? (oldRecord || {}) : (newRecord || {});
+            const p = (rec.payload && typeof rec.payload === 'object') ? rec.payload : {};
             const slim = {
                 id: rec.id,
                 shopify_event_id: rec.shopify_event_id,
                 topic: rec.topic,
                 status: rec.status,
-                created_at: rec.created_at
+                created_at: rec.created_at,
+                order_name: p.name || null,
+                fulfill_order_id: p.order_id ? String(p.order_id) : null,
+                product_title: p.title || null,
+                total_price: p.total_price || null,
+                financial_status: p.financial_status || null,
+                fulfillment_status: p.fulfillment_status || null,
+                carrier: p.tracking_company || null,
+                tracking: (Array.isArray(p.tracking_numbers) && p.tracking_numbers[0]) || p.tracking_number || null,
+                tags: p.tags || null
             };
             if (typeof window.applyWebhookLogRealtimeEvent === 'function') {
                 window.applyWebhookLogRealtimeEvent(eventType, slim);
