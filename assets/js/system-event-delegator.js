@@ -1272,17 +1272,30 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_openPdf':
                     event.preventDefault();
                     event.stopPropagation();
-                    window.open(el.getAttribute('data-url'), '_blank');
+                    // URL guard: https-only. Fail closed (nothing opens) if the guard helper is missing.
+                    if (typeof window.openSafeUrl === 'function') {
+                        window.openSafeUrl(el.getAttribute('data-url'));
+                    } else if (typeof window.sysLog === 'function') {
+                        window.sysLog('[URL Guard] openSafeUrl unavailable; link blocked', true);
+                    }
                     break;
                 case 'click_openVideo':
                     event.preventDefault();
                     event.stopPropagation();
-                    if(window.openMediaModal) window.openMediaModal(el.getAttribute('data-url'), 'vid');
+                    if (typeof window.openSafeMedia === 'function') {
+                        window.openSafeMedia(el.getAttribute('data-url'), 'vid');
+                    } else if (typeof window.sysLog === 'function') {
+                        window.sysLog('[URL Guard] openSafeMedia unavailable; link blocked', true);
+                    }
                     break;
                 case 'click_openImage':
                     event.preventDefault();
                     event.stopPropagation();
-                    if(window.openMediaModal) window.openMediaModal(el.getAttribute('data-url'), 'img');
+                    if (typeof window.openSafeMedia === 'function') {
+                        window.openSafeMedia(el.getAttribute('data-url'), 'img');
+                    } else if (typeof window.sysLog === 'function') {
+                        window.sysLog('[URL Guard] openSafeMedia unavailable; link blocked', true);
+                    }
                     break;
 
                 case 'click_removeBatchItem':

@@ -63,6 +63,126 @@ window.safeHTML = function(dirtyHTML) {
     return div.innerHTML;
 };
 
+// ==========================================
+// URL SCHEME GUARD (https-only link/media openers)
+// ==========================================
+// Wrapped in an IIFE so the private helpers add no global lexical bindings; the public API hangs off window.
+(function() {
+
+/**
+ * Shows a static, user-facing error message. Never echoes caller-supplied data.
+ * Order of preference: showToast (error style), sysLog (error), console.warn. Never throws.
+ * @param {string} msg - A STATIC message literal.
+ * @returns {void}
+ */
+function urlGuardNotify(msg) {
+    try {
+        if (typeof window.showToast === 'function') {
+            window.showToast(msg, 'error');
+        } else if (typeof window.sysLog === 'function') {
+            window.sysLog(msg, true);
+        } else {
+            console.warn(msg);
+        }
+    } catch (_e) {
+        try { console.warn(msg); } catch (_e2) { /* nothing left to report to */ }
+    }
+}
+
+/**
+ * Writes a static developer/audit line to the system log when it exists. Never throws.
+ * @param {string} msg - A STATIC message literal (never a URL).
+ * @returns {void}
+ */
+function urlGuardLog(msg) {
+    try {
+        if (typeof window.sysLog === 'function') window.sysLog(msg, true);
+    } catch (_e) { /* logging must never break the caller */ }
+}
+
+/**
+ * Validates a link or media URL. Only absolute https URLs with a host and no credentials pass.
+ * Pure: no side effects, never throws.
+ * @param {*} raw - Untrusted value (usually a data-url attribute or DB column).
+ * @returns {string|null} The normalized href, or null when refused.
+ */
+window.parseSafeMediaUrl = function(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (trimmed === '') return null;
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    } catch (_e) {
+        return null;
+    }
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username !== '' || parsed.password !== '' || parsed.hostname === '') return null;
+    return parsed.href;
+};
+
+/**
+ * Tells the user a link was refused. Static text only; the URL is never shown or logged.
+ * @returns {void}
+ */
+window.refuseUnsafeUrl = function() {
+    urlGuardNotify('Blocked: link is not a secure (https) URL.');
+    urlGuardLog('[URL Guard] Refused unsafe link');
+};
+
+/**
+ * Opens a validated https URL in a new tab with the opener link severed.
+ * Must be called synchronously from a click handler (user gesture).
+ * @param {*} raw - Untrusted URL value.
+ * @returns {boolean} true when a tab was opened.
+ */
+window.openSafeUrl = function(raw) {
+    const href = window.parseSafeMediaUrl(raw);
+    if (href === null) {
+        window.refuseUnsafeUrl();
+        return false;
+    }
+    let win;
+    try {
+        win = window.open(href, '_blank');
+    } catch (_e) {
+        urlGuardLog('[URL Guard] window.open failed');
+        win = null;
+    }
+    if (!win) {
+        urlGuardNotify('Pop-up blocked. Allow pop-ups for this site, then try again.');
+        return false;
+    }
+    try { win.opener = null; } catch (_e) { /* benign: handle may be restricted */ }
+    return true;
+};
+
+/**
+ * Opens a validated https URL in the shared media modal.
+ * @param {*} raw - Untrusted URL value.
+ * @param {string} renderType - One of 'img', 'vid', 'iframe'.
+ * @returns {boolean} true when the media modal was asked to render.
+ */
+window.openSafeMedia = function(raw, renderType) {
+    const href = window.parseSafeMediaUrl(raw);
+    if (href === null) {
+        window.refuseUnsafeUrl();
+        return false;
+    }
+    if (renderType !== 'img' && renderType !== 'vid' && renderType !== 'iframe') {
+        urlGuardLog('[URL Guard] Unsupported media type');
+        return false;
+    }
+    if (typeof window.openMediaModal !== 'function') {
+        urlGuardLog('[URL Guard] openMediaModal unavailable');
+        return false;
+    }
+    window.openMediaModal(href, renderType);
+    return true;
+};
+
+})();
+
 /**
  * Recursively calculates the exact raw material and labor cost of any given Recipe.
  * Uses optional chaining and null-coalescing to prevent faults on undefined references.

@@ -1729,15 +1729,49 @@ function insertSOPToken(token) {
     if (window.activeSOPTextAreaId === 'richText') {
         const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]]+)\]/i);
         if (urlMatch) {
-            const url = urlMatch[1];
-            if (window.activeRichTextContainer) {
-                window.activeRichTextContainer.focus();
-                if (window.activeRichTextRange) {
-                    let sel = window.getSelection();
+            // URL guard: validate first; fail closed if the guard helper is missing.
+            const safeUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(urlMatch[1]) : null;
+            if (typeof window.parseSafeMediaUrl !== 'function') {
+                if (typeof window.sysLog === 'function') window.sysLog('[URL Guard] parseSafeMediaUrl unavailable; image not inserted', true);
+            } else if (safeUrl === null) {
+                if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl();
+            } else if (window.activeRichTextContainer) {
+                const rtc = window.activeRichTextContainer;
+                rtc.focus();
+                const sel = window.getSelection();
+                if (window.activeRichTextRange && sel) {
                     sel.removeAllRanges();
                     sel.addRange(window.activeRichTextRange);
                 }
-                document.execCommand('insertHTML', false, `<img src="${url}" style="max-height:100px; border-radius:6px; vertical-align:middle; cursor:zoom-in; margin:2px;" data-click="click_openImage" data-url="${url}">&nbsp;`);
+                // Build the image token with DOM APIs (no HTML string parsing of the URL).
+                const imgEl = document.createElement('img');
+                imgEl.src = safeUrl;
+                imgEl.style.cssText = 'max-height:100px; border-radius:6px; vertical-align:middle; cursor:zoom-in; margin:2px;';
+                imgEl.setAttribute('data-click', 'click_openImage');
+                imgEl.setAttribute('data-url', safeUrl);
+                const spacer = document.createTextNode(' ');
+                const frag = document.createDocumentFragment();
+                frag.appendChild(imgEl);
+                frag.appendChild(spacer);
+                // Insert at the caret when it sits inside the editor; otherwise append at the end.
+                let range = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+                if (!range || !rtc.contains(range.commonAncestorContainer)) {
+                    range = document.createRange();
+                    range.selectNodeContents(rtc);
+                    range.collapse(false);
+                }
+                range.deleteContents();
+                range.insertNode(frag);
+                // Place the caret after the inserted spacer, as insertHTML did.
+                const after = document.createRange();
+                after.setStartAfter(spacer);
+                after.collapse(true);
+                if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(after);
+                }
+                // insertHTML fired an input event; keep that side effect for any dirty-state listeners.
+                rtc.dispatchEvent(new Event('input', { bubbles: true }));
             }
         }
         window.activeSOPTextAreaId = null;
@@ -2303,12 +2337,21 @@ if (!window.isPackerzListenerBound) {
         } else if (action === 'addInlineSOPRow') {
             if(typeof window.addPackerzSOPRow === 'function') window.addPackerzSOPRow(btn);
         } else if (action === 'openMediaContext') {
-            if(typeof openMediaModal === 'function') openMediaModal(btn.dataset.url, btn.dataset.type);
+            // URL guard: https-only + media type whitelist. Fail closed if the guard helper is missing.
+            if (typeof window.openSafeMedia === 'function') {
+                window.openSafeMedia(btn.dataset.url, btn.dataset.type);
+            } else if (typeof window.sysLog === 'function') {
+                window.sysLog('[URL Guard] openSafeMedia unavailable; link blocked', true);
+            }
         } else if (action === 'stopProp') {
             e.stopPropagation();
         } else if (action === 'openWindowBlank') {
             e.preventDefault(); e.stopPropagation();
-            window.open(btn.dataset.url, '_blank');
+            if (typeof window.openSafeUrl === 'function') {
+                window.openSafeUrl(btn.dataset.url);
+            } else if (typeof window.sysLog === 'function') {
+                window.sysLog('[URL Guard] openSafeUrl unavailable; link blocked', true);
+            }
         } else if (action === 'openScanner') {
             if(typeof openCameraScanner === 'function') openCameraScanner(btn.dataset.expected, btn.dataset.rowid, btn.dataset.item);
         } else if (action === 'executeCompletion') {
@@ -2791,9 +2834,16 @@ window.initializeCameraSyncChannel = function() {
             window.handleRemoteCaptureSavingOnPC(payload.imageUrl);
         })
         .on('broadcast', { event: 'REMOTE_CAPTURE_COMPLETE' }, (envelope) => {
-            const payload = envelope.payload;
-            sysLog(`[Realtime Camera] Received remote photo URL on PC: ${payload.imageUrl}`);
-            window.handleRemoteCaptureCompleteOnPC(payload.imageUrl);
+            const payload = (envelope && envelope.payload) || {};
+            // URL guard: validate the broadcast URL before ANY use (log, token, thumbnail). Refuse and stop if invalid.
+            const safeImageUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(payload.imageUrl) : null;
+            if (safeImageUrl === null) {
+                sysLog('[Realtime Camera] Remote photo URL refused (not a secure https URL).', true);
+                if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl();
+                return;
+            }
+            sysLog(`[Realtime Camera] Received remote photo URL on PC: ${safeImageUrl}`);
+            window.handleRemoteCaptureCompleteOnPC(safeImageUrl);
         })
         .on('broadcast', { event: 'REMOTE_PHOTO_DELETE' }, (envelope) => {
             const payload = envelope.payload;
@@ -3054,7 +3104,19 @@ window.handleRemoteCaptureSavingOnPC = function(_imageUrl) {
     }
 };
 
-window.handleRemoteCaptureCompleteOnPC = function(imageUrl) {
+window.handleRemoteCaptureCompleteOnPC = function(rawImageUrl) {
+    // URL guard: validate before ANY use (tracking array, token, data-url, img.src, thumbnail open).
+    // Refuse and stop if invalid; fail closed if the guard helper is missing.
+    if (typeof window.parseSafeMediaUrl !== 'function') {
+        if (typeof window.sysLog === 'function') window.sysLog('[URL Guard] parseSafeMediaUrl unavailable; remote photo blocked', true);
+        return;
+    }
+    const imageUrl = window.parseSafeMediaUrl(rawImageUrl);
+    if (imageUrl === null) {
+        if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl();
+        return;
+    }
+
     // Stage in session uploads tracking array
     if (!window.remoteSessionUploadedUrls) window.remoteSessionUploadedUrls = [];
     window.remoteSessionUploadedUrls.push(imageUrl);
@@ -3129,7 +3191,13 @@ window.handleRemoteCaptureCompleteOnPC = function(imageUrl) {
         const img = document.createElement('img');
         img.src = imageUrl;
         img.style.cssText = "width:100%; height:100%; object-fit:cover;";
-        img.addEventListener('click', () => window.open(imageUrl, '_blank'));
+        img.addEventListener('click', () => {
+            if (typeof window.openSafeUrl === 'function') {
+                window.openSafeUrl(imageUrl);
+            } else if (typeof window.sysLog === 'function') {
+                window.sysLog('[URL Guard] openSafeUrl unavailable; link blocked', true);
+            }
+        });
 
         const deleteBtn = document.createElement('button');
         deleteBtn.textContent = '✕';

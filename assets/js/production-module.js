@@ -27,12 +27,18 @@ function parseMediaUrl(url) {
     let m = url.match(/\/(?:file\/d\/|uc\?id=|open\?id=)([a-zA-Z0-9_-]+)/);
     return m ? m[1] : null;
 }
-function openMediaModal(url, renderType) { try { const container = document.getElementById('mediaContainer'); if(renderType === 'img') { container.style.background = 'transparent'; container.innerHTML = window.safeHTML(
-    `<img src="${url}" style="max-width:100%; max-height:100%; object-fit:contain; cursor: zoom-out;" data-click="click_closeMediaModal">`
+function openMediaModal(url, renderType) { try {
+    // URL guard (self-guarding sink): https-only, known render types only. On refusal touch nothing (no half-open modal).
+    if (typeof window.parseSafeMediaUrl !== 'function') { sysLog('[URL Guard] parseSafeMediaUrl unavailable; media blocked', true); return; }
+    const safeUrl = window.parseSafeMediaUrl(url);
+    if (safeUrl === null) { if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl(); return; }
+    if (renderType !== 'img' && renderType !== 'vid' && renderType !== 'iframe') { sysLog('[URL Guard] Unsupported media type', true); return; }
+    const container = document.getElementById('mediaContainer'); if(renderType === 'img') { container.style.background = 'transparent'; container.innerHTML = window.safeHTML(
+    `<img src="${safeUrl}" style="max-width:100%; max-height:100%; object-fit:contain; cursor: zoom-out;" data-click="click_closeMediaModal">`
 ); } else if (renderType === 'vid') { container.style.background = '#000000'; container.innerHTML = window.safeHTML(
-    `<video src="${url}" style="max-width:100%; max-height:100%; outline:none; box-shadow:0 0 40px rgba(0,0,0,0.5);" controls autoplay controlsList="nodownload"></video>`
+    `<video src="${safeUrl}" style="max-width:100%; max-height:100%; outline:none; box-shadow:0 0 40px rgba(0,0,0,0.5);" controls autoplay controlsList="nodownload"></video>`
 ); } else { container.style.background = '#ffffff'; container.innerHTML = window.safeHTML(
-    `<iframe src="${url}" style="width:100%; height:100%; border:none;" allowfullscreen allow="autoplay"></iframe>`
+    `<iframe src="${safeUrl}" style="width:100%; height:100%; border:none;" allowfullscreen allow="autoplay"></iframe>`
 ); } document.getElementById('mediaModal').style.display = 'flex'; } catch(e) { sysLog(e.message, true); } }
 window.closeMediaModal = function() { try { document.getElementById('mediaModal').style.display = 'none'; document.getElementById('mediaContainer').innerHTML = window.safeHTML(''); } catch(e) { sysLog(e.message, true); } }
 
@@ -442,22 +448,56 @@ function extractSOPDataFromUI(containerId) {
             let typeSel = mr.querySelector('.m-type');
             let urlInp = mr.querySelector('.m-url');
             if (typeSel && urlInp) {
-                attachments.push({type: typeSel.value, url: urlInp.value});
+                // Non-empty URLs were validated by findUnsafeSOPAttachmentInput before save; store the normalized https href.
+                const safeAttachmentUrl = (urlInp.value.trim() !== '' && typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(urlInp.value) : null;
+                attachments.push({type: typeSel.value, url: safeAttachmentUrl !== null ? safeAttachmentUrl : urlInp.value});
             }
         });
-        if(t && (t.innerHTML.trim() || attachments.length > 0)) { 
-            steps.push({ text: t.innerHTML.trim(), attachments: attachments }); 
-        } 
-    }); 
+        if(t && (t.innerHTML.trim() || attachments.length > 0)) {
+            steps.push({ text: t.innerHTML.trim(), attachments: attachments });
+        }
+    });
     return steps;
+}
+
+/**
+ * URL guard for the SOP editor save path: returns the first non-empty attachment URL input
+ * that is not an absolute https URL (empty fields mean "no attachment" and are allowed).
+ * Fails closed: if the guard helper is missing, any non-empty URL input is returned as unsafe.
+ * @param {string} containerId - SOP editor container id.
+ * @returns {HTMLInputElement|null} The offending input, or null when every URL is safe or empty.
+ */
+function findUnsafeSOPAttachmentInput(containerId) {
+    const root = document.getElementById(containerId);
+    if (!root) return null;
+    const hasGuard = typeof window.parseSafeMediaUrl === 'function';
+    const inputs = root.querySelectorAll('.sop-step-row .media-row .m-url');
+    for (const inp of inputs) {
+        if (inp.value.trim() === '') continue;
+        if (!hasGuard || window.parseSafeMediaUrl(inp.value) === null) return inp;
+    }
+    return null;
 }
 
 window.saveMasterSOP = async function() {
     const p = document.getElementById('sopMasterProductSelect').value;
     if(!p) return;
 
+    // URL guard: refuse the save (no DB write, editor stays open) if any attachment URL is not https.
+    const sopEditorContainer = currentSopMode === 'packerz' ? 'packerzSopEditorArea' : 'sopMasterEditorArea';
+    const unsafeInput = findUnsafeSOPAttachmentInput(sopEditorContainer);
+    if (unsafeInput) {
+        if (typeof window.parseSafeMediaUrl !== 'function') {
+            sysLog('[URL Guard] parseSafeMediaUrl unavailable; SOP save blocked', true);
+        } else if (typeof window.refuseUnsafeUrl === 'function') {
+            window.refuseUnsafeUrl();
+        }
+        try { unsafeInput.focus(); } catch (_e) { /* focus is a convenience only */ }
+        return;
+    }
+
     await executeWithButtonAction('btnSaveMasterSOP', 'UPLOADING PROTOCOLS...', '💾 SAVED SUCCESSFULLY!', async () => {
-        const targetContainer = currentSopMode === 'packerz' ? 'packerzSopEditorArea' : 'sopMasterEditorArea';
+        const targetContainer = sopEditorContainer;
         let steps = extractSOPDataFromUI(targetContainer);
         let rawQa = document.getElementById('productionAdminQA')?.value || '';
         let qaLines = rawQa.trim() === '' ? [] : rawQa.split('\n').map(l=>l.trim());

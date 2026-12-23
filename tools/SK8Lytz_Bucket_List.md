@@ -15,11 +15,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 > * **🟡 P2 Medium Priority:** UI enhancements, workflow automations, and quality-of-life updates.
 > * **🟢 P3 Backlog:** Approved ideas and long-term targets pending active development.
 ### 🔴 P0 Critical (Blockers & Hotfixes)
-### Target: `main`
-**Epic: PDF/Media Link URL-Scheme Guard (branch `fix/click-openpdf-scheme-check`)**
-*(Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23)*
-
-- [ ] `fix/click-openpdf-scheme-check` : **PDF/Media Link URL-Scheme Guard** - Security HIGH: `click_openPdf`/`openVideo`/`openImage` (delegator), the Packerz media/thumbnail opens and `openMediaModal` open a `data-url` value with no URL-scheme validation. Add a shared https-only guard in the engine (`parseSafeMediaUrl`/`openSafeUrl`), fail closed with a static in-app toast, null-check pop-ups. Verified link origins (Supabase `sop-media`, Google Drive, SharePoint) are all absolute https, so legitimate links keep working. 7 owner decisions with safe defaults. (Plan: [docs/plans/fix-click-openpdf-scheme-check.md](../docs/plans/fix-click-openpdf-scheme-check.md)) [Files: assets/js/neogleamz-engine.js, assets/js/system-event-delegator.js, assets/js/packerz-module.js, assets/js/production-module.js, tests/url-scheme-guard.test.js]
+*Clean sweep — all P0 blockers/hotfixes successfully completed and archived!* ✅
 
 ### 🟢 P3 Backlog (Ideas & Sandbox)
 *Clean sweep — all backlog sandbox ideas successfully completed and archived!* ✅
@@ -54,6 +50,14 @@ This document acts as the permanent, living task tracker integrated directly wit
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Epic: PDF/Media Link URL-Scheme Guard (branch `fix/click-openpdf-scheme-check`)**
+*(Archived — 2026-12-23)*
+*Logged by `/idea_intake` following the PROFIT FORENSICZ ship + planning sweep — 2026-12-23. Executed as a single-task `/bucketlist` pass (commit `f52afd0`).*
+
+#### 🔴 P0 — Critical (Blockers & Hotfixes)
+- [x] `fix/click-openpdf-scheme-check` : **PDF/Media Link URL-Scheme Guard** - Security HIGH: `click_openPdf`/`openVideo`/`openImage` (delegator), the Packerz media/thumbnail opens and `openMediaModal` open a `data-url` value with no URL-scheme validation. Add a shared https-only guard in the engine (`parseSafeMediaUrl`/`openSafeUrl`), fail closed with a static in-app toast, null-check pop-ups. Verified link origins (Supabase `sop-media`, Google Drive, SharePoint) are all absolute https, so legitimate links keep working. 7 owner decisions with safe defaults. *Done — all owner decisions D1-D9 answered "defaults"; scope widened per the swarm to also reject non-https SOP attachment URLs on save, validate Realtime remote-capture photo URLs before any use, and DOM-build the rich-text image insert (no more `execCommand('insertHTML')`). Verified: 0 unguarded URL sinks, XSS unchanged at 15 advisory-only in `tools/*.html`, 294/294 tests (109 new), 0 ESLint errors/warnings, 0 new Nomenclature findings. Commit `f52afd0`. Behavior change: SOP saves are now refused while any attachment holds a non-https URL or plain text. Follow-ups for `chore/security-debt-b8`: raw `imageUrl` in the `REMOTE_PHOTO_DELETE` broadcast path, Ctrl+Z no longer undoes a rich-text image insert, rich-text insert branch has no UI trigger.* (Plan: [docs/plans/fix-click-openpdf-scheme-check.md](../docs/plans/fix-click-openpdf-scheme-check.md); batch plan: [docs/plans/fix-click-openpdf-scheme-check-1.md](../docs/plans/fix-click-openpdf-scheme-check-1.md)) [Files: assets/js/neogleamz-engine.js, assets/js/system-event-delegator.js, assets/js/packerz-module.js, assets/js/production-module.js, tests/url-scheme-guard.test.js]
 
 ### Target: `main`
 **Epic: STATZ Profit Breakdown — PROFIT FORENSICZ (branch `feat/statz-profit-forensicz`)**
