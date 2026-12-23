@@ -2113,6 +2113,7 @@ window.triggerShopifyCatalogSync = async function() {
 let cachedWebhookLogs = [];
 let modalWebhookLogs = [];
 let webhookTotalCount = 0;
+let webhookDbCounts = { total: 0, processed: 0, pending: 0, failed: 0, loaded: false };
 let webhookPage = 1;
 let webhookPageSize = 100; // '10' | '25' | '50' | '100' | 'all'
 let webhookLogsFetchInFlight = false;
@@ -2223,16 +2224,41 @@ function getFilteredAndSortedWebhookLogs() {
     return filtered;
 }
 
-function updateWebhookFilterButtons() {
-    const source = getActiveModalLogsSource();
-    const counts = {
-        all: source.length,
-        processed: source.filter(l => l.status === 'processed').length,
-        pending: source.filter(l => l.status === 'pending').length,
-        failed: source.filter(l => l.status === 'failed').length
+function getEffectiveWebhookCounts() {
+    if (webhookDbCounts.loaded) return webhookDbCounts;
+    const src = cachedWebhookLogs;
+    return {
+        total: webhookTotalCount || src.length,
+        processed: src.filter(l => l.status === 'processed').length,
+        pending: src.filter(l => l.status === 'pending').length,
+        failed: src.filter(l => l.status === 'failed').length,
+        loaded: false
     };
+}
+
+async function fetchWebhookCounts() {
+    try {
+        const [rTotal, rProc, rPend, rFail] = await Promise.all([
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'processed'),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'failed')
+        ]);
+        const total = typeof rTotal.count === 'number' ? rTotal.count : webhookTotalCount;
+        const processed = typeof rProc.count === 'number' ? rProc.count : 0;
+        const pending = typeof rPend.count === 'number' ? rPend.count : 0;
+        const failed = typeof rFail.count === 'number' ? rFail.count : 0;
+        webhookTotalCount = total;
+        webhookDbCounts = { total, processed, pending, failed, loaded: true };
+    } catch (e) {
+        console.warn('[Webhooks] Failed to fetch exact status counts:', e);
+    }
+}
+
+function updateWebhookFilterButtons() {
+    const counts = getEffectiveWebhookCounts();
     const labels = {
-        all: `ALL (${counts.all})`,
+        all: `TOTAL (${counts.total})`,
         processed: `PROCESSED (${counts.processed})`,
         pending: `PENDING (${counts.pending})`,
         failed: `FAILED (${counts.failed})`
@@ -2354,24 +2380,22 @@ function makeMiniPill(text, color, bg, border) {
 
 window.renderWebhookLiveConsole = function() {
     const total = cachedWebhookLogs.length;
-    const processed = cachedWebhookLogs.filter(l => l.status === 'processed').length;
-    const pending = cachedWebhookLogs.filter(l => l.status === 'pending').length;
-    const failed = cachedWebhookLogs.filter(l => l.status === 'failed').length;
+    const counts = getEffectiveWebhookCounts();
 
     const elTotal = document.getElementById('whKpiTotal');
     const elProcessed = document.getElementById('whKpiProcessed');
     const elPending = document.getElementById('whKpiPending');
     const elFailed = document.getElementById('whKpiFailed');
-    const totalDbLabel = webhookTotalCount > 0 ? `${webhookTotalCount} total in DB` : `${total} cached`;
-    if (elTotal) elTotal.textContent = String(webhookTotalCount > 0 ? webhookTotalCount : total);
-    if (elProcessed) elProcessed.textContent = String(processed);
-    if (elPending) elPending.textContent = String(pending);
-    if (elFailed) elFailed.textContent = String(failed);
+    const totalDbLabel = counts.total > 0 ? `${counts.total} total in DB` : `${total} cached`;
+    if (elTotal) elTotal.textContent = String(counts.total);
+    if (elProcessed) elProcessed.textContent = String(counts.processed);
+    if (elPending) elPending.textContent = String(counts.pending);
+    if (elFailed) elFailed.textContent = String(counts.failed);
 
     const summary = document.getElementById('webhookStatsSummary');
     if (summary) {
         summary.textContent = `> WEBHOOK_STREAM: LIVE (${totalDbLabel})`;
-        summary.style.color = failed > 0 ? '#ef4444' : (pending > 0 ? '#f59e0b' : '#10b981');
+        summary.style.color = counts.failed > 0 ? '#ef4444' : (counts.pending > 0 ? '#f59e0b' : '#10b981');
     }
 
     const feed = document.getElementById('webhookLiveFeed');
@@ -2464,6 +2488,11 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
             cachedWebhookLogs.unshift(enriched);
             if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
             if (webhookTotalCount > 0) webhookTotalCount++;
+            if (webhookDbCounts.loaded) {
+                webhookDbCounts.total++;
+                const sk = String(enriched.status || '').toLowerCase();
+                if (sk === 'processed' || sk === 'pending' || sk === 'failed') webhookDbCounts[sk]++;
+            }
             if (webhookPage === 1 && modalWebhookLogs.length > 0) {
                 modalWebhookLogs.unshift(enriched);
                 if (webhookPageSize !== 'all' && modalWebhookLogs.length > Number(webhookPageSize)) {
@@ -2471,11 +2500,23 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
                 }
             }
         } else {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
+            const newSt = String(enriched.status || '').toLowerCase();
+            if (webhookDbCounts.loaded && oldSt !== newSt) {
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+                if (newSt === 'processed' || newSt === 'pending' || newSt === 'failed') webhookDbCounts[newSt]++;
+            }
             cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
         }
     } else if (eventType === 'UPDATE') {
         const idx = cachedWebhookLogs.findIndex(matches);
         if (idx !== -1) {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
+            const newSt = String(enriched.status || '').toLowerCase();
+            if (webhookDbCounts.loaded && oldSt !== newSt) {
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+                if (newSt === 'processed' || newSt === 'pending' || newSt === 'failed') webhookDbCounts[newSt]++;
+            }
             cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
         } else {
             cachedWebhookLogs.unshift(enriched);
@@ -2488,8 +2529,13 @@ window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
     } else if (eventType === 'DELETE') {
         const idx = cachedWebhookLogs.findIndex(matches);
         if (idx !== -1) {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
             cachedWebhookLogs.splice(idx, 1);
             if (webhookTotalCount > 0) webhookTotalCount--;
+            if (webhookDbCounts.loaded) {
+                webhookDbCounts.total = Math.max(0, webhookDbCounts.total - 1);
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+            }
         }
         const mIdx = modalWebhookLogs.findIndex(matches);
         if (mIdx !== -1) modalWebhookLogs.splice(mIdx, 1);
@@ -2532,7 +2578,10 @@ window.fetchWebhookModalPage = async function(options = {}) {
             query = query.limit(5000);
         }
 
-        const { data, error, count } = await query;
+        const [{ data, error, count }] = await Promise.all([
+            query,
+            fetchWebhookCounts()
+        ]);
         if (error) throw error;
 
         if (typeof count === 'number') webhookTotalCount = count;
@@ -2717,11 +2766,14 @@ window.fetchWebhookLogs = async function(options = {}) {
     }
 
     try {
-        const { data, error, count } = await supabaseClient
-            .from('shopify_webhook_logs')
-            .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
-            .order('created_at', { ascending: false })
-            .limit(100);
+        const [{ data, error, count }] = await Promise.all([
+            supabaseClient
+                .from('shopify_webhook_logs')
+                .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
+                .order('created_at', { ascending: false })
+                .limit(100),
+            fetchWebhookCounts()
+        ]);
 
         if (error) throw error;
 
