@@ -135,6 +135,12 @@ graph LR
         
         RV_Bridge --> ActualNetModal[Actual Net Breakdown Modal<br>Btn: ACTUAL NET]
         RV_Bridge --> MathSimulatorModal[Sandbox Math Simulator Modal<br>Btn: SANDBOX NET]
+        RV_Analyticz --> ProfitForensiczModal[PROFIT FORENSICZ Modal<br>DOM: profitForensiczModal<br>Trigger: STATZ hub KPI rows + STATZ pane KPI cards]
+        Revenuez --> ProfitForensiczModal
+        ProfitForensiczModal --> PF_OrderXray[ORDER X-RAY Drawer<br>Trigger: Order Ledger row]
+        ProfitForensiczModal --> PF_ExportCsv["Export CSV Action<br>Btn: Export CSV (not rendered while PF_EXPORT_ENABLED = false)"]
+        ProfitForensiczModal --> PF_PrintPnl["Print P&L Action<br>Btn: Print P&L"]
+        PF_OrderXray --> MathSimulatorModal
         
         RV_Commandz --> CeoAddModal[CEO Terminal Modal<br>Btn: +PRODUCT ANALYSIS]
         RV_Commandz --> LtvModal[Cohort Intelligence Modal<br>Btn: LTV]
@@ -211,16 +217,20 @@ graph LR
 * **Global Websocket Channel**: `system-realtime-sync.js` initializes a global Supabase Realtime channel (`neogleamz-global-sync`) listening to all exposed PostgreSQL tables for `INSERT`, `UPDATE`, and `DELETE` payloads.
 * **Active Focus Guard**: To prevent the UI from aggressively re-rendering while the user is actively typing, the sync module monitors standard DOM focus events (`input`, `textarea`, `[contenteditable]`). If focused, updates are buffered; once blurred, the accumulated payload is processed and the DOM is repainted.
 * **In-Memory Caches**: Rather than triggering massive `fetch()` sweeps, real-time broadcasts inject or modify the targeted object directly inside the global state arrays (e.g., `taskEngineDB`, `productionDB`) before calling the contextual `render()` function.
+* **Window events (sales)**: `renderSalesTable()` dispatches `neogleamz:processed-sales` (detail: `{ rowCount, orderCount }` numbers only) right after it publishes `window.salesEngineTotals` / `window.processedSalesDB`; listeners must not retain row references because the array is sorted in place afterwards. `neogleamz-engine.js` repaints the STATZ/ORDERZ hub cards on it and `profit-forensicz-module.js` rebuilds its memoized journal and re-renders an open dialog. `closeMathSimulator()` dispatches `neogleamz:sandbox-closed` (no detail); PROFIT FORENSICZ uses it as a one-shot resume signal after "Open in Sandbox".
 
 ### DOM Security & Injection (safeHTML)
 * **The safeHTML Protocol**: All dynamically generated HTML strings injected via `.innerHTML`, `.insertAdjacentHTML()`, or iframe/window `document.write()` containing dynamic variables MUST be wrapped in `window.safeHTML(string)`. This relies on DOMPurify to strip away XSS vectors.
 * **Inline Handlers Scrubbed**: `DOMPurify` will violently scrub all inline JavaScript execution attributes (`onclick`, `onchange`, `ondragstart`, etc.) from HTML strings.
 * **The Solution**: When generating complex dynamic DOM elements (like lists or SOP groups), you MUST assign explicit CSS classes or `data-*` attributes within the template string. Immediately following the dynamic element injection, you MUST natively attach event handlers via `querySelectorAll` and `addEventListener()`. Relying on inline string execution will result in dead UI components.
+* **safeHTML does not escape**: DOMPurify sanitizes markup but does not HTML-escape text, so database strings rendered as text must use `textContent` (or `<template>` clones), never string interpolation into `safeHTML`.
+* **HTTPS-only URL Guard** (`neogleamz-engine.js`, after `safeHTML`): every user- or DB-supplied link opened or embedded goes through `window.parseSafeMediaUrl(raw)` (https only, host required, no embedded credentials; returns the normalized `URL.href` or `null`). Use `window.openSafeUrl(raw)` for new tabs (no feature string, pop-up-blocked toast on `null`, then `opener = null`) and `window.openSafeMedia(raw, renderType)` for the media viewer (`img`/`vid`/`iframe` whitelist). Refusals show "Blocked: link is not a secure (https) URL." Callers fail closed when the helpers are missing. Applied to `click_openPdf`/`openVideo`/`openImage`, PACKERZ `openMediaContext`/`openWindowBlank`, remote-capture `imageUrl`, and the `saveMasterSOP` pre-save check (`findUnsafeSOPAttachmentInput`). Rich-text image inserts are DOM-built, not `execCommand('insertHTML')`. Covered by `tests/url-scheme-guard.test.js`.
 
 ### Local State Caching Matrix
 * **Synchronous Speed Priority**: `localStorage` is used exclusively for global toggles, persistent states, and zero-latency configs.
 * **Storage Keys**:
   * `neogleamz_default_lead_time`: Sets the global fallback ROP lead time (in days) if a raw good does not have a unique one set.
+  * `sk8lytz_forensicz_v1`: PROFIT FORENSICZ preferences `{ "v": 1, "lens": "gross|net|roc|unit|cogs", "sort": { "key": <ledger column>, "dir": "asc|desc" } }`. Allowlist-validated on read inside try/catch; date range, search text, flags and the open X-Ray are never stored.
 ---
 
 ## 🎨 2. UI & Front-End Architecture Standards
@@ -233,6 +243,7 @@ The CSS system is hardcoded into the massive `index.html` style block using nati
 * **50**: Custom `.pane-header-bar`
 * **500**: Custom Dropdown Panels (Multi-Select wrappers)
 * **10000+**: `.modal-overlay` wrappers (Ensures Modals ALWAYS win over dropsdowns)
+* **Top layer**: native `<dialog>.showModal()` elements (currently only `profitForensiczModal`) ignore `z-index` and render above every `.modal-overlay`, including the Sandbox (10010) and toasts (2000). Feedback inside such a dialog goes in an in-dialog `role="status"` region, never `showToast`.
 
 ### B. Global Action Button Matrix
 Buttons follow a 3-intensity system (Muted, Standard/Ghost, Neon). Use the following semantic colors and intensity suffixes to maintain UI coherence:
@@ -266,9 +277,9 @@ Buttons follow a 3-intensity system (Muted, Standard/Ghost, Neon). Use the follo
 * **Pure Flex Fluid Headers:** Executive headers (`.pane-header-bar`) must be structured organically utilizing pure Flexbox. Titles (`.pane-header-title`) and action blocks (`.top-controls`) must naturally flow as standard flex items and are strictly forbidden from utilizing `position: absolute` or translation hacks. To mathematically prevent UI overlapping during horizontal squeeze, rigid containers containing buttons or text must enforce `min-width: max-content` boundries, forcing the flexible center wrappers to assume 100% of the flex-shrink burden cleanly. The header must expand vertically (`height: auto`) and wrap when content collides, ensuring perfect scaling dynamically at any view width.
 * **No Spacers:** Do NOT use empty HTML `<div>` elements as visual spacers or layout controls. Unused blocks must be explicitly set to `display: none;`.
 
-### J. Dynamic HTML Event Exception
-* **The `onclick=` Exemption:** While the primary UI components in `index.html` strictly adhere to the Vanilla Event Delegator pattern via `data-click` and `data-change` attributes (Rule §1), **dynamically injected HTML via JS template literals** (e.g., dynamically built table rows, dynamic checklist generation) are explicitly exempt. They may utilize inline `onclick="functionName()"` bindings.
-* **Rationale:** Since the `system-event-delegator.js` matrix relies on precompiled `switch` tokens, managing dynamic tokens on the fly is highly fragile. Safely scoping localized events inside dynamic layout injection blocks is acceptable and mathematically sound compared to attempting complex mutation observers.
+### J. Dynamic HTML Events (no inline handlers)
+* **No `onclick=` exemption:** inline event handlers are forbidden everywhere, including dynamically injected HTML. Use `data-click` / `data-change` / `data-input` tokens with a matching `case` in `system-event-delegator.js` (CLAUDE.md DOM security rules; corrected per owner decision Q-N).
+* **Dynamic content:** build rows with `<template>` clones, `createElement` and `textContent`; tokens must be static strings and attributes may only carry integer indices or allowlisted enum keys, never database text (see `profitForensiczModal` for the reference implementation).
 
 ### K. Modal Table Sorting & Data Matrix Standards
 * **Data Matrix Layout:** For data-dense modals (e.g., `ltv-metrics-modal`), rely on `display: grid` with `grid-template-columns` utilizing `fr` units (e.g., `repeat(4, 1fr)`) to render KPI summary blocks efficiently across the top horizontal axis without relying on heavy flex constraints. Modal containers must expand horizontally via `max-width: 1000px; max-height: 90vh` to properly accommodate dense analytical tables.
@@ -297,10 +308,10 @@ Consistently map these tokens globally across dropdowns, tables, and Hub cards:
 * **Version Bumping:** When altering core logic, `system-version.js` MUST be bumped manually to purge live `.com` clients.
 
 ### G. Modal Close Button Standard
-* **Positioning:** All modal headers must use `position: relative`. The close button is `position: absolute; top: 50%; right: 16px; transform: translateY(-50%)`.
-* **Style:** MUST use `class="modal-close-btn"` with the explicit text `✕ CLOSE`.
-* **Dimensions:** Standardized at `height: 32px` with `padding: 0 16px` to ensure a clear touch target and premium aesthetic.
-* **Why:** Consistent with §2B (Red = destructive/close), and the absolute-position pattern ensures the title remains visually centered regardless of header padding.
+* **Label:** the explicit word **Close** (a drawer or sub-panel may say `Close X-Ray`-style explicit text). NEVER "X", "✕" or "&times;". (Corrected per owner decision Q-N: CLAUDE.md wins over the previous `✕ CLOSE` rule.)
+* **Style:** red and bordered, `class="btn-red"` (§2B: Red = destructive/close), with a minimum 48px tap zone (`min-height: 48px`).
+* **Positioning:** header laid out with ordinary Flexbox (title and actions as flex items). No `position: absolute` or transform hacks for the close button.
+* **Legacy:** older modals that still use `.modal-close-btn` (fixed `height: 32px`, uppercase) are migrated to the standard above when next edited.
 
 ### H. The Sandbox Preview Enforcer (`customCommitFn`)
 * **The Rule:** Any CSV or JSON file uploaded that fundamentally modifies the core Ledgers (Salez, Orders, Parcels) MUST natively route through `openSandboxModal()`. 
@@ -330,11 +341,14 @@ Consistently map these tokens globally across dropdowns, tables, and Hub cards:
 * **Global Websocket Channel**: `system-realtime-sync.js` initializes a global Supabase Realtime channel (`neogleamz-global-sync`) listening to all exposed PostgreSQL tables for `INSERT`, `UPDATE`, and `DELETE` payloads.
 * **Active Focus Guard**: To prevent the UI from aggressively re-rendering while the user is actively typing, the sync module monitors standard DOM focus events (`input`, `textarea`, `[contenteditable]`). If focused, updates are buffered; once blurred, the accumulated payload is processed and the DOM is repainted.
 * **In-Memory Caches**: Rather than triggering massive `fetch()` sweeps, real-time broadcasts inject or modify the targeted object directly inside the global state arrays (e.g., `taskEngineDB`, `productionDB`) before calling the contextual `render()` function.
+* **Window events (sales)**: `renderSalesTable()` dispatches `neogleamz:processed-sales` (detail: `{ rowCount, orderCount }` numbers only) right after it publishes `window.salesEngineTotals` / `window.processedSalesDB`; listeners must not retain row references because the array is sorted in place afterwards. `neogleamz-engine.js` repaints the STATZ/ORDERZ hub cards on it and `profit-forensicz-module.js` rebuilds its memoized journal and re-renders an open dialog. `closeMathSimulator()` dispatches `neogleamz:sandbox-closed` (no detail); PROFIT FORENSICZ uses it as a one-shot resume signal after "Open in Sandbox".
 
 ### DOM Security & Injection (safeHTML)
 * **The safeHTML Protocol**: All dynamically generated HTML strings MUST be injected using `window.safeHTML(string)`. This relies on DOMPurify to strip away XSS vectors.
 * **Inline Handlers Scrubbed**: `DOMPurify` will violently scrub all inline JavaScript execution attributes (`onclick`, `onchange`, `ondragstart`, etc.) from HTML strings.
 * **The Solution**: When generating complex dynamic DOM elements (like lists or SOP groups), you MUST assign explicit CSS classes or `data-*` attributes within the template string. Immediately following the `innerHTML = window.safeHTML(html)` assignment, you MUST natively attach event handlers via `querySelectorAll` and `addEventListener()`. Relying on inline string execution will result in dead UI components.
+* **safeHTML does not escape**: DOMPurify sanitizes markup but does not HTML-escape text, so database strings rendered as text must use `textContent` (or `<template>` clones), never string interpolation into `safeHTML`.
+* **HTTPS-only URL Guard** (`neogleamz-engine.js`, after `safeHTML`): every user- or DB-supplied link opened or embedded goes through `window.parseSafeMediaUrl(raw)` (https only, host required, no embedded credentials; returns the normalized `URL.href` or `null`). Use `window.openSafeUrl(raw)` for new tabs (no feature string, pop-up-blocked toast on `null`, then `opener = null`) and `window.openSafeMedia(raw, renderType)` for the media viewer (`img`/`vid`/`iframe` whitelist). Refusals show "Blocked: link is not a secure (https) URL." Callers fail closed when the helpers are missing. Applied to `click_openPdf`/`openVideo`/`openImage`, PACKERZ `openMediaContext`/`openWindowBlank`, remote-capture `imageUrl`, and the `saveMasterSOP` pre-save check (`findUnsafeSOPAttachmentInput`). Rich-text image inserts are DOM-built, not `execCommand('insertHTML')`. Covered by `tests/url-scheme-guard.test.js`.
 
 ### Global State & Await Race Condition Safeties (Zero-Trust Syncing)
 * **The Threat**: Supabase Real-Time Sync listeners and fast operator spam-clicking will dynamically mutate or nullify global trackers (like `currentPrintJob` or `currentWO`) while an asynchronous function is asleep waiting for an `await` yield. This causes fatal null pointer exceptions when the function resumes.
@@ -344,6 +358,7 @@ Consistently map these tokens globally across dropdowns, tables, and Hub cards:
 * **Synchronous Speed Priority**: `localStorage` is used exclusively for global toggles, persistent states, and zero-latency configs.
 * **Storage Keys**:
   * `neogleamz_default_lead_time`: Sets the global fallback ROP lead time (in days) if a raw good does not have a unique one set.
+  * `sk8lytz_forensicz_v1`: PROFIT FORENSICZ preferences `{ "v": 1, "lens": "gross|net|roc|unit|cogs", "sort": { "key": <ledger column>, "dir": "asc|desc" } }`. Allowlist-validated on read inside try/catch; date range, search text, flags and the open X-Ray are never stored.
 
 ### Internal Developer Tooling (QA Dashboard)
 * **Responsive Flex Diagnostics:** The root directory contains `qa-dashboard.html`, a standalone diagnostic tool used by AI/Developers to mathematically test Flexbox geometry.
@@ -361,6 +376,7 @@ The CSS system is hardcoded into the massive `index.html` style block using nati
 * **50**: Custom `.pane-header-bar`
 * **500**: Custom Dropdown Panels (Multi-Select wrappers)
 * **10000+**: `.modal-overlay` wrappers (Ensures Modals ALWAYS win over dropsdowns)
+* **Top layer**: native `<dialog>.showModal()` elements (currently only `profitForensiczModal`) ignore `z-index` and render above every `.modal-overlay`, including the Sandbox (10010) and toasts (2000). Feedback inside such a dialog goes in an in-dialog `role="status"` region, never `showToast`.
 
 ### B. Global Action Button Matrix
 Buttons follow a 3-intensity system (Muted, Standard/Ghost, Neon). Use the following semantic colors and intensity suffixes to maintain UI coherence:
@@ -394,9 +410,9 @@ Buttons follow a 3-intensity system (Muted, Standard/Ghost, Neon). Use the follo
 * **Pure Flex Fluid Headers:** Executive headers (`.pane-header-bar`) must be structured organically utilizing pure Flexbox. Titles (`.pane-header-title`) and action blocks (`.top-controls`) must naturally flow as standard flex items and are strictly forbidden from utilizing `position: absolute` or translation hacks. To mathematically prevent UI overlapping during horizontal squeeze, rigid containers containing buttons or text must enforce `min-width: max-content` boundries, forcing the flexible center wrappers to assume 100% of the flex-shrink burden cleanly. The header must expand vertically (`height: auto`) and wrap when content collides, ensuring perfect scaling dynamically at any view width.
 * **No Spacers:** Do NOT use empty HTML `<div>` elements as visual spacers or layout controls. Unused blocks must be explicitly set to `display: none;`.
 
-### J. Dynamic HTML Event Exception
-* **The `onclick=` Exemption:** While the primary UI components in `index.html` strictly adhere to the Vanilla Event Delegator pattern via `data-click` and `data-change` attributes (Rule §1), **dynamically injected HTML via JS template literals** (e.g., dynamically built table rows, dynamic checklist generation) are explicitly exempt. They may utilize inline `onclick="functionName()"` bindings.
-* **Rationale:** Since the `system-event-delegator.js` matrix relies on precompiled `switch` tokens, managing dynamic tokens on the fly is highly fragile. Safely scoping localized events inside dynamic layout injection blocks is acceptable and mathematically sound compared to attempting complex mutation observers.
+### J. Dynamic HTML Events (no inline handlers)
+* **No `onclick=` exemption:** inline event handlers are forbidden everywhere, including dynamically injected HTML. Use `data-click` / `data-change` / `data-input` tokens with a matching `case` in `system-event-delegator.js` (CLAUDE.md DOM security rules; corrected per owner decision Q-N).
+* **Dynamic content:** build rows with `<template>` clones, `createElement` and `textContent`; tokens must be static strings and attributes may only carry integer indices or allowlisted enum keys, never database text (see `profitForensiczModal` for the reference implementation).
 
 ### K. Modal Table Sorting & Data Matrix Standards
 * **Data Matrix Layout:** For data-dense modals (e.g., `ltv-metrics-modal`), rely on `display: grid` with `grid-template-columns` utilizing `fr` units (e.g., `repeat(4, 1fr)`) to render KPI summary blocks efficiently across the top horizontal axis without relying on heavy flex constraints. Modal containers must expand horizontally via `max-width: 1000px; max-height: 90vh` to properly accommodate dense analytical tables.
@@ -425,10 +441,10 @@ Consistently map these tokens globally across dropdowns, tables, and Hub cards:
 * **Version Bumping:** When altering core logic, `system-version.js` MUST be bumped manually to purge live `.com` clients.
 
 ### G. Modal Close Button Standard
-* **Positioning:** All modal headers must use `position: relative`. The close button is `position: absolute; top: 50%; right: 16px; transform: translateY(-50%)`.
-* **Style:** MUST use `class="modal-close-btn"` with the explicit text `✕ CLOSE`.
-* **Dimensions:** Standardized at `height: 32px` with `padding: 0 16px` to ensure a clear touch target and premium aesthetic.
-* **Why:** Consistent with §2B (Red = destructive/close), and the absolute-position pattern ensures the title remains visually centered regardless of header padding.
+* **Label:** the explicit word **Close** (a drawer or sub-panel may say `Close X-Ray`-style explicit text). NEVER "X", "✕" or "&times;". (Corrected per owner decision Q-N: CLAUDE.md wins over the previous `✕ CLOSE` rule.)
+* **Style:** red and bordered, `class="btn-red"` (§2B: Red = destructive/close), with a minimum 48px tap zone (`min-height: 48px`).
+* **Positioning:** header laid out with ordinary Flexbox (title and actions as flex items). No `position: absolute` or transform hacks for the close button.
+* **Legacy:** older modals that still use `.modal-close-btn` (fixed `height: 32px`, uppercase) are migrated to the standard above when next edited.
 
 ### H. The Sandbox Preview Enforcer (`customCommitFn`)
 * **The Rule:** Any CSV or JSON file uploaded that fundamentally modifies the core Ledgers (Salez, Orders, Parcels) MUST natively route through `openSandboxModal()`. 
@@ -557,6 +573,7 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
 
 ### A. Global Modals (Overlays) & Logic Matrix
 *All modal overlays must use `class="modal-overlay"`, strict `z-index` layering, and absolute/fixed centering to ensure responsive execution.*
+- **Exception, native `<dialog>`:** `profitForensiczModal` (PROFIT FORENSICZ, opened from the STATZ hub KPI rows and STATZ pane KPI cards via `openKPIReport` -> `window.openProfitForensicz`) is a native `<dialog>` opened with `showModal()` (owner decision Q-M). It lives in the top layer (ignores `z-index`), gets native focus trapping and an inert background, and sits above the Sandbox, so its "Open in Sandbox" button closes the dialog first and resumes on `neogleamz:sandbox-closed`. Header actions: `Print P&L`, `Close` (red); `Export CSV` is intentionally not rendered while `PF_EXPORT_ENABLED = false` (pending re-confirmation that production sign-ups are disabled). The Order Ledger row opens the `ORDER X-RAY` drawer (`Close X-Ray`, `Prev`, `Next`, `Open in Sandbox`, `Copy summary`). Markup, scoped CSS and three `<template>`s sit between the `PF:BEGIN` / `PF:END` comments in `index.html`; all dynamic content uses `textContent`.
 - `sandboxDataModal`: The primary safety gate for IMPORTZ. Must execute `customCommitFn` instead of blindly overwriting databases to guarantee explicit user staging.
 - `stockzAuditModal`: The WebBluetooth/WebRTC scanner UI for STOCKZ (Inventory Audit & Supply Chain Planning Console). Requires physical `#stockzAuditLocalReader` strictly typed with `{aspectRatio: 1.0}` to prevent iOS zoom malfunctions. (Legacy alias: `window.openCycleCountManager()`/`window.closeCycleCountManager()` in `assets/js/inventory-module.js:2148-2154` forward to `window.openStockzAuditModal('', 'audit')`/`window.closeStockzAuditModal()` for backward-compatible call sites — no `cycleCountManagerModal` DOM element exists.)
 - `archiveExplorerModal`: Handles Soft-Delete recovery via nested `.archive-card` elements. Uses `.btn-red-muted` to prevent accidental hard wipes.
@@ -613,6 +630,9 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
   - High-level synchronization bridge mapping sales to physical tasks.
 - **`paneSalezAnalyticz` (STATZ)**:
   - Strictly relies on `.chart-container` DOM wrappers enforcing Chart.js `destroy()` protocols to prevent graph ghosting leaks.
+  - STATZ hub card rows (ids `statStatz*`) read `window.salesEngineTotals`: **Gross Revenue (ex-tax)** (`grossExTax` = engine captured − (tax collected − tax refunded), `data-kpi-id="statRevenuezGross"`), **Net Profit** (`statRevenuezNet`), **Return on COGS** (net ÷ COGS, `statRevenuezROI`), **Net per Unit Sold** (net ÷ `unitsKept` = Standard + Exchange Replacement + Refund units, `statRevenuezYield`), **COGS (Frozen at Sale)** (`statRevenuezCogs`). Values stay `--` until the engine has run, and repaint on `neogleamz:processed-sales` (dispatched by `renderSalesTable()`). ORDERZ Unit Vol Deployed / Warranty Burden keep the legacy `totals.units`.
+  - Pane KPI cards: **Gross Revenue (ex-tax)** (`#kpiTotalRev`, same number as the hub row), Estimated Profit (Net), **Raw Parts On Hand** (`#kpiRawInv`, `statRevenuezRaw` on-hand report), Built Product Assets.
+  - **PROFIT FORENSICZ**: the five hub rows (`statRevenuezGross/Net/ROI/Yield/Cogs`, keyboard-operable `role="button"`) and the Gross/Net pane cards open `profitForensiczModal` through `openKPIReport` (always All time, no filters; falls back to the legacy report if the module or native `<dialog>` is missing). `statRevenuezRaw` keeps the on-hand parts report. The pane waterfall, expense doughnut and trends chart read the memoized profit journal (`window.getProfitJournal()`) so they close to the same cents as the hub; Chart.js instances are destroyed before every repaint.
 - **`paneSalezCommandz` (SIMULATORZ / A.I. CFO)**:
   - Global metric testbed utilizing independent calculation hooks (`ceoAddModal`) to simulate P&L without touching core localstorage or database values. Namespace enforced via `<canvas id="chart_cfo_waterfall">`.
 
@@ -717,10 +737,12 @@ The core financial engine operates by aggregating raw data into logical blocks b
 *   **Replacement Transaction**: The system actively transfers the original captured revenue (`r.total = u.total;`) and any Outstanding Balance (`r.exchAdj = u.exchAdj;`) to this node. During Sandbox mapping, the Outstanding Balance (`outBal`) is specifically appended to `rawNet` (`let net = rawNet + outBal;`) to guarantee the actual payment difference is reflected in the final Net Profit visualizer.
 
 ### B. Stripe/Gateway Fee Baseline Extraction
-Gateway fees are dynamically calculated by subtracting `exactPayout` from `orderCaptured`. To prevent inflated fee estimations caused by downstream refunds, the system strictly injects an `orderRefund` reduction check directly into the aggregation loop (`group.reduce(...) - orderRefund`). By isolating the true net revenue before comparing it to the exact payout, the engine successfully avoids hallucinating massive negative fee structures when transactions are partially refunded.
+Gateway fees are **estimated** per order by `getEngineStripeFee`: 2.9% + $0.30 for web/Etsy/TikTok, a 23.88% blended rate for eBay, $0 for `manual`, and $0 when the base is ≤ $0. The base is line revenue + order shipping + order tax + unspent exchange credit, charged once per order on the deterministic carrier row and quantized to cents (half away from zero). The payout-based branch (`exactPayoutTotal` from `dbActualPayout`) is dead code: no client code assigns `dbActualPayout`, and `sales_ledger.actual_payout` is itself a webhook estimate (`total − (2.9% + $0.30)`), so it must not be mapped. Every fee is badged Estimated until a real gateway source exists (ADR DR-4).
 
-### C. The Strict Parentheses Multiplication Rule
-When calculating aggregate metrics like COGS or true revenue captures derived from dynamic fallback functions, the engine MUST enforce strict mathematical parentheses around ternary conditional operators before multiplying by quantity (`qty`). (e.g., `let liveCogs = (x.cogs_at_sale != null ? parseFloat(x.cogs_at_sale) : getEngineTrueCogs(x.recipe)) * qty;`). Failing to wrap the ternary blocks evaluates the multiplier against only the false condition, breaking multi-item order mathematics globally.
+**Carrier row (order-level money):** fee, shipping/tax memo, unspent exchange credit and the refund concession attach to ONE row per order, chosen independently of input order. Rows are ordered by (`line_item_id`, `id`, input index) with NULL/empty last and digit-only ids compared by length then lexicographically; the carrier is the first row in the first non-empty tier: (1) revenue-bearing and fulfilled, (2) revenue-bearing, (3) any non-voided, non-donor row, (4) any row. An order whose rows are all `IGNORE` has no carrier (no fee, credit or concession; net $0.00). Refund concessions reduce net only by their non-tax share (pro-rata `concession × order tax ÷ order charges`); refunded tax was never in net.
+
+### C. Snapshot-First COGS
+`lineCogs = cogs_at_sale > 0 ? cogs_at_sale : getEngineTrueCogs(recipe) × qty`. `cogs_at_sale` is a **line total** (the webhook writes `computeCogs × qty`; backfill and cell edits write line totals) and must **never** be multiplied by `qty` again; only the live fallback is. Transaction-type rules then zero the line. Snapshots are written only when null/0, or when `qty_sold`/recipe changes (a qty edit scales the snapshot per unit; a recipe edit re-snapshots at live cost); type edits, sibling updates, backfill and the Sandbox commit never overwrite them. The engine emits `engineParts.cogsBasis` (`Snapshot` / `Live fallback` / `None`) and the unzeroed `engineParts.cogsLine`, which is the only value writers may persist. `engineParts` is engine output, never a DB column (stripped by the CSV import blocklist).
 
 ### D. Zero-Trust Ledger Protocol (Forensic Mappings)
 All financial rendering and aggregation must strictly filter through the forensic payload generated by `neogleamz-engine.js`. The engine actively assigns an `isCostOnlyItem` boolean flag for `IGNORE`, `Cancelled`, `Warranty`, `Gift`, `NEEDS ATTENTION`, and `Partial Refund` orders. When `isCostOnlyItem` is true, the UI components and totals engines MUST zero-out the gross revenue (`forensic_sale_price`) and only compute the baseline COGS or physical shipping losses, preventing raw Shopify API data from artificially inflating global net profit views.
