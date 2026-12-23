@@ -2371,10 +2371,60 @@ window.click_selectWebhookRow = function(el) {
 };
 
 window.click_autoFitWebhooksTable = function() {
-    const headerRow = document.querySelector('#webhooksTableWrap thead tr');
-    if (headerRow) {
-        headerRow.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    const table = document.querySelector('#webhooksTableWrap table');
+    if (!table) return;
+    const headerRow = table.querySelector('thead tr');
+    const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+    if (!headerRow) return;
+
+    const ths = Array.from(headerRow.children);
+    const probe = document.createElement('span');
+    probe.style.cssText = 'visibility:hidden; position:fixed; top:-9999px; left:-9999px; white-space:nowrap; pointer-events:none;';
+    document.body.appendChild(probe);
+
+    const prefKey = 'webhooksTableWrap_wh-row';
+    if (typeof window.cloudTablePrefs === 'object' && window.cloudTablePrefs !== null) {
+        if (!window.cloudTablePrefs[prefKey]) window.cloudTablePrefs[prefKey] = { order: [], widths: {} };
     }
+
+    ths.forEach((th, colIdx) => {
+        const title = String(th.innerText || '').replace(/\u270F\uFE0F|[\n▲▼]/g, '').trim();
+        if (!title) return;
+
+        if (title === 'Sel') {
+            const w = '48px';
+            th.style.width = w; th.style.minWidth = w; th.style.maxWidth = w;
+            if (window.cloudTablePrefs?.[prefKey]) window.cloudTablePrefs[prefKey].widths[title] = w;
+            return;
+        }
+
+        const thStyle = window.getComputedStyle(th);
+        probe.style.font = thStyle.font;
+        probe.style.textTransform = thStyle.textTransform;
+        probe.style.letterSpacing = thStyle.letterSpacing;
+        probe.textContent = title;
+        let maxW = probe.offsetWidth + 32; // header padding + sort icon + resizer
+
+        bodyRows.forEach(tr => {
+            const td = tr.children[colIdx];
+            if (!td) return;
+            const tdStyle = window.getComputedStyle(td);
+            probe.style.font = tdStyle.font;
+            probe.style.textTransform = tdStyle.textTransform;
+            probe.style.letterSpacing = tdStyle.letterSpacing;
+            probe.textContent = String(td.textContent || '').trim();
+            const cellW = probe.offsetWidth + 24;
+            if (cellW > maxW) maxW = cellW;
+        });
+
+        maxW = Math.min(Math.max(maxW, 80), 560);
+        const optW = `${Math.ceil(maxW)}px`;
+        th.style.width = optW; th.style.minWidth = optW; th.style.maxWidth = optW;
+        if (window.cloudTablePrefs?.[prefKey]) window.cloudTablePrefs[prefKey].widths[title] = optW;
+    });
+
+    document.body.removeChild(probe);
+    if (typeof window.saveCloudPrefs === 'function') window.saveCloudPrefs();
 };
 
 window.fetchWebhookLogs = async function(options = {}) {
