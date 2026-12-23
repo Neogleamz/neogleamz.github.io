@@ -108,12 +108,34 @@ async function fetchUnfulfilledOrders() {
             }
 
             groupedOrders[row.order_id].items.push({
+                id: row.id,
+                line_item_id: row.line_item_id || null,
                 sku: row.storefront_sku,
                 recipe: mappedRecipe,
                 qty: row.qty_sold,
+                actual_sale_price: parseFloat(row.actual_sale_price) || 0,
                 transaction_type: row.transaction_type || 'Standard',
                 qa_cleared_at: row.qa_cleared_at
             });
+        });
+
+        // Detect duplicate-line anomalies per order so warehouse staff never double-pack or 2x deduct inventory
+        Object.values(groupedOrders).forEach(order => {
+            const seenLineItemIds = new Set();
+            const seenNullStandardSigs = new Set();
+            let hasDup = false;
+            order.items.forEach(item => {
+                if (item.line_item_id) {
+                    const key = String(item.line_item_id).trim();
+                    if (seenLineItemIds.has(key)) hasDup = true;
+                    seenLineItemIds.add(key);
+                } else if (item.transaction_type === 'Standard') {
+                    const sig = `${String(item.sku || '').trim()}|${item.qty}|${item.actual_sale_price}`;
+                    if (seenNullStandardSigs.has(sig)) hasDup = true;
+                    seenNullStandardSigs.add(sig);
+                }
+            });
+            order.hasDuplicateWarning = hasDup;
         });
 
         const distinctOrderIds = Object.keys(groupedOrders).sort((a, b) => {
@@ -156,6 +178,9 @@ async function fetchUnfulfilledOrders() {
 
             const shortDate = new Date(order.sale_date).toLocaleDateString();
             const itemsPreview = order.items.map(i => `<span style="display:block; margin-top:4px;"><b>${i.qty}x</b> ${i.recipe}</span>`).join('');
+            const dupBadgeHtml = order.hasDuplicateWarning
+                ? `<div style="background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.5); color:#ef4444; font-size:10px; font-weight:900; padding:6px 10px; border-radius:6px; letter-spacing:0.5px;">⚠️ DUPLICATE LINE DETECTED — HOLD PACKING</div>`
+                : '';
 
             card.innerHTML = window.safeHTML(`
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-color); padding-bottom:8px; margin-bottom:4px;">
@@ -165,6 +190,7 @@ async function fetchUnfulfilledOrders() {
                     </div>
                     <span style="font-size:11px; color:#F59E0B; font-weight:900; background:rgba(245,158,11,0.1); padding:4px 10px; border-radius:6px; letter-spacing:0.5px;">${shortDate}</span>
                 </div>
+                ${dupBadgeHtml}
                 <div style="font-size:12px; color:var(--text-main); font-weight:700; background:var(--bg-bar); padding:10px; border-radius:8px;">
                     ${itemsPreview}
                 </div>
@@ -363,14 +389,15 @@ function openPackerzSopTerminal(orderGroup) {
             btnStyle += ' color: white;';
         }
 
+        let rowDomKey = i.id ? String(i.id) : `${orderGroup.order_id}-${i.sku}`;
         let selectHtml = `
             <select class="type-sel" style="background:#1e293b; color:var(--text-main); border:1px solid rgba(255,255,255,0.1); padding:4px 8px; border-radius:6px; font-size:11px; font-weight:800; cursor:pointer; width:160px; max-width:100%;" 
-                data-app-change="updateItemType" data-order-id="${orderGroup.order_id}" data-sku="${i.sku}" data-recipe="${safeRecipe}">
+                data-app-change="updateItemType" data-order-id="${orderGroup.order_id}" data-row-id="${i.id || ''}" data-sku="${i.sku}" data-recipe="${safeRecipe}">
                 ${window.getTransactionTypeOptions(t)}
             </select>
         `;
         return `
-        <div id="qa-row-${orderGroup.order_id}-${i.sku}" class="packerz-qa-row" data-order-id="${orderGroup.order_id}" data-qa-passed="${isQaPassed}" style="background:var(--bg-body); border:1px solid var(--border-color); border-radius:10px; padding:15px; display:flex; flex-direction:column; gap:12px; ${rowStyle}">
+        <div id="qa-row-${rowDomKey}" class="packerz-qa-row" data-order-id="${orderGroup.order_id}" data-row-id="${i.id || ''}" data-qa-passed="${isQaPassed}" style="background:var(--bg-body); border:1px solid var(--border-color); border-radius:10px; padding:15px; display:flex; flex-direction:column; gap:12px; ${rowStyle}">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:15px;">
                 <div style="flex-grow:1; min-width:0;">
                     <span style="font-weight:900; color:var(--text-heading); font-size:14px; letter-spacing:0.5px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${i.recipe}</span>
@@ -383,10 +410,10 @@ function openPackerzSopTerminal(orderGroup) {
                     <span style="font-size:10px; color:var(--text-muted); font-weight:800; text-transform:uppercase;">TYPE:</span>
                     ${selectHtml}
                 </div>
-                <button id="qa-btn-${orderGroup.order_id}-${i.sku}"
+                <button id="qa-btn-${rowDomKey}"
                     class="${btnClass}"
                     style="${btnStyle}"
-                    data-app-click="loadActiveSOP" data-order-id="${orderGroup.order_id}" data-sku="${i.sku}" data-recipe="${safeRecipe}">
+                    data-app-click="loadActiveSOP" data-order-id="${orderGroup.order_id}" data-row-id="${i.id || ''}" data-sku="${i.sku}" data-recipe="${safeRecipe}">
                     ${btnText}
                 </button>
             </div>
@@ -394,13 +421,18 @@ function openPackerzSopTerminal(orderGroup) {
         `;
     }).join('');
 
+    const dupBannerHtml = orderGroup.hasDuplicateWarning
+        ? `<div style="background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.5); color:#fca5a5; font-size:12px; font-weight:800; padding:12px 14px; border-radius:8px; margin-bottom:16px;">⚠️ DUPLICATE LINE DETECTED IN SALES LEDGER — Assembly completion is locked to prevent 2x inventory deduction. Remove or reconcile the duplicate row in ORDERZ before packing.</div>`
+        : '';
+
     activeQueue.innerHTML = window.safeHTML(`
-    <div style="padding:25px; background:var(--bg-container); border-radius:12px; border:2px solid #F59E0B; box-shadow: 0 10px 30px rgba(245,158,11,0.15);">
+    <div style="padding:25px; background:var(--bg-container); border-radius:12px; border:2px solid ${orderGroup.hasDuplicateWarning ? '#ef4444' : '#F59E0B'}; box-shadow: 0 10px 30px rgba(245,158,11,0.15);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
             <h3 style="margin:0; color:#F59E0B; font-size:18px; font-weight:900; letter-spacing:1px;">ACTIVE TARGET: ${orderGroup.order_id}</h3>
             <span style="font-size:11px; font-weight:900; color:var(--text-muted);">${new Date(orderGroup.sale_date).toLocaleDateString()}</span>
         </div>
 
+        ${dupBannerHtml}
         <p style="font-size:12px; color:var(--text-muted); font-weight:700; margin-bottom:20px;">Review the mandatory Pick-List and clear all SOP QA checks before closing out this active order block.</p>
 
         <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:25px;">
@@ -415,14 +447,22 @@ function openPackerzSopTerminal(orderGroup) {
     validatePackerzAssemblyButton(orderGroup.order_id);
 }
 
-window.updatePackerzItemType = async function(orderId, sku, newVal, _safeRecipe) {
+window.updatePackerzItemType = async function(orderId, sku, newVal, _safeRecipe, rowId = null) {
     sysLog(`Packerz overriding Sale Type ${orderId}: ${newVal}`);
-    const { error } = await supabaseClient.from('sales_ledger').update({transaction_type: newVal}).eq('order_id', orderId).eq('storefront_sku', sku);
+    let query = supabaseClient.from('sales_ledger').update({transaction_type: newVal});
+    if (rowId) {
+        query = query.eq('id', rowId);
+    } else {
+        query = query.eq('order_id', orderId).eq('storefront_sku', sku);
+    }
+    const { error } = await query;
     if(error) { alert("Error saving type mapping from Packerz: " + error.message); return; }
 
     // Auto-update local DB if present
     if (typeof salesDB !== 'undefined') {
-        let r = salesDB.find(s => s.order_id === orderId && s.storefront_sku === sku);
+        let r = rowId
+            ? salesDB.find(s => String(s.id) === String(rowId))
+            : salesDB.find(s => s.order_id === orderId && s.storefront_sku === sku);
         if (r) r.transaction_type = newVal;
     }
 }
@@ -432,9 +472,19 @@ function validatePackerzAssemblyButton(orderId) {
     let allPassed = true;
     rows.forEach(r => { if(r.getAttribute('data-qa-passed') !== 'true') allPassed = false; });
 
+    const orderGroup = window.currentPackerzGroupedOrders ? window.currentPackerzGroupedOrders[orderId] : null;
+    const hasDup = !!(orderGroup && orderGroup.hasDuplicateWarning);
+
     const btn = document.getElementById(`btnCompleteAssembly_${orderId}`);
     if(btn) {
-        if(allPassed) {
+        if(hasDup) {
+            btn.style.opacity = '0.6';
+            btn.style.cursor = 'not-allowed';
+            btn.className = 'btn-red';
+
+            btn.innerText = '⚠️ HOLD — DUPLICATE LINE DETECTED';
+            delete btn.dataset.appClick;
+        } else if(allPassed) {
             btn.style.opacity = '1';
             btn.style.cursor = 'pointer';
             btn.className = 'btn-green-neon';
@@ -454,6 +504,7 @@ function validatePackerzAssemblyButton(orderId) {
 }
 
 let currentPackerzQaOrderId = null;
+let currentPackerzQaRowId = null;
 let currentPackerzQaSku = null;
 let currentPackerzQaRecipe = null;
 
@@ -478,8 +529,9 @@ window.isActiveSopLiveEditing = false;
  * @param {boolean} [isEditMode=false] - Whether to launch directly in Edit Mode.
  * @returns {Promise<void>} Resolves when the active SOP modal has been loaded and rendered.
  */
-window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz') {
+window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', rowId = null) {
     window.currentActiveSopOrderId = orderId;
+    window.currentActiveSopRowId = rowId;
     window.currentActiveSopSku = sku;
     window.currentActiveSopRecipe = recipe;
     window.currentActiveSopType = type;
@@ -487,6 +539,7 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz') {
 
     // Preserve legacy compatibility inside packerz module
     currentPackerzQaOrderId = orderId;
+    currentPackerzQaRowId = rowId;
     currentPackerzQaSku = sku;
     currentPackerzQaRecipe = recipe;
     scanConfirmations.clear();
@@ -556,11 +609,15 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz') {
         try {
             if (supabaseClient) {
                 if (type === 'packerz') {
-                    const { data: ledgerRows, error: ledgerErr } = await supabaseClient
+                    let ledgerQuery = supabaseClient
                         .from('sales_ledger')
-                        .select('qa_cleared_at')
-                        .eq('order_id', orderId)
-                        .eq('storefront_sku', sku);
+                        .select('qa_cleared_at');
+                    if (rowId) {
+                        ledgerQuery = ledgerQuery.eq('id', rowId);
+                    } else {
+                        ledgerQuery = ledgerQuery.eq('order_id', orderId).eq('storefront_sku', sku);
+                    }
+                    const { data: ledgerRows, error: ledgerErr } = await ledgerQuery;
                     if (!ledgerErr && ledgerRows && ledgerRows.length > 0 && ledgerRows[0].qa_cleared_at) {
                         isCleared = true;
                     }
@@ -1038,6 +1095,7 @@ function checkPackerzSopSignoffState() {
 
 async function signoffPackerzQA() {
     const orderId = window.currentActiveSopOrderId || currentPackerzQaOrderId;
+    const ledgerRowId = window.currentActiveSopRowId || currentPackerzQaRowId;
     const sku = window.currentActiveSopSku || currentPackerzQaSku;
     const recipe = window.currentActiveSopRecipe || currentPackerzQaRecipe;
 
@@ -1071,12 +1129,16 @@ async function signoffPackerzQA() {
     try {
         if(supabaseClient) {
             if (window.currentActiveSopType === 'packerz') {
-                const { error: updErr } = await supabaseClient.from('sales_ledger')
+                let qaQuery = supabaseClient.from('sales_ledger')
                     .update({
                         qa_cleared_at: new Date().toISOString()
-                    })
-                    .eq('order_id', orderId)
-                    .eq('storefront_sku', sku);
+                    });
+                if (ledgerRowId) {
+                    qaQuery = qaQuery.eq('id', ledgerRowId);
+                } else {
+                    qaQuery = qaQuery.eq('order_id', orderId).eq('storefront_sku', sku);
+                }
+                const { error: updErr } = await qaQuery;
 
                 if (updErr) {
                     console.error("QA Ledger Update silently rejected heavily:", updErr);
@@ -1104,10 +1166,11 @@ async function signoffPackerzQA() {
         console.warn("Audit tracking mathematically failed on the Edge.", err);
     }
 
-    const rowId = `qa-row-${orderId}-${sku}`;
-    const btnId = `qa-btn-${orderId}-${sku}`;
+    const domKey = ledgerRowId ? String(ledgerRowId) : `${orderId}-${sku}`;
+    const rowId = `qa-row-${domKey}`;
+    const btnId = `qa-btn-${domKey}`;
 
-    const row = document.getElementById(rowId);
+    const row = document.getElementById(rowId) || document.getElementById(`qa-row-${orderId}-${sku}`);
     if(row) {
         row.setAttribute('data-qa-passed', 'true');
         row.style.borderColor = '#10b981';
@@ -1117,7 +1180,7 @@ async function signoffPackerzQA() {
         if(qtyNode) qtyNode.style.boxShadow = '0 0 10px rgba(16,185,129,0.5)';
     }
 
-    const btn = document.getElementById(btnId);
+    const btn = document.getElementById(btnId) || document.getElementById(`qa-btn-${orderId}-${sku}`);
     if(btn) {
         btn.innerText = 'QA PASSED ✓';
         btn.className = 'btn-green-neon';
@@ -1140,9 +1203,11 @@ window.closePackerzSopViewer = function() {
     window.isActiveSopLiveEditing = false;
     window.isPackerzLiveEditing = false;
     currentPackerzQaOrderId = null;
+    currentPackerzQaRowId = null;
     currentPackerzQaSku = null;
     currentPackerzQaRecipe = null;
     window.currentActiveSopOrderId = null;
+    window.currentActiveSopRowId = null;
     window.currentActiveSopSku = null;
     window.currentActiveSopRecipe = null;
     window.currentActiveSopType = null;
@@ -2221,7 +2286,7 @@ if (!window.isPackerzListenerBound) {
         if (action === 'openSopTerminal') {
             if(typeof openPackerzSopTerminal === 'function') openPackerzSopTerminal(window.currentPackerzGroupedOrders[btn.dataset.orderId]);
         } else if (action === 'loadActiveSOP') {
-            if(typeof window.loadActiveSOP === 'function') window.loadActiveSOP(btn.dataset.orderId, btn.dataset.sku, btn.dataset.recipe, 'packerz');
+            if(typeof window.loadActiveSOP === 'function') window.loadActiveSOP(btn.dataset.orderId, btn.dataset.sku, btn.dataset.recipe, 'packerz', btn.dataset.rowId || null);
         } else if (action === 'signoffQA') {
             if(typeof signoffPackerzQA === 'function') signoffPackerzQA();
         } else if (action === 'openSOPMediaInline') {
@@ -2254,7 +2319,7 @@ if (!window.isPackerzListenerBound) {
     document.addEventListener('change', (e) => {
         const el = e.target;
         if (el.dataset.appChange === 'updateItemType') {
-            if(typeof updatePackerzItemType === 'function') updatePackerzItemType(el.dataset.orderId, el.dataset.sku, el.value, el.dataset.recipe);
+            if(typeof updatePackerzItemType === 'function') updatePackerzItemType(el.dataset.orderId, el.dataset.sku, el.value, el.dataset.recipe, el.dataset.rowId || null);
         } else if (el.dataset.appChange === 'sopSignoffCheck') {
             if(typeof checkPackerzSopSignoffState === 'function') checkPackerzSopSignoffState();
         }
@@ -2312,7 +2377,10 @@ window.click_uncheckAllQueue = function() {
     document.querySelectorAll('.packerz-queue-cb').forEach(cb => cb.checked = false);
 };
 
+let packerzBulkFulfillInFlight = false;
+
 window.click_bulkAdminFulfillPackerzOrders = async function() {
+    if (packerzBulkFulfillInFlight) return;
     const checked = Array.from(document.querySelectorAll('.packerz-queue-cb:checked'));
     if (checked.length === 0) {
         alert("Please select at least one order to bulk fulfill.");
@@ -2320,7 +2388,13 @@ window.click_bulkAdminFulfillPackerzOrders = async function() {
     }
 
     const orderIds = checked.map(cb => cb.dataset.orderId);
-    
+    const flaggedOrders = orderIds.filter(id => window.currentPackerzGroupedOrders && window.currentPackerzGroupedOrders[id]?.hasDuplicateWarning);
+    if (flaggedOrders.length > 0) {
+        alert(`Cannot bulk fulfill: Duplicate line items detected on order(s) ${flaggedOrders.join(', ')}. Reconcile in ORDERZ first to prevent 2x inventory deduction.`);
+        return;
+    }
+
+    packerzBulkFulfillInFlight = true;
     try {
         const { data: lineItems, error: itemsError } = await supabaseClient
             .from('sales_ledger')
@@ -2395,17 +2469,13 @@ window.click_bulkAdminFulfillPackerzOrders = async function() {
             '<div style="text-align:center; padding:40px; color:var(--text-muted); font-size:13px; font-style:italic; opacity:0.6;">Select an order from the queue to functionally open the SOP terminal.</div>'
         );
 
-        if (typeof window.teSyncTask === 'function') {
-            for (const orderId of orderIds) {
-                await window.teSyncTask('packerz', orderId, 'complete');
-            }
-        }
-
         fetchUnfulfilledOrders();
         
     } catch(err) {
         console.error("Bulk Completion Error", err);
         alert("CRITICAL ERROR: Failed to execute bulk fulfillment. \n" + err.message);
+    } finally {
+        packerzBulkFulfillInFlight = false;
     }
 };
 

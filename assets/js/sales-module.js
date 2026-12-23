@@ -102,13 +102,15 @@ async function processParsedSales(rows, isTestMode = false) {
     let orderFirstRowFlags = {};
 
     for (const r of rows) {
-        let orderId = r['Name'] || r['Order Name'] || r['Order ID'] || r['Order Number'] || r['Order'] || '';
+        let rawOrderId = r['Name'] || r['Order Name'] || r['Order ID'] || r['Order Number'] || r['Order'] || '';
         let skuName = r['Lineitem sku'] || r['SKU'] || r['Lineitem name'] || r['Item Name'] || r['Title'] || r['Product Name'] || '';
         let qty = parseFloat(r['Lineitem quantity'] || r['Quantity'] || r['Qty'] || 0);
         let price = parseFloat(r['Lineitem price'] || r['Price'] || r['Item Price'] || 0);
         let rawDate = r['Created at'] || r['Date'] || r['Sale Date'] || new Date().toISOString();
 
-        if(!orderId || !skuName || qty <= 0) continue;
+        if(!rawOrderId || !skuName || qty <= 0) continue;
+        let trimmedOrderId = String(rawOrderId).trim();
+        let orderId = trimmedOrderId.startsWith('#') ? trimmedOrderId : `#${trimmedOrderId}`;
 
         // Removed pre-parsing deduplication here so the unified Sandbox Modal can natively display the full matrix for physical layout/formatting review prior to final sync.
 
@@ -468,7 +470,9 @@ window.resolveOrphanSKUMapping = async function(sku, targetRecipe) {
                 
                 // For each line in forensicResults, build update query for Supabase and update local salesDB memory
                 forensicResults.forEach(fLine => {
-                    let mainRow = salesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
+                    let mainRow = fLine.id
+                        ? salesDB.find(s => String(s.id) === String(fLine.id))
+                        : salesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
                     if (mainRow) {
                         // Recalculated values
                         mainRow.cogs_at_sale = fLine.cogs;
@@ -483,11 +487,10 @@ window.resolveOrphanSKUMapping = async function(sku, targetRecipe) {
                             net_profit: fLine.net
                         };
                         
-                        // Push update promise to array
-                        let p = supabaseClient.from('sales_ledger')
-                            .update(dbPayload)
-                            .eq('order_id', orderId)
-                            .eq('storefront_sku', fLine.storefront_sku);
+                        // Push update promise to array (prefer sales_ledger.id over composite SKU key)
+                        let p = mainRow.id
+                            ? supabaseClient.from('sales_ledger').update(dbPayload).eq('id', mainRow.id)
+                            : supabaseClient.from('sales_ledger').update(dbPayload).eq('order_id', orderId).eq('storefront_sku', fLine.storefront_sku);
                         updatePromises.push(p);
                     }
                 });
@@ -702,7 +705,7 @@ async function executeSalesSync(isTestMode = false) {
 
             if (typeof window.openSandboxModal === 'function') {
                 let testImportContext = {
-                    resObj: { table: 'sales_ledger', conflict: 'order_id, storefront_sku', count: salesPayload.length, data: salesPayload },
+                    resObj: { table: 'sales_ledger', conflict: 'order_id, line_item_id', count: salesPayload.length, data: salesPayload },
                     isTestMode: true
                 };
                 window.openSandboxModal(salesPayload, "SANDBOX_SALEZ_RESULTS", null, "sales_ledger (Primary)", null, testImportContext);
@@ -726,7 +729,23 @@ async function executeSalesSync(isTestMode = false) {
                 resObj: { table: 'sales_ledger', count: salesPayload.length, data: salesPayload },
                 customCommitFn: async () => {
                     syncTrace(`▶ Execution Phase: Sanitizing injection payload for duplicates natively...`, false);
-                    let cleanPayload = salesPayload.filter(sp => !salesDB.some(s => s.order_id === String(sp.order_id) && s.storefront_sku === String(sp.storefront_sku)));
+                    const normOrderId = (val) => String(val || '').trim().replace(/^#/, '');
+                    const seenBatchKeys = new Set();
+                    let cleanPayload = salesPayload.filter(sp => {
+                        const spNormId = normOrderId(sp.order_id);
+                        const spSku = String(sp.storefront_sku || '').trim();
+                        const spLineId = sp.line_item_id ? String(sp.line_item_id).trim() : null;
+                        const batchKey = spLineId ? `li:${spNormId}|${spLineId}` : `sku:${spNormId}|${spSku}`;
+                        if (seenBatchKeys.has(batchKey)) return false;
+                        const existsInDb = salesDB.some(s => {
+                            if (normOrderId(s.order_id) !== spNormId) return false;
+                            if (spLineId && s.line_item_id) return String(s.line_item_id).trim() === spLineId;
+                            return String(s.storefront_sku || '').trim() === spSku;
+                        });
+                        if (existsInDb) return false;
+                        seenBatchKeys.add(batchKey);
+                        return true;
+                    });
                     let duplicatesIgnored = salesPayload.length - cleanPayload.length;
 
                     if (cleanPayload.length === 0) {
@@ -744,14 +763,25 @@ async function executeSalesSync(isTestMode = false) {
                         ['cogs', 'fee', 'net', 'actShipCost', 'trueLineCaptured', 'revenueDerivation', 'work', 'rawOrderTotal', 'rawItemRevenue', 'liveCogs', 'stripeFee', 'uiIdx', 'forensic_subtotal', 'forensic_discount_amount', 'forensic_shipping', 'forensic_taxes', 'forensic_total', 'forensic_sale_price', 'forensic_out_bal', 'trueLineCapture'].forEach(k => delete clone[k]);
                         return clone;
                     });
-                    const { error: e1 } = await supabaseClient.from('sales_ledger').insert(sanitizedInsertPayload);
+                    const { data: insertedRows, error: e1 } = await supabaseClient
+                        .from('sales_ledger')
+                        .insert(sanitizedInsertPayload)
+                        .select();
                     if(e1) throw new Error("Sales Ledger Insert Error: " + e1.message);
 
                     syncTrace(`Inventory deduction deferred structurally to Packerz fulfillment completion.`);
                     syncTrace(`Transaction successful! Updating dynamic DOM clusters!`);
 
-                    cleanPayload.forEach(s => salesDB.unshift(s));
-                    let count = cleanPayload.length;
+                    const rowsToCache = Array.isArray(insertedRows) && insertedRows.length > 0 ? insertedRows : [];
+                    rowsToCache.forEach(s => {
+                        if (s.recipe_item_uuid && window.uuidToNameMap && window.uuidToNameMap[s.recipe_item_uuid]) {
+                            s.internal_recipe_name = window.uuidToNameMap[s.recipe_item_uuid].replace('RECIPE:::', '');
+                        }
+                        if (!salesDB.some(existing => String(existing.id) === String(s.id))) {
+                            salesDB.unshift(s);
+                        }
+                    });
+                    let count = rowsToCache.length || cleanPayload.length;
                     pendingSalesRows = [];
                     let elUnmapped = document.getElementById('unmappedSkusList');
                     if (elUnmapped) elUnmapped.innerHTML = window.safeHTML("");
@@ -1337,12 +1367,20 @@ window.click_commitSimToLedger = async function() {
                 dbPayload.recipe_item_uuid = window.uuidMap['RECIPE:::' + dbPayload.internal_recipe_name];
                 delete dbPayload.internal_recipe_name;
             }
-            const { error } = await supabaseClient.from('sales_ledger').update(dbPayload).eq('order_id', fLine.order_id).eq('storefront_sku', fLine.storefront_sku);
+            let updateQuery = supabaseClient.from('sales_ledger').update(dbPayload);
+            if (fLine.id) {
+                updateQuery = updateQuery.eq('id', fLine.id);
+            } else {
+                updateQuery = updateQuery.eq('order_id', fLine.order_id).eq('storefront_sku', fLine.storefront_sku);
+            }
+            const { error } = await updateQuery;
             if (error) throw error;
             
             // Update Memory
             if (typeof salesDB !== 'undefined' && salesDB) {
-                let mainRow = salesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
+                let mainRow = fLine.id
+                    ? salesDB.find(s => String(s.id) === String(fLine.id))
+                    : salesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
                 if (mainRow) {
                     mainRow.transaction_type = payload.transaction_type;
                     mainRow.net_profit = payload.net_profit;
@@ -1351,7 +1389,9 @@ window.click_commitSimToLedger = async function() {
                 }
             }
             if (window.processedSalesDB) {
-                let sibRow = window.processedSalesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
+                let sibRow = fLine.id
+                    ? window.processedSalesDB.find(s => String(s.id) === String(fLine.id))
+                    : window.processedSalesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
                 if (sibRow) {
                     sibRow.transaction_type = payload.transaction_type;
                     sibRow.net_profit = payload.net_profit;
@@ -1893,68 +1933,84 @@ window.closeForceSyncModal = function() {
     if(modal) modal.style.display = 'none';
 };
 
+let forceSyncInFlight = false;
+let catalogSyncInFlight = false;
+let manualWebhookInFlight = false;
+
 window.triggerForceSync = async function() {
-    let input = document.getElementById('forceSyncInput').value.trim();
+    if (forceSyncInFlight) return;
+    let inputEl = document.getElementById('forceSyncInput');
+    let input = inputEl ? inputEl.value.trim() : '';
     if(!input) return;
     
     let orderIdStr = input.replace('#', '');
     let btn = document.getElementById('btnForceSyncSubmit');
     let statusDiv = document.getElementById('forceSyncStatus');
-    
-    btn.innerHTML = window.safeHTML('⚙️ SYNCING...');
-    btn.style.opacity = '0.5';
-    btn.disabled = true;
-    
-    statusDiv.style.display = 'block';
-    statusDiv.style.background = 'rgba(59, 130, 246, 0.1)';
-    statusDiv.style.color = '#3b82f6';
-    statusDiv.style.border = '1px solid rgba(59, 130, 246, 0.3)';
-    statusDiv.innerHTML = window.safeHTML(`Fetching payload for order #${orderIdStr}...`);
-    
-    try {
-        const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
-        if (sessionError || !sessionData.session) throw new Error("Authentication failed. Please reload.");
-        
-        // Ensure VITE_SUPABASE_URL is available from env in main JS scope if needed, or we just rely on standard supabase fetch
-        const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-force-sync`;
-        
-        const res = await fetch(functionUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${sessionData.session.access_token}`
-            },
-            body: JSON.stringify({ order_id: orderIdStr })
-        });
-        
-        const text = await res.text();
-        let json;
-        try { json = JSON.parse(text); } catch(e) { json = { error: text }; }
-        
-        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-        
-        statusDiv.style.background = 'rgba(16, 185, 129, 0.1)';
-        statusDiv.style.color = '#10b981';
-        statusDiv.style.border = '1px solid rgba(16, 185, 129, 0.3)';
-        statusDiv.innerHTML = window.safeHTML(`✅ Success! Order #${orderIdStr} injected natively.`);
-        
-        sysLog(`Force Synced Order #${orderIdStr} successfully!`);
-        
-        // Refresh the ledger
-        if(typeof fetchSalesData === 'function') {
-            setTimeout(() => { fetchSalesData(true); }, 1500);
+
+    const runSync = async () => {
+        forceSyncInFlight = true;
+        if (inputEl) inputEl.disabled = true;
+        try {
+            if (statusDiv) {
+                statusDiv.style.display = 'block';
+                statusDiv.style.background = 'rgba(59, 130, 246, 0.1)';
+                statusDiv.style.color = '#3b82f6';
+                statusDiv.style.border = '1px solid rgba(59, 130, 246, 0.3)';
+                statusDiv.innerHTML = window.safeHTML(`Fetching payload for order #${orderIdStr}...`);
+            }
+            
+            const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+            if (sessionError || !sessionData.session) throw new Error("Authentication failed. Please reload.");
+            
+            const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-force-sync`;
+            
+            const res = await fetch(functionUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${sessionData.session.access_token}`
+                },
+                body: JSON.stringify({ order_id: orderIdStr })
+            });
+            
+            const text = await res.text();
+            let json;
+            try { json = JSON.parse(text); } catch(_e) { json = { error: text }; }
+            
+            if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+            
+            if (statusDiv) {
+                statusDiv.style.background = 'rgba(16, 185, 129, 0.1)';
+                statusDiv.style.color = '#10b981';
+                statusDiv.style.border = '1px solid rgba(16, 185, 129, 0.3)';
+                statusDiv.innerHTML = window.safeHTML(`✅ Success! Order #${orderIdStr} injected natively.`);
+            }
+            
+            sysLog(`Force Synced Order #${orderIdStr} successfully!`);
+            
+            // Refresh the ledger via canonical loadData(true)
+            if(typeof window.loadData === 'function') {
+                setTimeout(() => { window.loadData(true); }, 1500);
+            }
+        } catch (err) {
+            console.error(err);
+            if (statusDiv) {
+                statusDiv.style.background = 'rgba(239, 68, 68, 0.1)';
+                statusDiv.style.color = '#ef4444';
+                statusDiv.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+                statusDiv.innerHTML = window.safeHTML(`❌ Error: ${err.message}`);
+            }
+            throw err;
+        } finally {
+            forceSyncInFlight = false;
+            if (inputEl) inputEl.disabled = false;
         }
-        
-    } catch (err) {
-        console.error(err);
-        statusDiv.style.background = 'rgba(239, 68, 68, 0.1)';
-        statusDiv.style.color = '#ef4444';
-        statusDiv.style.border = '1px solid rgba(239, 68, 68, 0.3)';
-        statusDiv.innerHTML = window.safeHTML(`❌ Error: ${err.message}`);
-    } finally {
-        btn.innerHTML = window.safeHTML('🚀 SYNC NOW');
-        btn.style.opacity = '1';
-        btn.disabled = false;
+    };
+
+    if (btn && typeof window.executeWithButtonAction === 'function') {
+        await window.executeWithButtonAction(btn, '⚙️ SYNCING...', '✅ SYNCED!', runSync);
+    } else {
+        await runSync().catch(() => {});
     }
 };
 
@@ -1975,65 +2031,78 @@ function catalogSyncTrace(msg, isErr = false) {
 }
 
 window.triggerShopifyCatalogSync = async function() {
-    // Reset terminal and display it
-    const term = document.getElementById('catalogSyncTerminalContainer');
-    const termBody = document.getElementById('catalogSyncProgressTerminal');
-    if (term) term.style.display = 'flex';
-    if (termBody) termBody.innerHTML = '';
+    if (catalogSyncInFlight) return;
+    const btn = document.getElementById('btnTriggerShopifyCatalogSync');
 
-    catalogSyncTrace("INITIALIZING SHOPIFY CATALOG SYNC...");
-    setMasterStatus("Syncing Shopify...", "mod-working");
+    const runCatalogSync = async () => {
+        catalogSyncInFlight = true;
+        // Reset terminal and display it
+        const term = document.getElementById('catalogSyncTerminalContainer');
+        const termBody = document.getElementById('catalogSyncProgressTerminal');
+        if (term) term.style.display = 'flex';
+        if (termBody) termBody.innerHTML = '';
 
-    try {
-        catalogSyncTrace("🔑 Retrieving Supabase authentication session...");
-        const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
-        if (sessionError || !sessionData.session) {
-            throw new Error("Authentication session failed or active session not found. Please reload or login.");
+        catalogSyncTrace("INITIALIZING SHOPIFY CATALOG SYNC...");
+        setMasterStatus("Syncing Shopify...", "mod-working");
+
+        try {
+            catalogSyncTrace("🔑 Retrieving Supabase authentication session...");
+            const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+            if (sessionError || !sessionData.session) {
+                throw new Error("Authentication session failed or active session not found. Please reload or login.");
+            }
+            
+            catalogSyncTrace("📡 Session acquired. Dispatching Shopify sync request to Edge Function...");
+            const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-force-sync`;
+            
+            catalogSyncTrace("⏳ Shopify variant processing began. Scanning current Shopify listings (this may take up to 30 seconds)...");
+            const res = await fetch(functionUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${sessionData.session.access_token}`
+                },
+                body: JSON.stringify({ sync_catalog: true })
+            });
+            
+            const text = await res.text();
+            let json;
+            try { json = JSON.parse(text); } catch(_e) { json = { error: text }; }
+            
+            if (!res.ok) {
+                throw new Error(json.error || `HTTP ${res.status}`);
+            }
+            
+            catalogSyncTrace("✅ Shopify Sync Completed Successfully!");
+            catalogSyncTrace(`📊 Imported Count: ${json.importedCount || 0} variants`);
+            catalogSyncTrace(`📊 Matched/Updated Count: ${json.matchedCount || 0} variants`);
+            setMasterStatus("Sync Success!", "mod-success");
+            sysLog(`Catalog synced successfully: ${json.importedCount || 0} imported, ${json.matchedCount || 0} matched.`);
+            
+            catalogSyncTrace("🔄 Refreshing local ledger maps and rendering tables...");
+            if (typeof window.loadData === 'function') {
+                await window.loadData(true);
+                catalogSyncTrace("✅ Local database state successfully reloaded.");
+            }
+            
+        } catch (err) {
+            console.error(err);
+            catalogSyncTrace(`❌ Error: ${err.message}`, true);
+            setMasterStatus("Error", "mod-error");
+            throw err;
+        } finally {
+            catalogSyncInFlight = false;
+            setTimeout(() => {
+                const sm = document.getElementById('statusMaster');
+                if(sm) setMasterStatus("Ready.", "status-idle");
+            }, 2000);
         }
-        
-        catalogSyncTrace("📡 Session acquired. Dispatching Shopify sync request to Edge Function...");
-        const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-force-sync`;
-        
-        catalogSyncTrace("⏳ Shopify variant processing began. Scanning current Shopify listings (this may take up to 30 seconds)...");
-        const res = await fetch(functionUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${sessionData.session.access_token}`
-            },
-            body: JSON.stringify({ sync_catalog: true })
-        });
-        
-        const text = await res.text();
-        let json;
-        try { json = JSON.parse(text); } catch(e) { json = { error: text }; }
-        
-        if (!res.ok) {
-            throw new Error(json.error || `HTTP ${res.status}`);
-        }
-        
-        catalogSyncTrace("✅ Shopify Sync Completed Successfully!");
-        catalogSyncTrace(`📊 Imported Count: ${json.importedCount || 0} variants`);
-        catalogSyncTrace(`📊 Matched/Updated Count: ${json.matchedCount || 0} variants`);
-        setMasterStatus("Sync Success!", "mod-success");
-        sysLog(`Catalog synced successfully: ${json.importedCount || 0} imported, ${json.matchedCount || 0} matched.`);
-        
-        catalogSyncTrace("🔄 Refreshing local ledger maps and rendering tables...");
-        // Refresh the ledger
-        if (typeof fetchSalesData === 'function') {
-            await fetchSalesData(true);
-            catalogSyncTrace("✅ Local database state successfully reloaded.");
-        }
-        
-    } catch (err) {
-        console.error(err);
-        catalogSyncTrace(`❌ Error: ${err.message}`, true);
-        setMasterStatus("Error", "mod-error");
-    } finally {
-        setTimeout(() => {
-            const sm = document.getElementById('statusMaster');
-            if(sm) setMasterStatus("Ready.", "status-idle");
-        }, 2000);
+    };
+
+    if (btn && typeof window.executeWithButtonAction === 'function') {
+        await window.executeWithButtonAction(btn, '⏳ SYNCING...', '✅ SYNCED!', runCatalogSync);
+    } else {
+        await runCatalogSync().catch(() => {});
     }
 };
 
@@ -2120,6 +2189,7 @@ window.renderWebhooksTable = function(logs) {
 }
 
 window.click_manuallyRunWebhook = async function() {
+    if (manualWebhookInFlight) return;
     const selected = document.querySelector('input[name="webhookSelect"]:checked');
     if (!selected) {
         alert("Please select a webhook event to replay.");
@@ -2128,56 +2198,58 @@ window.click_manuallyRunWebhook = async function() {
     
     const eventId = selected.value;
     const btn = document.getElementById('btnManuallyRunWebhook');
-    if(btn) {
-        btn.innerHTML = window.safeHTML('Executing...');
-        btn.disabled = true;
-    }
-    
-    setMasterStatus("Replaying Webhook...", "mod-working");
-    sysLog(`Initiating manual replay for Shopify Webhook Event: ${eventId}`);
-    
-    try {
-        const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
-        if (sessionError || !sessionData.session) throw new Error("Authentication failed.");
+
+    const runReplay = async () => {
+        manualWebhookInFlight = true;
+        setMasterStatus("Replaying Webhook...", "mod-working");
+        sysLog(`Initiating manual replay for Shopify Webhook Event: ${eventId}`);
         
-        const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-webhook`;
-        
-        const res = await fetch(functionUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${sessionData.session.access_token}`
-            },
-            body: JSON.stringify({ action: 'replay', shopify_event_id: eventId })
-        });
-        
-        const text = await res.text();
-        let json;
-        try { json = JSON.parse(text); } catch(e) { json = { error: text }; }
-        
-        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-        
-        setMasterStatus("Replay Success!", "mod-success");
-        sysLog(`Replay successful for ${eventId}.`);
-        alert("Webhook replayed successfully!");
-        
-        await window.fetchWebhookLogs();
-        if (typeof fetchSalesData === 'function') {
-            await fetchSalesData(true);
+        try {
+            const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+            if (sessionError || !sessionData.session) throw new Error("Authentication failed.");
+            
+            const functionUrl = `${supabaseClient.supabaseUrl}/functions/v1/shopify-webhook`;
+            
+            const res = await fetch(functionUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${sessionData.session.access_token}`
+                },
+                body: JSON.stringify({ action: 'replay', shopify_event_id: eventId })
+            });
+            
+            const text = await res.text();
+            let json;
+            try { json = JSON.parse(text); } catch(_e) { json = { error: text }; }
+            
+            if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+            
+            setMasterStatus("Replay Success!", "mod-success");
+            sysLog(`Replay successful for ${eventId}.`);
+            alert("Webhook replayed successfully!");
+            
+            await window.fetchWebhookLogs();
+            if (typeof window.loadData === 'function') {
+                await window.loadData(true);
+            }
+        } catch (err) {
+            console.error(err);
+            setMasterStatus("Replay Failed", "mod-error");
+            alert(`Failed to replay webhook: ${err.message}`);
+            throw err;
+        } finally {
+            manualWebhookInFlight = false;
+            setTimeout(() => {
+                const sm = document.getElementById('statusMaster');
+                if(sm) setMasterStatus("Ready.", "status-idle");
+            }, 2000);
         }
-        
-    } catch (err) {
-        console.error(err);
-        setMasterStatus("Replay Failed", "mod-error");
-        alert(`Failed to replay webhook: ${err.message}`);
-    } finally {
-        if(btn) {
-            btn.innerHTML = window.safeHTML('Manually Run Selected');
-            btn.disabled = false;
-        }
-        setTimeout(() => {
-            const sm = document.getElementById('statusMaster');
-            if(sm) setMasterStatus("Ready.", "status-idle");
-        }, 2000);
+    };
+
+    if (btn && typeof window.executeWithButtonAction === 'function') {
+        await window.executeWithButtonAction(btn, 'Executing...', '✅ Replayed', runReplay);
+    } else {
+        await runReplay().catch(() => {});
     }
 };
