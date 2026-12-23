@@ -43,20 +43,39 @@ function renderAnalyticsDashboard() {
         let totals = window.salesEngineTotals || { gross: 0, discounts: 0, captured: 0, cogs: 0, shipping: 0, stripe: 0, net: 0 };
         let processedSalesDB = window.processedSalesDB || salesDB;
 
-        let trendData = {}; // { 'YYYY-MM-DD': { captured: 0, net: 0 } }
+        // PROFIT FORENSICZ: the charts read the memoized profit journal so the waterfall, doughnut and
+        // trends close to the same cents as the STATZ hub cards and the PROFIT FORENSICZ dialog.
+        let journal = null;
+        try {
+            journal = (typeof window.getProfitJournal === 'function') ? window.getProfitJournal() : null;
+        } catch (jErr) {
+            sysLog('Profit journal unavailable, STATZ charts use engine totals: ' + jErr.message, true);
+        }
+        let journalBacked = !!(journal && journal.orders.length);
 
-        processedSalesDB.forEach(s => { 
-            let dt = s.sale_date || 'Unknown';
-            // Trace exact "Captured" values (resolves discounts/shipping/tax) to match actual payouts
-            let lineCaptured = (parseFloat(s.total) || 0) + (parseFloat(s.exchAdj) || 0);
-            
-            // Inherit the dynamically corrected net profit straight from the master ledger math
-            let lineNet = parseFloat(s.net) || 0;
+        let trendData = {}; // { 'YYYY-MM-DD': { captured: 0, net: 0 } } (captured = Gross Revenue ex-tax when journal-backed)
 
-            if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
-            trendData[dt].captured += lineCaptured;
-            trendData[dt].net += lineNet;
-        });
+        if (journalBacked) {
+            journal.orders.forEach(o => {
+                let dt = o.date || 'Unknown';
+                if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
+                trendData[dt].captured += o.cents.gross / 100;
+                trendData[dt].net += o.cents.net / 100;
+            });
+        } else {
+            processedSalesDB.forEach(s => {
+                let dt = s.sale_date || 'Unknown';
+                // Trace exact "Captured" values (resolves discounts/shipping/tax) to match actual payouts
+                let lineCaptured = (parseFloat(s.total) || 0) + (parseFloat(s.exchAdj) || 0);
+
+                // Inherit the dynamically corrected net profit straight from the master ledger math
+                let lineNet = parseFloat(s.net) || 0;
+
+                if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
+                trendData[dt].captured += lineCaptured;
+                trendData[dt].net += lineNet;
+            });
+        }
 
         // Update KPI Cards
         let elRaw = document.getElementById('kpiRawInv');
@@ -75,13 +94,13 @@ function renderAnalyticsDashboard() {
         if (elProfit) elProfit.innerText = `$${totals.net.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 
         // --- CHART 1: WATERFALL (PROFIT DERIVATION) ---
-        renderWaterfallChart(totals);
+        renderWaterfallChart(totals, journalBacked ? journal : null);
 
         // --- CHART 2: DOUGHNUT (EXPENSE DISTRIBUTION) ---
-        renderExpenseDoughnut(totals);
+        renderExpenseDoughnut(totals, journalBacked ? journal : null);
 
         // --- CHART 3: TRENDS (REVENUE VS PROFIT) ---
-        renderTrendsChart(trendData);
+        renderTrendsChart(trendData, journalBacked);
 
         // 4. Matrix (FILTERED to hide Sub-Assemblies)
         renderProfitabilityMatrix();
@@ -90,41 +109,80 @@ function renderAnalyticsDashboard() {
 }
 
 /**
- * Renders the primary financial waterfall chart indicating gross to net progression.
- * @param {TrueNetWaterfallToken} t - The financial totals token.
+ * Destroys the module-level chart instance AND any chart Chart.js still has registered on the canvas,
+ * so a repaint never ghosts over a previous instance.
  */
-function renderWaterfallChart(t) {
+function destroyChartOn(ctx, tracked) {
+    if (tracked) tracked.destroy();
+    if (typeof Chart !== 'undefined' && typeof Chart.getChart === 'function') {
+        const stale = Chart.getChart(ctx);
+        if (stale) stale.destroy();
+    }
+}
+
+/**
+ * Renders the primary financial waterfall chart indicating gross to net progression.
+ * When a profit journal is supplied the bars are: Customer Charges, Refunds, Sales Tax, GROSS (ex-tax),
+ * Fees, Postage, COGS, (Unexplained when the journal does not close), NET PROFIT.
+ * @param {TrueNetWaterfallToken} t - The financial totals token (fallback when no journal).
+ * @param {Object|null} journal - Result of window.getProfitJournal(), or null.
+ */
+function renderWaterfallChart(t, journal) {
     try {
         const ctx = document.getElementById('waterfallChart');
         if (!ctx) return;
-        if (waterfallChart) waterfallChart.destroy();
+        destroyChartOn(ctx, waterfallChart);
+        waterfallChart = null;
 
-        const netSales = t.gross - t.discounts;
-
-        const data = [
-            [0, t.gross],                       // Gross Sales
-            [t.gross, netSales],                // Discounts
-            [netSales, netSales - t.cogs],      // COGS
-            [netSales - t.cogs, netSales - t.cogs - t.shipping], // Shipping
-            [netSales - t.cogs - t.shipping, netSales - t.cogs - t.shipping - t.stripe], // Stripe Fees
-            [0, t.net]                          // Net Profit (Final)
-        ];
+        let labels; let data; let colors;
+        if (journal) {
+            const c = journal.summary.cents;
+            const d = (v) => v / 100;
+            let run = d(c.charges);
+            labels = ['Customer Charges', 'Refunds', 'Sales Tax', 'GROSS (ex-tax)', 'Fees', 'Postage', 'True COGS'];
+            colors = ['#6366f1', '#fb7185', '#94a3b8', '#4338ca', '#94a3b8', '#fbbf24', '#f43f5e'];
+            data = [[0, run]];
+            [d(c.refunds), d(c.taxPassthrough)].forEach(step => { data.push([run, run + step]); run += step; });
+            data.push([0, d(c.gross)]);
+            run = d(c.gross);
+            [d(c.fees), d(c.postage), d(c.cogs)].forEach(step => { data.push([run, run + step]); run += step; });
+            if (c.residual !== 0) {
+                labels.push('Unexplained');
+                colors.push('#ef4444');
+                data.push([run, run + d(c.residual)]);
+            }
+            labels.push('NET PROFIT');
+            colors.push('#10b981');
+            data.push([0, d(c.net)]);
+        } else {
+            const netSales = t.gross - t.discounts;
+            labels = ['Gross Sales', 'Discounts', 'True COGS', 'Shipping', 'Fees', 'NET PROFIT'];
+            data = [
+                [0, t.gross],                       // Gross Sales
+                [t.gross, netSales],                // Discounts
+                [netSales, netSales - t.cogs],      // COGS
+                [netSales - t.cogs, netSales - t.cogs - t.shipping], // Shipping
+                [netSales - t.cogs - t.shipping, netSales - t.cogs - t.shipping - t.stripe], // Stripe Fees
+                [0, t.net]                          // Net Profit (Final)
+            ];
+            colors = [
+                '#6366f1', // Indigo
+                '#fb7185', // Rose (Loss)
+                '#f43f5e', // Red (Loss)
+                '#fbbf24', // Amber (Loss)
+                '#94a3b8', // Blue Gray (Loss)
+                '#10b981'  // Emerald (Profit)
+            ];
+        }
 
         waterfallChart = new Chart(ctx, {
             type: 'bar',
             data: {
-                labels: ['Gross Sales', 'Discounts', 'True COGS', 'Shipping', 'Fees', 'NET PROFIT'],
+                labels: labels,
                 datasets: [{
                     label: 'Financial Flow',
                     data: data,
-                    backgroundColor: [
-                        '#6366f1', // Indigo
-                        '#fb7185', // Rose (Loss)
-                        '#f43f5e', // Red (Loss)
-                        '#fbbf24', // Amber (Loss)
-                        '#94a3b8', // Blue Gray (Loss)
-                        '#10b981'  // Emerald (Profit)
-                    ],
+                    backgroundColor: colors,
                     borderRadius: 4
                 }]
             },
@@ -154,20 +212,29 @@ function renderWaterfallChart(t) {
 
 /**
  * Renders the expense distribution doughnut chart for visualizing COGS, Shipping, and Fees.
- * @param {TrueNetWaterfallToken} t - The financial totals token.
+ * @param {TrueNetWaterfallToken} t - The financial totals token (fallback when no journal).
+ * @param {Object|null} journal - Result of window.getProfitJournal(), or null.
  */
-function renderExpenseDoughnut(t) {
+function renderExpenseDoughnut(t, journal) {
     try {
         const ctx = document.getElementById('expenseDoughnut');
         if (!ctx) return;
-        if (expenseDoughnut) expenseDoughnut.destroy();
+        destroyChartOn(ctx, expenseDoughnut);
+        expenseDoughnut = null;
+
+        // Journal-backed postage is "as included in net" (voided rows excluded), so the slices tie to the bridge.
+        let slices = [t.cogs, t.shipping, t.stripe, Math.max(0, t.net)];
+        if (journal) {
+            const c = journal.summary.cents;
+            slices = [-c.cogs / 100, -c.postage / 100, -c.fees / 100, Math.max(0, c.net) / 100];
+        }
 
         expenseDoughnut = new Chart(ctx, {
             type: 'doughnut',
             data: {
-                labels: ['COGS', 'Shipping', 'Fees', 'Net Profit'],
+                labels: ['COGS', 'Postage', 'Fees', 'Net Profit'],
                 datasets: [{
-                    data: [t.cogs, t.shipping, t.stripe, Math.max(0, t.net)],
+                    data: slices,
                     backgroundColor: ['#f43f5e', '#fbbf24', '#94a3b8', '#10b981'],
                     borderWidth: 0,
                     hoverOffset: 10
@@ -188,12 +255,14 @@ function renderExpenseDoughnut(t) {
 /**
  * Renders the time-series trends chart mapping captured revenue versus net profit.
  * @param {Object} trendData - Dictionary mapping YYYY-MM-DD dates to {captured, net} totals.
+ * @param {boolean} [journalBacked] - True when `captured` is Gross Revenue (ex-tax) from the profit journal.
  */
-function renderTrendsChart(trendData) {
+function renderTrendsChart(trendData, journalBacked) {
     try {
         const ctx = document.getElementById('trendsChart');
         if (!ctx) return;
-        if (trendsChart) trendsChart.destroy();
+        destroyChartOn(ctx, trendsChart);
+        trendsChart = null;
 
         const sortedDates = Object.keys(trendData).sort();
         const capturedVals = sortedDates.map(d => trendData[d].captured);
@@ -205,7 +274,7 @@ function renderTrendsChart(trendData) {
                 labels: sortedDates,
                 datasets: [
                     {
-                        label: 'Captured Revenue',
+                        label: journalBacked ? 'Gross Revenue (ex-tax)' : 'Captured Revenue',
                         data: capturedVals,
                         borderColor: '#6366f1',
                         backgroundColor: 'rgba(99, 102, 241, 0.1)',

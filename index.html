@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script src="assets/js/system-version.js?v=v.2026.12.23.0411"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.23.0437"></script>
     <meta charset="UTF-8">
     <!-- CSP via <meta> tag: report-uri/report-to directives are silently ignored here
          per W3C CSP spec §7.1 — they only function in HTTP response headers.
@@ -19,7 +19,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.0411"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.0437"></script>
 
     <script>
         const savedTheme = localStorage.getItem("theme") || "light";
@@ -2273,11 +2273,11 @@
                 <h2>STATZ</h2>
                 <p>Visual Profit Derivation, Trendz, and Insightz.</p>
                 <div class="hub-kpi-grid">
-                    <div class="kpi-row" data-click="click_openKPIReport" data-kpi-id="statRevenuezGross" title="Customer charges (products, shipping, exchange credit) minus refunds, excluding sales tax" style="cursor: pointer;"><span>Gross Revenue (ex-tax)</span><strong id="statStatzRev">--</strong></div>
-                    <div class="kpi-row" data-click="click_openKPIReport" data-kpi-id="statRevenuezNet" title="Gross Revenue (ex-tax) minus processing fees, label postage and COGS" style="cursor: pointer;"><span>Net Profit</span><strong id="statStatzNet">--</strong></div>
-                    <div class="kpi-row" data-click="click_openKPIReport" data-kpi-id="statRevenuezROI" title="Net Profit divided by COGS (Frozen at Sale)" style="cursor: pointer;"><span>Return on COGS</span><strong id="statStatzRoi">--</strong></div>
-                    <div class="kpi-row" data-click="click_openKPIReport" data-kpi-id="statRevenuezYield" title="Net Profit divided by units kept by customers (Standard, Exchange Replacement, Refund lines)" style="cursor: pointer;"><span>Net per Unit Sold</span><strong id="statStatzAvgProf">--</strong></div>
-                    <div class="kpi-row" data-click="click_openKPIReport" data-kpi-id="statRevenuezCogs" title="Cost of goods sold, using the cost frozen at sale (live recipe cost only when no snapshot exists)" style="cursor: pointer;"><span>COGS (Frozen at Sale)</span><strong id="statStatzRawExp">--</strong></div>
+                    <div class="kpi-row" role="button" tabindex="0" aria-haspopup="dialog" data-click="click_openKPIReport" data-kpi-id="statRevenuezGross" title="Customer charges (products, shipping, exchange credit) minus refunds, excluding sales tax" style="cursor: pointer;"><span>Gross Revenue (ex-tax)</span><strong id="statStatzRev">--</strong></div>
+                    <div class="kpi-row" role="button" tabindex="0" aria-haspopup="dialog" data-click="click_openKPIReport" data-kpi-id="statRevenuezNet" title="Gross Revenue (ex-tax) minus processing fees, label postage and COGS" style="cursor: pointer;"><span>Net Profit</span><strong id="statStatzNet">--</strong></div>
+                    <div class="kpi-row" role="button" tabindex="0" aria-haspopup="dialog" data-click="click_openKPIReport" data-kpi-id="statRevenuezROI" title="Net Profit divided by COGS (Frozen at Sale)" style="cursor: pointer;"><span>Return on COGS</span><strong id="statStatzRoi">--</strong></div>
+                    <div class="kpi-row" role="button" tabindex="0" aria-haspopup="dialog" data-click="click_openKPIReport" data-kpi-id="statRevenuezYield" title="Net Profit divided by units kept by customers (Standard, Exchange Replacement, Refund lines)" style="cursor: pointer;"><span>Net per Unit Sold</span><strong id="statStatzAvgProf">--</strong></div>
+                    <div class="kpi-row" role="button" tabindex="0" aria-haspopup="dialog" data-click="click_openKPIReport" data-kpi-id="statRevenuezCogs" title="Cost of goods sold, using the cost frozen at sale (live recipe cost only when no snapshot exists)" style="cursor: pointer;"><span>COGS (Frozen at Sale)</span><strong id="statStatzRawExp">--</strong></div>
                 </div>
             </div>
             <div class="hub-card" data-click="click_showSalezPane_commandz">
@@ -3722,6 +3722,424 @@
                 </div>
             </div>
         </div>
+
+        <!-- PF:BEGIN -->
+        <!-- PROFIT FORENSICZ: native <dialog> (top layer). Documented exception to the .modal-overlay rule (Master Reference 6A). Opened by assets/js/profit-forensicz-module.js; every dynamic value is set with textContent, attributes carry only integer indices and allowlisted enum keys. -->
+        <style id="pfStyles">
+            #profitForensiczModal {
+                --pf-accent: #0d9488; --pf-accent-ink: #0f766e; --pf-accent-soft: rgba(13, 148, 136, 0.10); --pf-accent-glow: rgba(13, 148, 136, 0.30);
+                --pf-total: #1f2a3c; --pf-net: #0d9488; --pf-out: #d95a28; --pf-in: #2a78d6; --pf-pass: #64748b;
+                --pf-good: #15803d; --pf-good-bg: #ecf8f0; --pf-warn: #9a5b05; --pf-warn-bg: #fff6e3; --pf-bad: #b42318; --pf-bad-bg: #fdeeed; --pf-info: #1d5fae; --pf-info-bg: #ecf3fc;
+                --pf-row-hover: #f1f5f9; --pf-row-active: #e3f4f2; --pf-focus: #0284c7; --pf-gridline: #e6ebf1; --pf-baseline: #94a3b8;
+                --pf-font-data: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+                padding: 0; margin: auto; border: 2px solid var(--pf-accent); border-radius: 16px; background: var(--bg-container); color: var(--text-main);
+                width: min(1440px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px);
+                box-shadow: 0 0 0 4px var(--pf-accent-soft), 0 0 48px var(--pf-accent-glow);
+            }
+            [data-theme="dark"] #profitForensiczModal {
+                --pf-accent: #14a394; --pf-accent-ink: #5eead4; --pf-accent-soft: rgba(45, 212, 191, 0.10); --pf-accent-glow: rgba(45, 212, 191, 0.42);
+                --pf-total: #e2e8f0; --pf-net: #14a394; --pf-out: #e0612b; --pf-in: #3987e5; --pf-pass: #6b7a91;
+                --pf-good: #4ade80; --pf-good-bg: rgba(74, 222, 128, 0.10); --pf-warn: #fbbf24; --pf-warn-bg: rgba(251, 191, 36, 0.10); --pf-bad: #f87171; --pf-bad-bg: rgba(248, 113, 113, 0.12); --pf-info: #7cb4f5; --pf-info-bg: rgba(57, 135, 229, 0.14);
+                --pf-row-hover: #14233b; --pf-row-active: rgba(45, 212, 191, 0.12); --pf-focus: #38bdf8; --pf-gridline: #1e293b; --pf-baseline: #5b6b82;
+            }
+            #profitForensiczModal[open] { display: flex; flex-direction: column; }
+            #profitForensiczModal::backdrop { background: rgba(2, 6, 23, 0.72); }
+            #profitForensiczModal *, #profitForensiczModal *::before, #profitForensiczModal *::after { box-sizing: border-box; }
+            #profitForensiczModal [hidden] { display: none !important; }
+            #profitForensiczModal :focus-visible { outline: 2px solid var(--pf-focus); outline-offset: 2px; }
+            .kpi-row[role="button"]:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+            #profitForensiczModal button { width: auto; text-transform: none; box-shadow: none; transform: none; font-weight: 600; letter-spacing: 0; justify-content: center; }
+            #profitForensiczModal button:hover:not(:disabled) { transform: none; box-shadow: none; }
+            #profitForensiczModal button:disabled { cursor: not-allowed; opacity: 0.5; }
+            #profitForensiczModal .pf-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+            #profitForensiczModal .pf-shell { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: clamp(10px, 1.4vw, 16px); padding: clamp(12px, 2vw, 24px); }
+            #profitForensiczModal .pf-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
+            #profitForensiczModal .pf-head-text { flex: 1 1 420px; min-width: 0; }
+            #profitForensiczModal .pf-title { margin: 0; font-size: clamp(22px, 2.6vw, 30px); font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-heading); line-height: 1.1; }
+            #profitForensiczModal .pf-headline { margin: 10px 0 0; font-size: 14px; line-height: 1.7; color: var(--text-main); max-width: 92ch; }
+            #profitForensiczModal .pf-hl-lead { color: var(--text-muted); }
+            #profitForensiczModal .pf-hl-part, #profitForensiczModal .pf-hl-kept { font-family: var(--pf-font-data); font-size: 13px; white-space: nowrap; }
+            #profitForensiczModal .pf-hl-kept { font-weight: 700; color: var(--pf-accent-ink); }
+            #profitForensiczModal .pf-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+            #profitForensiczModal .pf-actions button { min-height: 48px; min-width: 48px; padding: 0 16px; border-radius: 6px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+
+            #profitForensiczModal .pf-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid var(--border-input); background: var(--pf-info-bg); color: var(--pf-info); }
+            #profitForensiczModal .pf-status[data-pf-kind="error"] { background: var(--pf-bad-bg); color: var(--pf-bad); border-color: var(--pf-bad); }
+            #profitForensiczModal .pf-status[data-pf-kind="loading"] { background: var(--pf-warn-bg); color: var(--pf-warn); border-color: var(--pf-warn); }
+            #profitForensiczModal .pf-status button { min-height: 48px; }
+
+            #profitForensiczModal .pf-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel); }
+            #profitForensiczModal .pf-ranges { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border-input); border-radius: 6px; overflow: hidden; background: var(--bg-input); }
+            #profitForensiczModal .pf-ranges button { min-height: 48px; padding: 0 14px; border: 0; border-right: 1px solid var(--border-input); border-radius: 0; background: none; font-size: 13px; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+            #profitForensiczModal .pf-ranges button:last-child { border-right: 0; }
+            #profitForensiczModal .pf-ranges button[aria-pressed="true"] { background: var(--pf-accent-soft); color: var(--pf-accent-ink); box-shadow: inset 0 0 0 1px var(--pf-accent); }
+            #profitForensiczModal #pfSearch { flex: 1 1 280px; width: auto; min-width: 0; min-height: 48px; padding: 0 14px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-input); color: var(--text-heading); font-family: var(--pf-font-data); font-size: 13px; }
+            #profitForensiczModal .pf-count { font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+            #profitForensiczModal .pf-crumbs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-basis: 100%; margin: 0; padding: 0; list-style: none; }
+            #profitForensiczModal .pf-crumbs:empty { display: none; }
+            #profitForensiczModal .pf-crumb { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--pf-accent); background: var(--pf-accent-soft); color: var(--pf-accent-ink); font-size: 12px; cursor: pointer; }
+            #profitForensiczModal .pf-crumb b { font-family: var(--pf-font-data); }
+            #profitForensiczModal .pf-crumb-x { margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--pf-accent); font-weight: 500; color: var(--text-muted); }
+            #profitForensiczModal #pfClearAllBtn { min-height: 48px; }
+
+            #profitForensiczModal .pf-lenses { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
+            #profitForensiczModal .pf-lens { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; min-height: 104px; padding: 14px 16px; text-align: left; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel); cursor: pointer; }
+            #profitForensiczModal .pf-lens:hover { border-color: var(--border-input); }
+            #profitForensiczModal .pf-lens[aria-selected="true"] { border-color: var(--pf-accent); box-shadow: inset 0 0 0 1px var(--pf-accent); background: linear-gradient(var(--pf-accent-soft), var(--pf-accent-soft)), var(--bg-panel); }
+            #profitForensiczModal .pf-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+            #profitForensiczModal .pf-lens[aria-selected="true"] .pf-label { color: var(--pf-accent-ink); }
+            #profitForensiczModal .pf-value { font-family: var(--pf-font-data); font-size: clamp(19px, 1.9vw, 24px); font-weight: 700; color: var(--text-heading); line-height: 1.2; }
+            #profitForensiczModal .pf-note { font-size: 12px; color: var(--text-muted); font-weight: 400; }
+
+            #profitForensiczModal .pf-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel); }
+            #profitForensiczModal .pf-receipt-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin-right: 4px; }
+            #profitForensiczModal .pf-receipt-body { display: contents; }
+            #profitForensiczModal .pf-term { display: inline-flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 1px; min-height: 48px; padding: 4px 12px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-container); text-align: left; color: var(--text-heading); }
+            #profitForensiczModal button.pf-term { cursor: pointer; }
+            #profitForensiczModal button.pf-term:hover { border-color: var(--pf-accent); }
+            #profitForensiczModal .pf-term small { font-size: 11px; color: var(--text-muted); font-weight: 400; }
+            #profitForensiczModal .pf-term b { font-family: var(--pf-font-data); font-size: 14px; font-weight: 700; }
+            #profitForensiczModal .pf-term.pf-static { border-color: var(--border-color); background: transparent; }
+            #profitForensiczModal .pf-term.pf-result { border: 2px solid var(--pf-accent); }
+            #profitForensiczModal .pf-op { font-family: var(--pf-font-data); font-size: 18px; color: var(--text-muted); }
+            #profitForensiczModal .pf-receipt-note { flex-basis: 100%; margin: 2px 0 0; font-size: 12px; color: var(--text-muted); max-width: 92ch; }
+
+            #profitForensiczModal .pf-two-col { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+            @media (max-width: 980px) { #profitForensiczModal .pf-two-col { grid-template-columns: minmax(0, 1fr); } }
+            #profitForensiczModal .pf-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--border-color); border-radius: 14px; background: var(--bg-panel); }
+            #profitForensiczModal .pf-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+            #profitForensiczModal .pf-panel-title { margin: 0; font-size: 15px; font-weight: 400; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-heading); }
+            #profitForensiczModal .pf-panel-sub { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+            #profitForensiczModal .pf-integrity { display: flex; flex-wrap: wrap; gap: 8px; }
+            #profitForensiczModal .pf-pill { display: inline-flex; align-items: center; min-height: 40px; padding: 4px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border-input); color: var(--text-muted); background: var(--bg-container); }
+            #profitForensiczModal .pf-pill[data-pf-tone="ok"] { color: var(--pf-good); background: var(--pf-good-bg); border-color: var(--pf-good); }
+            #profitForensiczModal .pf-pill[data-pf-tone="warn"] { color: var(--pf-warn); background: var(--pf-warn-bg); border-color: var(--pf-warn); }
+
+            #profitForensiczModal .pf-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text-muted); }
+            #profitForensiczModal .pf-legend li { display: inline-flex; align-items: center; gap: 6px; }
+            #profitForensiczModal .pf-sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+            #profitForensiczModal .pf-sw[data-pf-tone="total"], #profitForensiczModal .pf-bar[data-pf-tone="total"] { background: var(--pf-total); }
+            #profitForensiczModal .pf-sw[data-pf-tone="net"], #profitForensiczModal .pf-bar[data-pf-tone="net"] { background: var(--pf-net); }
+            #profitForensiczModal .pf-sw[data-pf-tone="out"], #profitForensiczModal .pf-bar[data-pf-tone="out"] { background: var(--pf-out); }
+            #profitForensiczModal .pf-sw[data-pf-tone="in"], #profitForensiczModal .pf-bar[data-pf-tone="in"] { background: var(--pf-in); }
+            #profitForensiczModal .pf-sw[data-pf-tone="pass"], #profitForensiczModal .pf-bar[data-pf-tone="pass"] { background: var(--pf-pass); }
+
+            #profitForensiczModal .pf-walk-rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+            #profitForensiczModal .pf-wrow { display: grid; grid-template-columns: 24px minmax(130px, 1.2fr) minmax(0, 2fr) minmax(96px, auto) 52px; grid-template-areas: "s l t v p"; align-items: center; column-gap: 12px; min-height: 48px; width: 100%; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: none; text-align: left; color: var(--text-heading); cursor: pointer; }
+            #profitForensiczModal .pf-wrow:hover { background: var(--pf-row-hover); }
+            #profitForensiczModal .pf-wrow[aria-pressed="true"] { background: var(--pf-row-active); border-color: var(--pf-accent); }
+            #profitForensiczModal .pf-wsign { grid-area: s; font-family: var(--pf-font-data); font-size: 16px; color: var(--text-muted); text-align: center; }
+            #profitForensiczModal .pf-wtext { grid-area: l; display: flex; flex-direction: column; min-width: 0; }
+            #profitForensiczModal .pf-wlabel { font-size: 13px; font-weight: 600; color: var(--text-heading); }
+            #profitForensiczModal .pf-wrow[data-pf-kind="total"] .pf-wlabel { font-weight: 400; letter-spacing: 0.04em; font-size: 14px; }
+            #profitForensiczModal .pf-wmeta { font-size: 11px; color: var(--text-muted); font-weight: 400; }
+            #profitForensiczModal .pf-track { grid-area: t; display: flex; align-items: center; height: 20px; overflow: hidden; min-width: 0; }
+            #profitForensiczModal .pf-bar { display: block; flex: none; height: 16px; min-width: 2px; margin-left: var(--pf-l, 0%); width: var(--pf-w, 0%); border-radius: 4px; background: var(--pf-pass); }
+            #profitForensiczModal .pf-wrow[data-pf-nil="true"] .pf-bar { min-width: 0; }
+            #profitForensiczModal .pf-wamt { grid-area: v; font-family: var(--pf-font-data); font-size: 13px; font-weight: 700; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            #profitForensiczModal .pf-wrow[data-pf-nil="true"] .pf-wamt { color: var(--text-muted); font-weight: 400; }
+            #profitForensiczModal .pf-wpct { grid-area: p; font-size: 12px; text-align: right; color: var(--text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+            @media (max-width: 640px) {
+                #profitForensiczModal .pf-wrow { grid-template-columns: 24px minmax(0, 1fr) auto; grid-template-areas: "s l v" "t t t"; row-gap: 6px; padding-block: 8px; }
+                #profitForensiczModal .pf-wpct { display: none; }
+            }
+            #profitForensiczModal .pf-unexplained button { display: flex; width: 100%; min-height: 48px; padding: 4px 12px; border-radius: 8px; border: 1px solid var(--pf-bad); background: var(--pf-bad-bg); color: var(--pf-bad); font-size: 13px; text-align: left; cursor: pointer; }
+            #profitForensiczModal .pf-residual { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; background: var(--pf-good-bg); color: var(--pf-good); }
+            #profitForensiczModal .pf-residual[data-pf-tone="warn"] { background: var(--pf-warn-bg); color: var(--pf-warn); }
+
+            #profitForensiczModal .pf-flag-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+            #profitForensiczModal .pf-rrow { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 56px; width: 100%; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-container); text-align: left; color: var(--text-heading); cursor: pointer; }
+            #profitForensiczModal .pf-rrow:hover { border-color: var(--border-input); }
+            #profitForensiczModal .pf-rrow[aria-pressed="true"] { border-color: var(--pf-accent); background: var(--pf-row-active); }
+            #profitForensiczModal .pf-rrow[data-pf-zero="true"] { opacity: 0.7; }
+            #profitForensiczModal .pf-ricon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; font-family: var(--pf-font-data); font-size: 13px; font-weight: 700; }
+            #profitForensiczModal [data-pf-sev="critical"] .pf-ricon, #profitForensiczModal .pf-ricon[data-pf-sev="critical"] { color: var(--pf-bad); background: var(--pf-bad-bg); }
+            #profitForensiczModal [data-pf-sev="warning"] .pf-ricon { color: var(--pf-warn); background: var(--pf-warn-bg); }
+            #profitForensiczModal [data-pf-sev="info"] .pf-ricon { color: var(--pf-info); background: var(--pf-info-bg); }
+            #profitForensiczModal .pf-rtext { display: flex; flex-direction: column; min-width: 0; }
+            #profitForensiczModal .pf-rtext b { font-size: 13px; }
+            #profitForensiczModal .pf-rsub { font-size: 12px; color: var(--text-muted); font-weight: 400; }
+            #profitForensiczModal .pf-rcount { font-family: var(--pf-font-data); font-weight: 700; font-size: 16px; }
+            #profitForensiczModal .pf-allclear { margin: 0; padding: 12px; border-radius: 10px; background: var(--pf-good-bg); color: var(--pf-good); font-weight: 600; font-size: 13px; }
+
+            #profitForensiczModal .pf-ledger-main { display: flex; gap: 16px; align-items: stretch; min-width: 0; }
+            #profitForensiczModal .pf-twrap { flex: 1 1 auto; min-width: 0; overflow: auto; max-height: min(62vh, 640px); border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-container); }
+            #profitForensiczModal .pf-table { width: 100%; min-width: 0; border-collapse: separate; border-spacing: 0; font-size: 13px; table-layout: auto; }
+            #profitForensiczModal .pf-table th { position: sticky; top: 0; z-index: 2; padding: 0; background: var(--bg-panel); color: var(--text-muted); text-align: left; white-space: nowrap; text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 11px; cursor: default; border-bottom: 1px solid var(--border-color) !important; }
+            #profitForensiczModal .pf-table th:hover { background: var(--bg-panel); color: var(--text-muted); }
+            #profitForensiczModal .pf-table thead th button { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 48px; padding: 0 10px; border: 0; border-radius: 0; background: none; color: inherit; font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; cursor: pointer; justify-content: flex-start; }
+            #profitForensiczModal .pf-table thead th.pf-num button { justify-content: flex-end; }
+            #profitForensiczModal .pf-table thead th[aria-sort="ascending"] button, #profitForensiczModal .pf-table thead th[aria-sort="descending"] button { color: var(--text-heading); }
+            #profitForensiczModal .pf-table thead th button[data-pf-arrow="up"]::after { content: "\25B2"; font-size: 9px; }
+            #profitForensiczModal .pf-table thead th button[data-pf-arrow="down"]::after { content: "\25BC"; font-size: 9px; }
+            #profitForensiczModal .pf-table td, #profitForensiczModal .pf-table tbody th { padding: 8px 10px; overflow: visible; text-overflow: clip; white-space: nowrap; border-bottom: 1px solid var(--pf-gridline) !important; background: none; color: var(--text-main); text-align: left; font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; position: static; cursor: pointer; }
+            #profitForensiczModal .pf-table tbody th { color: var(--text-heading); font-weight: 600; font-family: var(--pf-font-data); }
+            #profitForensiczModal .pf-table td.pf-num, #profitForensiczModal .pf-table th.pf-num { text-align: right; font-family: var(--pf-font-data); font-variant-numeric: tabular-nums; }
+            #profitForensiczModal .pf-table tbody tr { min-height: 48px; background: none; }
+            #profitForensiczModal .pf-table tbody tr:nth-child(even) { background: none; }
+            #profitForensiczModal .pf-table tbody tr.pf-row:hover { background: var(--pf-row-hover) !important; }
+            #profitForensiczModal .pf-table tbody tr.pf-row[data-pf-open="true"] { background: var(--pf-row-active) !important; }
+            #profitForensiczModal .pf-table tbody tr[data-pf-dim="true"] td, #profitForensiczModal .pf-table tbody tr[data-pf-dim="true"] th { opacity: 0.45; }
+            #profitForensiczModal .pf-table td[data-pf-neg="true"] { color: var(--pf-bad); font-weight: 700; }
+            #profitForensiczModal .pf-table td[data-pf-zero="true"] { color: var(--text-muted); }
+            #profitForensiczModal .pf-table tfoot td { position: sticky; bottom: 0; z-index: 2; background: var(--bg-panel); border-top: 1px solid var(--border-color); border-bottom: 0 !important; padding: 10px; font-weight: 700; color: var(--text-heading); cursor: default; }
+            #profitForensiczModal .pf-table[data-pf-focus="charges"] [data-col="charges"], #profitForensiczModal .pf-table[data-pf-focus="refunds"] [data-col="refunds"],
+            #profitForensiczModal .pf-table[data-pf-focus="tax"] [data-col="tax"], #profitForensiczModal .pf-table[data-pf-focus="gross"] [data-col="gross"],
+            #profitForensiczModal .pf-table[data-pf-focus="fees"] [data-col="fees"], #profitForensiczModal .pf-table[data-pf-focus="postage"] [data-col="postage"],
+            #profitForensiczModal .pf-table[data-pf-focus="cogs"] [data-col="cogs"], #profitForensiczModal .pf-table[data-pf-focus="net"] [data-col="net"],
+            #profitForensiczModal .pf-table[data-pf-focus="units"] [data-col="units"] { background: var(--pf-accent-soft); }
+            #profitForensiczModal .pf-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; margin-right: 4px; border-radius: 999px; border: 1px solid currentColor; font-size: 11px; font-weight: 600; white-space: nowrap; font-family: inherit; }
+            #profitForensiczModal .pf-chip[data-pf-sev="critical"] { color: var(--pf-bad); background: var(--pf-bad-bg); }
+            #profitForensiczModal .pf-chip[data-pf-sev="warning"] { color: var(--pf-warn); background: var(--pf-warn-bg); }
+            #profitForensiczModal .pf-chip[data-pf-sev="info"] { color: var(--pf-info); background: var(--pf-info-bg); }
+            #profitForensiczModal .pf-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 12px; white-space: normal; text-align: center; color: var(--text-muted); }
+            #profitForensiczModal .pf-empty b { color: var(--text-heading); font-size: 14px; }
+            #profitForensiczModal .pf-empty button { min-height: 48px; padding: 0 16px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-input); color: var(--text-heading); cursor: pointer; }
+            #profitForensiczModal .pf-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 999px; border: 1px solid currentColor; font-size: 10.5px; font-weight: 700; white-space: nowrap; color: var(--text-muted); }
+            #profitForensiczModal .pf-badge[data-pf-basis="snapshot"], #profitForensiczModal .pf-badge[data-pf-basis="engine"], #profitForensiczModal .pf-badge[data-pf-basis="refund"] { color: var(--pf-info); background: var(--pf-info-bg); }
+            #profitForensiczModal .pf-badge[data-pf-basis="recorded"] { color: var(--pf-good); background: var(--pf-good-bg); }
+            #profitForensiczModal .pf-badge[data-pf-basis="estimated"], #profitForensiczModal .pf-badge[data-pf-basis="fallback"] { color: var(--pf-warn); background: var(--pf-warn-bg); }
+            #profitForensiczModal .pf-badge[data-pf-basis="missing"] { color: var(--pf-bad); background: var(--pf-bad-bg); }
+            #profitForensiczModal .pf-badge[data-pf-basis="passthrough"] { color: var(--pf-pass); }
+
+            #profitForensiczModal .pf-xray { flex: 0 0 clamp(320px, 34vw, 460px); min-width: 0; max-height: min(62vh, 640px); overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 2px solid var(--pf-accent); border-radius: 10px; background: var(--bg-container); }
+            #profitForensiczModal .pf-xtitle { margin: 0; font-size: 18px; font-weight: 400; letter-spacing: 0.04em; color: var(--text-heading); }
+            #profitForensiczModal .pf-xid { font-family: var(--pf-font-data); font-weight: 700; overflow-wrap: anywhere; }
+            #profitForensiczModal .pf-xmeta { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); font-weight: 400; }
+            #profitForensiczModal .pf-xnav { display: flex; flex-wrap: wrap; gap: 8px; }
+            #profitForensiczModal .pf-xnav button, #profitForensiczModal .pf-xactions button { min-height: 48px; padding: 0 16px; border-radius: 6px; cursor: pointer; }
+            #profitForensiczModal .pf-xnav button:not(.btn-red), #profitForensiczModal .pf-xactions button.pf-ghost { border: 1px solid var(--border-input); background: var(--bg-input); color: var(--text-heading); }
+            #profitForensiczModal .pf-mini { margin: 0; display: flex; flex-direction: column; }
+            #profitForensiczModal .pf-mini-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--pf-gridline); font-size: 13px; }
+            #profitForensiczModal .pf-mini-row dt { color: var(--text-main); }
+            #profitForensiczModal .pf-mini-row dd { margin: 0; font-family: var(--pf-font-data); font-weight: 600; color: var(--text-heading); text-align: right; }
+            #profitForensiczModal .pf-check { padding: 10px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 600; line-height: 1.45; background: var(--pf-good-bg); color: var(--pf-good); }
+            #profitForensiczModal .pf-check[data-pf-tone="warn"] { background: var(--pf-warn-bg); color: var(--pf-warn); }
+            #profitForensiczModal .pf-xsec h4 { margin: 0 0 6px; font-size: 11px; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+            #profitForensiczModal .pf-xlist { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+            #profitForensiczModal .pf-xl, #profitForensiczModal .pf-xe { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--pf-gridline); font-size: 13px; }
+            #profitForensiczModal .pf-xl .name { flex: 1 1 140px; min-width: 0; font-weight: 600; color: var(--text-heading); overflow-wrap: anywhere; }
+            #profitForensiczModal .pf-xl .type, #profitForensiczModal .pf-xl .qty { color: var(--text-muted); font-size: 12px; }
+            #profitForensiczModal .pf-xl .cogs, #profitForensiczModal .pf-xe .amount { font-family: var(--pf-font-data); font-weight: 600; margin-left: auto; }
+            #profitForensiczModal .pf-xe .sign { font-family: var(--pf-font-data); width: 14px; color: var(--text-muted); }
+            #profitForensiczModal .pf-xe .label { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+            #profitForensiczModal .pf-xl-empty { padding: 8px 0; color: var(--text-muted); font-size: 13px; }
+            #profitForensiczModal .pf-xflags { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+            #profitForensiczModal .pf-xflag { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+            #profitForensiczModal .pf-xflag .pf-ricon { width: 22px; height: 22px; font-size: 11px; border-radius: 6px; }
+            #profitForensiczModal .pf-xactions { display: flex; flex-wrap: wrap; gap: 8px; }
+            @media (max-width: 1100px) {
+                #profitForensiczModal .pf-ledger-main { flex-direction: column; }
+                #profitForensiczModal .pf-xray { order: -1; flex-basis: auto; max-height: none; }
+            }
+            @media (max-width: 600px) {
+                #profitForensiczModal .pf-ledger-main[data-pf-drawer="open"] .pf-twrap { display: none; }
+            }
+            @media (prefers-reduced-motion: reduce) { #profitForensiczModal * { transition: none !important; scroll-behavior: auto !important; } }
+        </style>
+
+        <dialog id="profitForensiczModal" class="pf-dialog" aria-labelledby="pfTitle">
+            <div class="pf-shell" data-pf-ref="shell" aria-busy="false">
+                <header class="pf-head">
+                    <div class="pf-head-text">
+                        <h2 id="pfTitle" class="pf-title">PROFIT FORENSICZ</h2>
+                        <p id="pfHeadline" class="pf-headline" aria-live="polite"></p>
+                    </div>
+                    <div class="pf-actions" data-pf-ref="actions">
+                        <button id="pfPrintBtn" type="button" class="btn-blue" data-click="click_pfPrintPnl">Print P&amp;L</button>
+                        <button id="pfCloseBtn" type="button" class="btn-red" data-click="click_pfClose">Close</button>
+                    </div>
+                </header>
+
+                <div class="pf-status" role="status" data-pf-ref="status" hidden>
+                    <span data-pf-ref="status-text"></span>
+                    <button type="button" class="btn-blue" data-pf-ref="retry" data-click="click_pfRetry" hidden>Retry</button>
+                </div>
+
+                <section class="pf-scope" aria-label="Scope">
+                    <div class="pf-ranges" role="group" aria-label="Date range">
+                        <button type="button" data-click="click_pfRange" data-pf-range="all" aria-pressed="true">All time</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="ytd" aria-pressed="false">YTD</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="d90" aria-pressed="false">90 days</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="d30" aria-pressed="false">30 days</button>
+                    </div>
+                    <label class="pf-sr" for="pfSearch">Search orders</label>
+                    <input id="pfSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Search order, SKU, recipe, channel...  (press / to jump here)" data-input="input_pfSearch">
+                    <span class="pf-count" data-pf-ref="count" aria-live="polite"></span>
+                    <ol class="pf-crumbs" data-pf-ref="crumbs" aria-label="Active scope filters"></ol>
+                    <button id="pfClearAllBtn" type="button" class="btn-ghost-base" data-pf-ref="clear-all" data-click="click_pfClearAll" hidden>Clear all</button>
+                </section>
+
+                <div class="pf-lenses" role="tablist" aria-label="Lenses">
+                    <button type="button" class="pf-lens" role="tab" id="pfTab-gross" aria-selected="false" tabindex="-1" aria-controls="pfReceipt" data-click="click_pfLens" data-pf-lens="gross"><span class="pf-label">Gross Revenue (ex-tax)</span><strong class="pf-value">--</strong><small class="pf-note"></small></button>
+                    <button type="button" class="pf-lens" role="tab" id="pfTab-net" aria-selected="false" tabindex="-1" aria-controls="pfReceipt" data-click="click_pfLens" data-pf-lens="net"><span class="pf-label">Net Profit</span><strong class="pf-value">--</strong><small class="pf-note"></small></button>
+                    <button type="button" class="pf-lens" role="tab" id="pfTab-roc" aria-selected="false" tabindex="-1" aria-controls="pfReceipt" data-click="click_pfLens" data-pf-lens="roc"><span class="pf-label">Return on COGS</span><strong class="pf-value">--</strong><small class="pf-note"></small></button>
+                    <button type="button" class="pf-lens" role="tab" id="pfTab-unit" aria-selected="false" tabindex="-1" aria-controls="pfReceipt" data-click="click_pfLens" data-pf-lens="unit"><span class="pf-label">Net per Unit Sold</span><strong class="pf-value">--</strong><small class="pf-note"></small></button>
+                    <button type="button" class="pf-lens" role="tab" id="pfTab-cogs" aria-selected="false" tabindex="-1" aria-controls="pfReceipt" data-click="click_pfLens" data-pf-lens="cogs"><span class="pf-label">COGS (Frozen at Sale)</span><strong class="pf-value">--</strong><small class="pf-note"></small></button>
+                </div>
+                <div class="pf-receipt" id="pfReceipt" role="tabpanel" aria-live="polite" data-pf-ref="receipt">
+                    <span class="pf-receipt-label">Formula receipt</span>
+                    <div class="pf-receipt-body" data-pf-ref="receipt-body"></div>
+                    <p class="pf-receipt-note" data-pf-ref="receipt-note"></p>
+                </div>
+
+                <div class="pf-two-col">
+                    <section class="pf-panel pf-walk" aria-label="Penny Bridge">
+                        <div class="pf-panel-head">
+                            <div>
+                                <h3 class="pf-panel-title">PENNY BRIDGE</h3>
+                                <p class="pf-panel-sub">From what customers paid to what you kept. Click an amount to sort the ledger by it.</p>
+                            </div>
+                            <div class="pf-integrity">
+                                <span class="pf-pill" data-pf-ref="closes"></span>
+                                <span class="pf-pill" data-pf-ref="actual"></span>
+                            </div>
+                        </div>
+                        <ul class="pf-legend" aria-label="Bar colors">
+                            <li><span class="pf-sw" data-pf-tone="total"></span>Totals</li>
+                            <li><span class="pf-sw" data-pf-tone="net"></span>Net profit</li>
+                            <li><span class="pf-sw" data-pf-tone="out"></span>Money out</li>
+                            <li><span class="pf-sw" data-pf-tone="in"></span>Money in</li>
+                            <li><span class="pf-sw" data-pf-tone="pass"></span>Sales tax pass-through</li>
+                        </ul>
+                        <ol class="pf-walk-rows">
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="charges" data-pf-kind="total" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">=</span><span class="pf-wtext"><span class="pf-wlabel">Customer charges</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="refunds" data-pf-kind="step" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">&minus;</span><span class="pf-wtext"><span class="pf-wlabel">Refunds and concessions</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="tax" data-pf-kind="pass" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">&minus;</span><span class="pf-wtext"><span class="pf-wlabel">Sales tax (pass-through)</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="gross" data-pf-kind="total" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">=</span><span class="pf-wtext"><span class="pf-wlabel">Gross revenue (ex-tax)</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="fees" data-pf-kind="step" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">&minus;</span><span class="pf-wtext"><span class="pf-wlabel">Processing fees</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="postage" data-pf-kind="step" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">&minus;</span><span class="pf-wtext"><span class="pf-wlabel">Label postage</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="cogs" data-pf-kind="step" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">&minus;</span><span class="pf-wtext"><span class="pf-wlabel">COGS (frozen at sale)</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                            <li class="pf-unexplained" data-pf-ref="unexplained" hidden><button type="button" data-click="click_pfFlag" data-pf-flag="noreconcile"><span aria-hidden="true">!</span>&nbsp;<span data-pf-ref="unexplained-text"></span></button></li>
+                            <li><button type="button" class="pf-wrow" data-click="click_pfFocus" data-pf-focus="net" data-pf-kind="total" aria-pressed="false"><span class="pf-wsign" aria-hidden="true">=</span><span class="pf-wtext"><span class="pf-wlabel">Net profit</span><span class="pf-wmeta"></span></span><span class="pf-track" aria-hidden="true"><span class="pf-bar"></span></span><span class="pf-wamt"></span><span class="pf-wpct"></span></button></li>
+                        </ol>
+                        <p class="pf-residual" role="status" data-pf-ref="residual"></p>
+                    </section>
+
+                    <section class="pf-panel pf-flags" aria-label="Red Flagz">
+                        <div class="pf-panel-head">
+                            <div>
+                                <h3 class="pf-panel-title">RED FLAGZ</h3>
+                                <p class="pf-panel-sub">Data problems that change your numbers. Click one to scope the whole dialog to those orders.</p>
+                            </div>
+                        </div>
+                        <ul class="pf-flag-list">
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="lost" data-pf-sev="critical" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">!</span><span class="pf-rtext"><b>Lost money</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="noreconcile" data-pf-sev="critical" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">!</span><span class="pf-rtext"><b>Doesn&rsquo;t reconcile</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="nolabel" data-pf-sev="warning" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">&#9650;</span><span class="pf-rtext"><b>Shipped with no label cost</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="feesest" data-pf-sev="info" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">i</span><span class="pf-rtext"><b>Fees are estimates</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                        </ul>
+                        <p class="pf-allclear" data-pf-ref="allclear" hidden>&#10003; No data problems in this scope.</p>
+                    </section>
+                </div>
+
+                <section class="pf-panel pf-ledger" aria-label="Order Ledger">
+                    <div class="pf-panel-head">
+                        <div>
+                            <h3 class="pf-panel-title">ORDER LEDGER</h3>
+                            <p class="pf-panel-sub">One row per order in scope. The totals row always equals the bridge. Click a row to open its X-Ray.</p>
+                        </div>
+                    </div>
+                    <div class="pf-ledger-main" data-pf-ref="ledger-main" data-pf-drawer="closed">
+                        <div class="pf-twrap" data-pf-ref="twrap" tabindex="0">
+                            <table class="pf-table" data-pf-ref="table" aria-busy="false" data-pf-focus="none">
+                                <thead>
+                                    <tr>
+                                        <th scope="col" data-col="date" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="date">Date</button></th>
+                                        <th scope="col" data-col="order" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="order">Order</button></th>
+                                        <th scope="col" data-col="channel" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="channel">Channel</button></th>
+                                        <th scope="col" class="pf-num" data-col="units" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="units">Units</button></th>
+                                        <th scope="col" class="pf-num" data-col="charges" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="charges">Charges</button></th>
+                                        <th scope="col" class="pf-num" data-col="refunds" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="refunds">Refunds</button></th>
+                                        <th scope="col" class="pf-num" data-col="tax" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="tax">Tax</button></th>
+                                        <th scope="col" class="pf-num" data-col="gross" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="gross">Gross</button></th>
+                                        <th scope="col" class="pf-num" data-col="fees" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="fees">Fees</button></th>
+                                        <th scope="col" class="pf-num" data-col="postage" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="postage">Postage</button></th>
+                                        <th scope="col" class="pf-num" data-col="cogs" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="cogs">COGS</button></th>
+                                        <th scope="col" class="pf-num" data-col="net" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="net">Net</button></th>
+                                        <th scope="col" data-col="flags" aria-sort="none"><button type="button" data-click="click_pfSort" data-pf-sort="flags">Flags</button></th>
+                                    </tr>
+                                </thead>
+                                <tbody data-pf-ref="rows"></tbody>
+                                <tfoot>
+                                    <tr class="pf-totals">
+                                        <td data-col="date" data-pf-total="date"></td>
+                                        <td data-col="order" data-pf-total="order"></td>
+                                        <td data-col="channel" data-pf-total="channel"></td>
+                                        <td class="pf-num" data-col="units" data-pf-total="units"></td>
+                                        <td class="pf-num" data-col="charges" data-pf-total="charges"></td>
+                                        <td class="pf-num" data-col="refunds" data-pf-total="refunds"></td>
+                                        <td class="pf-num" data-col="tax" data-pf-total="tax"></td>
+                                        <td class="pf-num" data-col="gross" data-pf-total="gross"></td>
+                                        <td class="pf-num" data-col="fees" data-pf-total="fees"></td>
+                                        <td class="pf-num" data-col="postage" data-pf-total="postage"></td>
+                                        <td class="pf-num" data-col="cogs" data-pf-total="cogs"></td>
+                                        <td class="pf-num" data-col="net" data-pf-total="net"></td>
+                                        <td data-col="flags" data-pf-total="flags"></td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+
+                        <aside class="pf-xray" data-pf-ref="xray" aria-label="Order X-Ray" hidden>
+                            <div>
+                                <h3 class="pf-xtitle" data-pf-ref="xr-title" tabindex="-1">ORDER X-RAY <span class="pf-xid" data-pf-ref="xr-id"></span></h3>
+                                <p class="pf-xmeta" data-pf-ref="xr-meta"></p>
+                            </div>
+                            <div class="pf-xnav">
+                                <button type="button" data-pf-ref="xr-prev" data-click="click_pfXrayPrev">&lsaquo; Prev</button>
+                                <button type="button" data-pf-ref="xr-next" data-click="click_pfXrayNext">Next &rsaquo;</button>
+                                <button type="button" class="btn-red" data-click="click_pfCloseXray">Close X-Ray</button>
+                            </div>
+                            <dl class="pf-mini" data-pf-ref="xr-mini"></dl>
+                            <p class="pf-check" role="status" data-pf-ref="xr-check"></p>
+                            <section class="pf-xsec">
+                                <h4>Line items</h4>
+                                <ul class="pf-xlist" data-pf-ref="xr-lines"></ul>
+                            </section>
+                            <section class="pf-xsec">
+                                <h4>Where each dollar came from</h4>
+                                <ol class="pf-xlist" data-pf-ref="xr-entries"></ol>
+                            </section>
+                            <section class="pf-xsec" data-pf-ref="xr-flags-wrap" hidden>
+                                <h4>Red flags on this order</h4>
+                                <ul class="pf-xflags" data-pf-ref="xr-flags"></ul>
+                            </section>
+                            <div class="pf-xactions">
+                                <button type="button" class="btn-blue" data-click="click_pfOpenSandbox">Open in Sandbox</button>
+                                <button type="button" class="pf-ghost" data-click="click_pfCopySummary">Copy summary</button>
+                            </div>
+                        </aside>
+                    </div>
+                </section>
+            </div>
+        </dialog>
+
+        <template id="pfTplLedgerRow">
+            <tr class="pf-row" tabindex="-1" data-click="click_pfOpenXray" data-pf-idx="0">
+                <td data-col="date"></td>
+                <th scope="row" data-col="order"></th>
+                <td data-col="channel"></td>
+                <td class="pf-num" data-col="units"></td>
+                <td class="pf-num" data-col="charges"></td>
+                <td class="pf-num" data-col="refunds"></td>
+                <td class="pf-num" data-col="tax"></td>
+                <td class="pf-num" data-col="gross"></td>
+                <td class="pf-num" data-col="fees"></td>
+                <td class="pf-num" data-col="postage"></td>
+                <td class="pf-num" data-col="cogs"></td>
+                <td class="pf-num" data-col="net"></td>
+                <td data-col="flags"></td>
+            </tr>
+        </template>
+        <template id="pfTplXrayLine">
+            <li class="pf-xl"><span class="name"></span><span class="qty"></span><span class="type"></span><span class="cogs"></span><span class="pf-badge"></span></li>
+        </template>
+        <template id="pfTplXrayEntry">
+            <li class="pf-xe"><span class="sign"></span><span class="label"></span><span class="pf-badge"></span><span class="amount"></span></li>
+        </template>
+        <!-- PF:END -->
 
         <div id="migration-modal" class="modal-overlay" style="display: none; z-index: 1000;">
             <div style="position: absolute; inset: 0;" data-click="click_closeMigrationModal"></div>
@@ -6191,21 +6609,22 @@
         }
     };
 </script>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.23.0411"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.23.0411"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.23.0437"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.23.0437"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -6996,9 +7415,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.0411"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.0437"></script>
     <script src="assets/js/label-designer.js?v=1"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.23.0411"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.23.0437"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
