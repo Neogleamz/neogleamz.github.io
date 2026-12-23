@@ -3,10 +3,33 @@
  * Handles drilldown logic for Karban Dashboard KPIs
  */
 
+// STATZ hub rows / pane cards that open PROFIT FORENSICZ instead of a legacy KPI report (plan 6.3).
+const PF_KPI_LENS = Object.freeze({
+    statRevenuezGross: 'gross',
+    statRevenuezNet: 'net',
+    statRevenuezROI: 'roc',
+    statRevenuezYield: 'unit',
+    statRevenuezCogs: 'cogs'
+});
+
 window.openKPIReport = function(el) {
     const kpiId = el.getAttribute('data-kpi-id');
+
+    // Route the five STATZ profit KPIs to the PROFIT FORENSICZ dialog. If the module (or native <dialog>
+    // support) is missing, openProfitForensicz returns false and we fall through to the legacy generators,
+    // so the hub is never a dead click.
+    if (Object.prototype.hasOwnProperty.call(PF_KPI_LENS, kpiId) && typeof window.openProfitForensicz === 'function') {
+        let opened = false;
+        try {
+            opened = window.openProfitForensicz({ lens: PF_KPI_LENS[kpiId], trigger: el }) !== false;
+        } catch (pfErr) {
+            if (typeof window.sysLog === 'function') window.sysLog('[KPI] PROFIT FORENSICZ failed to open: ' + pfErr.message, true);
+        }
+        if (opened) return;
+    }
+
     const title = el.querySelector('span') ? el.querySelector('span').innerText : 'KPI Report';
-    
+
     const modal = document.getElementById('kpiReportModal');
     const titleEl = document.getElementById('kpiReportTitle');
     const contentEl = document.getElementById('kpiReportContent');
@@ -130,34 +153,44 @@ window.initInteractiveKpiTable = function() {
 window.printKPIReport = function() {
     const titleEl = document.getElementById('kpiReportTitle');
     const contentEl = document.getElementById('kpiReportContent');
-    const title = titleEl ? titleEl.innerText : 'KPI Report';
-    const content = contentEl ? contentEl.innerHTML : '';
-    
+    const title = titleEl ? titleEl.textContent : 'KPI Report';
+
+    // Static head literal (no data). DOMPurify strips <head>/<style> from a full document, so only the
+    // body fragment is sanitized and the head is prepended afterwards.
+    const printHead = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>KPI Report</title><style>' +
+        "body { font-family: 'Inter', sans-serif; padding: 20px; color: #0f172a; } " +
+        'h2 { border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 20px; } ' +
+        'table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; } ' +
+        'th, td { padding: 8px; border: 1px solid #cbd5e1; text-align: left; } ' +
+        'th { background: #f8fafc; font-weight: bold; } ' +
+        '.text-right { text-align: right; } ' +
+        '.report-meta { font-size: 11px; color: #64748b; margin-bottom: 20px; }' +
+        '</style></head><body>';
+
+    // Build the body with DOM APIs so the title and timestamp are text nodes, never HTML.
+    const bodyEl = document.createElement('div');
+    const heading = document.createElement('h2');
+    heading.textContent = title + ' Report';
+    const meta = document.createElement('div');
+    meta.className = 'report-meta';
+    meta.textContent = 'Generated: ' + new Date().toLocaleString();
+    bodyEl.appendChild(heading);
+    bodyEl.appendChild(meta);
+    if (contentEl) {
+        const contentClone = contentEl.cloneNode(true);
+        contentClone.removeAttribute('id');
+        contentClone.querySelectorAll('.kpi-search-box').forEach((box) => box.remove());
+        bodyEl.appendChild(contentClone);
+    }
+
     const printWin = window.open('', '', 'width=900,height=700');
-    const html = `
-        <html>
-            <head>
-                <title>${title} - Report</title>
-                <style>
-                    body { font-family: 'Inter', sans-serif; padding: 20px; color: #0f172a; }
-                    h2 { border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 20px; }
-                    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
-                    th, td { padding: 8px; border: 1px solid #cbd5e1; text-align: left; }
-                    th { background: #f8fafc; font-weight: bold; }
-                    .text-right { text-align: right; }
-                    .report-meta { font-size: 11px; color: #64748b; margin-bottom: 20px; }
-                </style>
-            </head>
-            <body>
-                <h2>${title} Report</h2>
-                <div class="report-meta">Generated: ${new Date().toLocaleString()}</div>
-                ${content}
-            </body>
-        </html>
-    `;
-    const safe = DOMPurify.sanitize(html);
-    printWin.document.write(safe);
+    if (!printWin) {
+        if (typeof window.showToast === 'function') window.showToast('Pop-up blocked. Allow pop-ups for this site, then try PRINT again.', 'error');
+        return;
+    }
+    printWin.document.write(printHead + DOMPurify.sanitize(bodyEl.innerHTML) + '</body></html>');
     printWin.document.close();
+    printWin.document.title = title + ' - Report';
     setTimeout(() => {
         printWin.print();
     }, 250);

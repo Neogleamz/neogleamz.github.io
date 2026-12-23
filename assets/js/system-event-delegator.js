@@ -1576,6 +1576,59 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_cancelPrintSuccess':
                     if(typeof window.click_cancelPrintSuccess === 'function') window.click_cancelPrintSuccess();
                     break;
+
+                // --- PROFIT FORENSICZ (profit-forensicz-module.js). Static tokens only: no order id, SKU or PII ever rides on a token. ---
+                case 'click_pfClose':
+                    if (typeof window.click_pfClose === 'function') window.click_pfClose();
+                    break;
+                case 'click_pfLens':
+                    if (typeof window.click_pfLens === 'function') window.click_pfLens(el);
+                    break;
+                case 'click_pfFocus':
+                    if (typeof window.click_pfFocus === 'function') window.click_pfFocus(el);
+                    break;
+                case 'click_pfRange':
+                    if (typeof window.click_pfRange === 'function') window.click_pfRange(el);
+                    break;
+                case 'click_pfFlag':
+                    if (typeof window.click_pfFlag === 'function') window.click_pfFlag(el);
+                    break;
+                case 'click_pfRemoveScope':
+                    if (typeof window.click_pfRemoveScope === 'function') window.click_pfRemoveScope(el);
+                    break;
+                case 'click_pfClearAll':
+                    if (typeof window.click_pfClearAll === 'function') window.click_pfClearAll();
+                    break;
+                case 'click_pfSort':
+                    if (typeof window.click_pfSort === 'function') window.click_pfSort(el);
+                    break;
+                case 'click_pfOpenXray':
+                    if (typeof window.click_pfOpenXray === 'function') window.click_pfOpenXray(el);
+                    break;
+                case 'click_pfXrayPrev':
+                    if (typeof window.click_pfXrayPrev === 'function') window.click_pfXrayPrev();
+                    break;
+                case 'click_pfXrayNext':
+                    if (typeof window.click_pfXrayNext === 'function') window.click_pfXrayNext();
+                    break;
+                case 'click_pfCloseXray':
+                    if (typeof window.click_pfCloseXray === 'function') window.click_pfCloseXray();
+                    break;
+                case 'click_pfOpenSandbox':
+                    if (typeof window.click_pfOpenSandbox === 'function') window.click_pfOpenSandbox();
+                    break;
+                case 'click_pfCopySummary':
+                    if (typeof window.click_pfCopySummary === 'function') window.click_pfCopySummary();
+                    break;
+                case 'click_pfExportCsv':
+                    if (typeof window.click_pfExportCsv === 'function') window.click_pfExportCsv();
+                    break;
+                case 'click_pfPrintPnl':
+                    if (typeof window.click_pfPrintPnl === 'function') window.click_pfPrintPnl();
+                    break;
+                case 'click_pfRetry':
+                    if (typeof window.click_pfRetry === 'function') window.click_pfRetry();
+                    break;
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
@@ -1929,6 +1982,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'input_window_filterRecipeList':
                     if (typeof window.filterRecipeList === 'function') window.filterRecipeList();
+                    break;
+                case 'input_pfSearch':
+                    if (typeof window.input_pfSearch === 'function') window.input_pfSearch(el);
                     break;
             }
         } catch (error) {

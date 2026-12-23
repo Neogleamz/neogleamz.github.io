@@ -474,18 +474,20 @@ window.resolveOrphanSKUMapping = async function(sku, targetRecipe) {
                         ? salesDB.find(s => String(s.id) === String(fLine.id))
                         : salesDB.find(s => String(s.order_id) === String(fLine.order_id) && String(s.storefront_sku) === String(fLine.storefront_sku));
                     if (mainRow) {
-                        // Recalculated values
-                        mainRow.cogs_at_sale = fLine.cogs;
+                        // Recalculated values. COGS snapshot guard: only fill a missing (null/0) snapshot,
+                        // using the engine's UNZEROED line cost (never the type-zeroed `cogs`).
+                        let fillSnapshot = !(parseFloat(mainRow.cogs_at_sale) > 0) && fLine.engineParts && fLine.engineParts.cogsLine > 0;
+                        if (fillSnapshot) mainRow.cogs_at_sale = fLine.engineParts.cogsLine;
                         mainRow.transaction_fees = fLine.fee;
                         mainRow.net_profit = fLine.net;
                         mainRow.internal_recipe_name = (fLine.storefront_sku === sku) ? targetRecipe : mainRow.internal_recipe_name;
-                        
+
                         let dbPayload = {
                             recipe_item_uuid: window.uuidMap['RECIPE:::' + mainRow.internal_recipe_name],
-                            cogs_at_sale: fLine.cogs,
                             transaction_fees: fLine.fee,
                             net_profit: fLine.net
                         };
+                        if (fillSnapshot) dbPayload.cogs_at_sale = fLine.engineParts.cogsLine;
                         
                         // Push update promise to array (prefer sales_ledger.id over composite SKU key)
                         let p = mainRow.id
@@ -760,7 +762,7 @@ async function executeSalesSync(isTestMode = false) {
                     let sanitizedInsertPayload = cleanPayload.map(sp => {
                         let clone = { ...sp };
                         // Strip all internal forensic telemetry before database injection
-                        ['cogs', 'fee', 'net', 'actShipCost', 'trueLineCaptured', 'revenueDerivation', 'work', 'rawOrderTotal', 'rawItemRevenue', 'liveCogs', 'stripeFee', 'uiIdx', 'forensic_subtotal', 'forensic_discount_amount', 'forensic_shipping', 'forensic_taxes', 'forensic_total', 'forensic_sale_price', 'forensic_out_bal', 'trueLineCapture'].forEach(k => delete clone[k]);
+                        ['cogs', 'fee', 'net', 'actShipCost', 'trueLineCaptured', 'revenueDerivation', 'work', 'rawOrderTotal', 'rawItemRevenue', 'liveCogs', 'stripeFee', 'uiIdx', 'forensic_subtotal', 'forensic_discount_amount', 'forensic_shipping', 'forensic_taxes', 'forensic_total', 'forensic_sale_price', 'forensic_out_bal', 'trueLineCapture', 'engineParts', 'isCostOnlyItem', 'engineGrossCaptured', 'applied_order_refund'].forEach(k => delete clone[k]);
                         return clone;
                     });
                     const { data: insertedRows, error: e1 } = await supabaseClient
@@ -834,7 +836,11 @@ function renderSalesTable() {
         a.push(...forensicLines);
     });
 
-    let totals = { gross: 0, captured: 0, cogs: 0, shipping: 0, stripe: 0, net: 0, count: a.length, discounts: 0, units: 0, burdenUnits: 0, burdenPct: 0 };
+    let totals = { gross: 0, captured: 0, cogs: 0, shipping: 0, stripe: 0, net: 0, count: a.length, discounts: 0, units: 0, burdenUnits: 0, burdenPct: 0,
+        taxCollected: 0, taxRefunded: 0, grossExTax: 0, refunds: 0, unitsKept: 0, cogsSnapshot: 0, cogsFallback: 0 };
+    // Kept units for Net per Unit: Standard + Exchange Replacement + 'Refund' (partial refund keeps the line, Q-B/Q-G).
+    // totals.units (ORDERZ Unit Vol Deployed / Warranty Burden) is intentionally unchanged.
+    const KEPT_UNIT_TYPES = new Set(['Standard', 'Exchange Replacement', 'Refund']);
     let warrantyCustomers = new Set();
 
 
@@ -860,6 +866,15 @@ function renderSalesTable() {
         let isRealSale = (x.transaction_type === 'Standard' || x.transaction_type === 'Exchange Replacement' || x.transaction_type === 'Pre-Ship Exchange' || x.transaction_type === 'Post-Ship Exchange');
         totals.units += isRealSale ? (parseFloat(x.qty_sold) || 0) : 0;
 
+        // PROFIT FORENSICZ Phase 0 parts (engineParts is additive engine output, never a DB column)
+        let ep = x.engineParts || {};
+        totals.taxCollected += ep.taxCollected || 0;
+        totals.taxRefunded += ep.taxRefunded || 0;
+        totals.refunds += ep.concession || 0;
+        if (ep.cogsBasis === 'Snapshot') totals.cogsSnapshot += x.liveCogs || 0;
+        else if (ep.cogsBasis === 'Live fallback') totals.cogsFallback += x.liveCogs || 0;
+        totals.unitsKept += KEPT_UNIT_TYPES.has(x.transaction_type || 'Standard') ? (parseFloat(x.qty_sold) || 0) : 0;
+
         // Track strictly isolated Warranty overhead (Unique Customers to prevent multi-part inflation)
         if(x.transaction_type === 'Warranty' || x.transaction_type === 'Refunded - Warranty' || x.transaction_type === 'Replacement / Warranty') {
             if (x.customer_email_hash) {
@@ -872,10 +887,20 @@ function renderSalesTable() {
 
     totals.burdenUnits += warrantyCustomers.size;
     totals.burdenPct = totals.units > 0 ? (totals.burdenUnits / totals.units) * 100 : 0;
+    // Gross Revenue (ex-tax) = customer charges after refunds, minus the tax pass-through still held.
+    totals.grossExTax = Math.round((totals.captured - (totals.taxCollected - totals.taxRefunded)) * 100) / 100;
 
     // --- EXPORT TO ANALYTICS MODULE ---
     window.salesEngineTotals = totals;
     window.processedSalesDB = a;
+    try {
+        // Numbers only in the detail. Listeners must not retain row references: `a` is sorted in place below.
+        window.dispatchEvent(new CustomEvent('neogleamz:processed-sales', {
+            detail: { rowCount: a.length, orderCount: new Set(a.map(x => x.order_id)).size }
+        }));
+    } catch (evtErr) {
+        console.warn('[Sales] processed-sales dispatch failed:', evtErr);
+    }
     // ----------------------------------
 
     if(a.length===0){
@@ -977,14 +1002,15 @@ window.updateSaleType = async function(sel, orderId, sku, id) {
                 let forensicResults = window.runForensicAccounting(updatedLines);
                 let sim = forensicResults.find(l => l.id === row.id);
 
-                payload.cogs_at_sale = sim.cogs;
+                // COGS snapshot guard: a type edit never rewrites cogs_at_sale (the engine zeroes `cogs`
+                // by type, e.g. IGNORE/Cancelled, which used to destroy the frozen snapshot).
                 payload.transaction_fees = sim.fee;
                 payload.net_profit = sim.net;
 
                 // 4. Update siblings in DB and memory
                 forensicResults.forEach(async (fLine) => {
                     if (fLine.id !== row.id) {
-                        let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee, cogs_at_sale: fLine.cogs };
+                        let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee };
                         await supabaseClient.from('sales_ledger').update(sibPayload).eq('id', fLine.id);
                         let sibRow = salesDB.find(s => s.id === fLine.id);
                         if(sibRow) Object.keys(sibPayload).forEach(k => { sibRow[k] = sibPayload[k]; });
@@ -1037,10 +1063,23 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
             // 1. Get all siblings in the order to handle shifts
             let orderLines = salesDB.filter(s => s.order_id == orderId);
             
-            // 2. Map the change into the local line
+            // 2. Map the change into the local line.
+            // COGS snapshot rule (Q-O): a qty edit scales the frozen snapshot per unit (keeps the
+            // frozen unit cost); a recipe edit re-snapshots at today's live cost (snapshot cleared
+            // so the engine falls back to the live BOM). Other edits never touch the snapshot.
+            let resnapshot = (col === 'qty_sold' || col === 'internal_recipe_name');
+            let editedSnapshot = row.cogs_at_sale;
+            if (col === 'internal_recipe_name') {
+                editedSnapshot = 0;
+            } else if (col === 'qty_sold') {
+                let prevSnap = parseFloat(row.cogs_at_sale) || 0;
+                let prevQty = parseFloat(oldQty) || 0;
+                let nextQty = parseFloat(dbVal) || 0;
+                editedSnapshot = (prevSnap > 0 && prevQty > 0) ? window.quantizeEngineMoney(prevSnap / prevQty * nextQty) : 0;
+            }
             let updatedLines = orderLines.map(line => {
                 if (line.id === row.id) {
-                    return { ...line, [col]: dbVal };
+                    return resnapshot ? { ...line, [col]: dbVal, cogs_at_sale: editedSnapshot } : { ...line, [col]: dbVal };
                 }
                 return { ...line };
             });
@@ -1049,7 +1088,7 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
             let forensicResults = window.runForensicAccounting(updatedLines);
             let sim = forensicResults.find(l => l.id === row.id);
 
-            payload.cogs_at_sale = sim.cogs;
+            if (resnapshot && sim.engineParts) payload.cogs_at_sale = sim.engineParts.cogsLine;
             payload.transaction_fees = sim.fee;
             payload.net_profit = sim.net;
             if(col === 'qty_sold' || col === 'internal_recipe_name') {
@@ -1057,10 +1096,10 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
                 if(col==='internal_recipe_name') { row.actual_sale_price = sim.actual_sale_price; row.recipe_item_uuid = payloadVal; }
             }
 
-            // 4. Save siblings
+            // 4. Save siblings (fees/net only; a sibling's COGS snapshot is never rewritten)
             forensicResults.forEach(async (fLine) => {
                 if (fLine.id !== row.id) {
-                    let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee, cogs_at_sale: fLine.cogs };
+                    let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee };
                     await supabaseClient.from('sales_ledger').update(sibPayload).eq('id', fLine.id);
                     let sibRow = salesDB.find(s => s.id === fLine.id);
                     if(sibRow) Object.keys(sibPayload).forEach(k => { sibRow[k] = sibPayload[k]; });
@@ -1124,6 +1163,8 @@ function closeMathSimulator() {
     if(m) m.style.display = 'none';
     if(typeof renderSalesTable === 'function') renderSalesTable();
     if(typeof filterSales === 'function') filterSales();
+    // Signal last, after the ledger re-render, so a resuming view reads fresh data.
+    window.dispatchEvent(new CustomEvent('neogleamz:sandbox-closed'));
 }
 
 function initMathSimulator() {
@@ -1208,7 +1249,8 @@ function renderSimulatorOrder(orderId) {
         let rawRef = parseFloat(row.refunded_amount || row.exchAdj || 0).toFixed(2);
         let rawFee = parseFloat(row.transaction_fees || row.stripeFee || 0).toFixed(2);
         let rawShipC = parseFloat(row.actual_shipping_cost || row.actualShipCost || 0).toFixed(2);
-        let rawCogs = (parseFloat(row.cogs_at_sale || row.liveCogs || 0) * parseFloat(row.qty_sold || 1)).toFixed(2);
+        // cogs_at_sale is already a LINE total: show it as stored (never x qty); else the engine's line COGS.
+        let rawCogs = (parseFloat(row.cogs_at_sale) > 0 ? parseFloat(row.cogs_at_sale) : parseFloat(row.liveCogs || 0)).toFixed(2);
         let rawNet = parseFloat(row.net_profit || row.net || 0).toFixed(2);
 
         html += `
@@ -1355,11 +1397,11 @@ window.click_commitSimToLedger = async function() {
 
         let forensicResults = window.runForensicAccounting(window.currentSimPayload);
         for (let fLine of forensicResults) {
-            let payload = { 
-                transaction_type: fLine.transaction_type, 
-                net_profit: fLine.net, 
-                transaction_fees: fLine.fee, 
-                cogs_at_sale: fLine.cogs 
+            // COGS snapshot guard: the Sandbox commit never rewrites cogs_at_sale.
+            let payload = {
+                transaction_type: fLine.transaction_type,
+                net_profit: fLine.net,
+                transaction_fees: fLine.fee
             };
             
             let dbPayload = { ...payload };
@@ -1385,7 +1427,6 @@ window.click_commitSimToLedger = async function() {
                     mainRow.transaction_type = payload.transaction_type;
                     mainRow.net_profit = payload.net_profit;
                     mainRow.transaction_fees = payload.transaction_fees;
-                    mainRow.cogs_at_sale = payload.cogs_at_sale;
                 }
             }
             if (window.processedSalesDB) {
@@ -1396,7 +1437,6 @@ window.click_commitSimToLedger = async function() {
                     sibRow.transaction_type = payload.transaction_type;
                     sibRow.net_profit = payload.net_profit;
                     sibRow.transaction_fees = payload.transaction_fees;
-                    sibRow.cogs_at_sale = payload.cogs_at_sale;
                 }
             }
         }
