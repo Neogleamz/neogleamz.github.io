@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [Unreleased]
+
+### ✨ Features & Bug Fixes
+- `feat/statz-profit-forensicz` : **PROFIT FORENSICZ — Penny-Exact STATZ Profit Breakdown, Order Ledger & Order X-Ray** — Relabeled and corrected the REVENUEZ → STATZ hub card: Gross now excludes sales tax (Gross ex-tax), Net Profit and Return on COGS are shown, Net per Unit Sold is computed on kept units, and COGS is frozen at sale (snapshot-first; edits and backfills no longer overwrite COGS snapshots). New PROFIT FORENSICZ dialog with a Penny Bridge that closes to $0.00 for any scope, Red Flagz, a searchable Order Ledger, an Order X-Ray drawer with source badges (Snapshot / Estimated / Missing), and Print P&L. Sales ledger now loads past the 1,000-row cap. Shopify webhook `net_profit` fix and the payout repair script are prepared but NOT deployed or applied. Export CSV is built but intentionally not rendered pending the production sign-up re-check. Verified: 185/185 tests, 0 ESLint errors/warnings, 0 new XSS violations.
+
 ## [1.6.1] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
