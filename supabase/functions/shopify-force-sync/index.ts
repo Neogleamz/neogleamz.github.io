@@ -64,7 +64,7 @@ serve(async (req) => {
         const { data: profile, error: profErr } = await supabaseAdmin
             .from('user_profiles')
             .select('role')
-            .eq('id', userData.user.id)
+            .eq('user_id', userData.user.id)
             .single();
         if (profErr || profile?.role !== 'admin') {
             return new Response(JSON.stringify({ error: 'Forbidden: Admin role required' }), {
