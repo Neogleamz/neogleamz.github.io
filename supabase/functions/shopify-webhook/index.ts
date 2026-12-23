@@ -476,8 +476,10 @@ serve(async (req: Request) => {
           // Active rows: subtotal = price * qty
           const subtotal = isReturned ? 0 : price * qty;
 
-          // refunded_amount is stored on returned rows for reference but NOT deducted from net profit.
-          // The returned row's subtotal=0 already accounts for the revenue reversal.
+          // refunded_amount (order-level) is stored on returned rows AND on the first active (capture) row,
+          // so amount-only partial refunds (no returned line) are recorded too. It is NOT deducted from the
+          // stored net_profit here; the client forensic engine applies the concession once per order
+          // (it takes the max across rows, so the duplicate on the capture row cannot double count).
           let orderTotalRefunded = parseFloat(order.total_refunded) || 0;
           if (orderTotalRefunded === 0 && order.refunds && order.refunds.length > 0) {
               order.refunds.forEach((r: any) => {
@@ -490,7 +492,7 @@ serve(async (req: Request) => {
                   }
               });
           }
-          const rowRefundedAmount = isReturned ? orderTotalRefunded : 0;
+          const rowRefundedAmount = (isReturned || isFirstActiveRow) ? orderTotalRefunded : 0;
           
           // Deduce Transaction Type Native Match
           let itemFulfill = String(item.fulfillment_status || "pending").trim().toLowerCase();
@@ -527,10 +529,11 @@ serve(async (req: Request) => {
           const cogsAtSale = recipeUuidForRow ? computeCogs(recipeUuidForRow) * qty : 0;
 
           // Returned rows: net = -(cogs_at_sale) - (actual_shipping_cost) i.e. the true cost of the warranty/return.
-          // Active rows: net = subtotal + order-level aggregates - fees - label cost - cogs
+          // Active rows: net = subtotal + shipping - discount - fees - label cost - cogs.
+          // Sales tax is a pass-through owed to the state, never profit, so it is excluded from net.
           const net = isReturned
               ? -(cogsAtSale) - rowActualShippingCost
-              : (subtotal + rowShip + rowTax - lineDiscount - rowFee - rowActualShippingCost - cogsAtSale);
+              : (subtotal + rowShip - lineDiscount - rowFee - rowActualShippingCost - cogsAtSale);
 
           ledgerRows.push({
             order_id: orderIdStr,
@@ -621,7 +624,7 @@ serve(async (req: Request) => {
             String(row.transaction_type || '').startsWith('Refunded -');
           const updatedNetProfit = isReturnedRow
             ? -(dbCogs) - (dbShippingCost)
-            : row.subtotal + row.shipping + row.taxes - row.discount_amount - row.transaction_fees - dbShippingCost - dbCogs;
+            : row.subtotal + row.shipping - row.discount_amount - row.transaction_fees - dbShippingCost - dbCogs; // tax excluded (pass-through)
           const updatedPayout = isReturnedRow ? 0 : (row.total - row.transaction_fees);
 
           row.actual_shipping_cost = dbShippingCost;

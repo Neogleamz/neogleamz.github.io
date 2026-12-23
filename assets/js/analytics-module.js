@@ -65,8 +65,11 @@ function renderAnalyticsDashboard() {
         let elBuilt = document.getElementById('kpiBuiltInv');
         if (elBuilt) elBuilt.innerText = `$${builtInvValue.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
         
+        // Gross Revenue (ex-tax): same number as the STATZ hub row (Q-K). Falls back to captured
+        // only when totals predate the Phase 0 engine fields.
+        let grossExTax = (typeof totals.grossExTax === 'number') ? totals.grossExTax : (totals.captured || 0);
         let elRev = document.getElementById('kpiTotalRev');
-        if (elRev) elRev.innerText = `$${totals.captured.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+        if (elRev) elRev.innerText = `$${grossExTax.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
         
         let elProfit = document.getElementById('kpiTotalProfit');
         if (elProfit) elProfit.innerText = `$${totals.net.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
@@ -300,7 +303,22 @@ function renderProfitabilityMatrix() {
 
 window.backfillFinancials = async function(context = 'sales') {
     if(!confirm("This will recalculate fees and profit for ALL historical sales based on CURRENT engine rules and sync them to the database. Continue?")) return;
-    
+
+    // UI mutex: lock the clicked ↻ BACKFILL button against double-submit while the DB writes run.
+    let btnToken = context === 'billing' ? 'click_backfillFinancials_billing' : 'click_backfillFinancials_sales';
+    let btn = document.querySelector(`[data-click="${btnToken}"]`);
+    if (btn && typeof window.executeWithButtonAction === 'function') {
+        try {
+            await window.executeWithButtonAction(btn, '↻ BACKFILLING...', '✅ BACKFILLED', () => runFinancialBackfill(context));
+        } catch (_e) {
+            // Already reported to the terminal, sysLog and master status by runFinancialBackfill.
+        }
+    } else {
+        try { await runFinancialBackfill(context); } catch (_e) { /* already reported */ }
+    }
+};
+
+async function runFinancialBackfill(context) {
     let terminalId = context === 'billing' ? 'billingProgressTerminal' : 'syncProgressTerminal';
     let tracer = context === 'billing' ? billingTrace : syncTrace;
 
@@ -332,15 +350,17 @@ window.backfillFinancials = async function(context = 'sales') {
             for(let sim of forensicResults) {
                 let roundedFee = Math.round(sim.fee * 100) / 100;
                 let roundedNet = Math.round(sim.net * 100) / 100;
-                let roundedCogs = Math.round(sim.cogs * 100) / 100;
-                
+
+                // COGS snapshot guard: only fill a missing (null/0) snapshot, with the engine's
+                // UNZEROED line cost (never the type-zeroed `sim.cogs`). Existing snapshots stay frozen.
+                let backfillPayload = { transaction_fees: roundedFee, net_profit: roundedNet };
+                if (!(parseFloat(sim.cogs_at_sale) > 0) && sim.engineParts && sim.engineParts.cogsLine > 0) {
+                    backfillPayload.cogs_at_sale = sim.engineParts.cogsLine;
+                }
+
                 // Build the match query — prefer line_item_id for precision (multi-line same-SKU orders)
                 let query = supabaseClient.from('sales_ledger')
-                    .update({ 
-                        transaction_fees: roundedFee, 
-                        net_profit: roundedNet,
-                        cogs_at_sale: roundedCogs 
-                    })
+                    .update(backfillPayload)
                     .eq('order_id', oid);
 
                 if (sim.line_item_id) {
@@ -384,6 +404,7 @@ window.backfillFinancials = async function(context = 'sales') {
         sysLog("Backfill Error: " + e.message, true);
         if (typeof tracer === 'function') tracer(`CRITICAL FAULT: ${e.message}`, true);
         setMasterStatus("Backfill Failed", "mod-error");
+        throw e; // lets the button mutex show its error state
     }
 }
 

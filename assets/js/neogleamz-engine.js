@@ -179,6 +179,7 @@ window.getTransactionTypeOptions = function(selectedValue) {
         { val: 'Warranty', color: 'var(--text-main)' },
         { val: 'Gift', color: 'var(--text-main)' },
         { val: 'IGNORE', color: 'var(--text-main)' },
+        { val: 'Refund', color: '#8b5cf6' },
         { val: 'Partial Refund', color: '#8b5cf6' },
         { val: 'Cancelled', color: '#ef4444' },
         { val: 'Refunded - Restocked', color: '#f59e0b' },
@@ -228,14 +229,84 @@ window.getEnginePredictiveMetrics = function(msrp, cogs, fsThreshold, cac, aff, 
 
 
 /**
+ * Quantizes a dollar amount to whole cents, rounding half away from zero (owner policy Q-I).
+ * A 1e-7 epsilon absorbs binary float drift (1.005 -> 1.01, 2.675 -> 2.68, -0.285 -> -0.29).
+ * Non-finite input (NaN, Infinity, undefined) returns 0. Never returns -0.
+ * @param {number|string} x - Dollar amount.
+ * @returns {number} Dollar amount quantized to 2 decimals.
+ */
+window.quantizeEngineMoney = function(x) {
+    const n = Number(x);
+    if (!isFinite(n) || n === 0) return 0;
+    const sign = n < 0 ? -1 : 1;
+    const out = (sign * Math.round(Math.abs(n) * 100 + 1e-7)) / 100;
+    return out === 0 ? 0 : out;
+};
+
+/**
  * Unified Singleton for all revenue shifting, cost suppression, and line-item slicing.
  * This is the Authoritative Forensic Engine for Neogleamz.
+ *
+ * Every processed row keeps its legacy fields and gains one additive key, `engineParts`
+ * (v1): { v, cogsLine, cogsBasis, productSales, discount, shipCollected, taxCollected,
+ * taxRefunded, exchangeCredit, concession, feeBasis, postageInNet, postageBasis,
+ * isCarrier, carrierTier }. `engineParts` is NOT a database column; every DB writer must
+ * strip it (see the CSV import blocklist in sales-module.js).
+ *
+ * Order-level money (fee, shipping/tax memo, exchange credit, refund concession) is
+ * attached to ONE deterministic carrier row chosen independently of input order
+ * (tiers 1-4, see the carrier block below). Rows are returned in input order.
  * @param {Array} rows - Group of rows sharing the same Order ID.
  * @returns {Array} Processed rows with forensic net profit and inherited attributes.
  */
 window.runForensicAccounting = function(rows) {
     if (!rows || rows.length === 0) return [];
-    
+
+    const q2 = window.quantizeEngineMoney;
+    const DONOR_TYPES = new Set(['Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange']);
+    const VOID_TYPES = new Set(['Cancelled', 'IGNORE', 'Partial Refund']);
+    const COST_ONLY_TYPES = new Set(['Gift', 'Warranty', 'NEEDS ATTENTION', 'IGNORE', 'Cancelled', 'Partial Refund', 'Refunded - Restocked', 'Refunded - Scrapped', 'Refunded - Warranty']);
+    const typeOf = (r) => r.transaction_type || 'Standard';
+
+    // Live BOM cost cache scoped to this engine pass only (discarded at return, so BOM edits are never stale).
+    const liveUnitCogsCache = new Map();
+    const getLiveUnitCogs = (recipe) => {
+        const key = String(recipe ?? '');
+        if (!liveUnitCogsCache.has(key)) liveUnitCogsCache.set(key, parseFloat(window.getEngineTrueCogs(recipe)) || 0);
+        return liveUnitCogsCache.get(key);
+    };
+
+    // --- DETERMINISTIC CARRIER ROW (input-order independent) ---
+    // Order by (line_item_id, id, input index): NULL/'' last; digit-only strings by (length, lexicographic);
+    // otherwise plain < / > (never localeCompare).
+    const cmpCarrierKey = (a, b) => {
+        const sa = (a === null || a === undefined) ? '' : String(a).trim();
+        const sb = (b === null || b === undefined) ? '' : String(b).trim();
+        if (sa === sb) return 0;
+        if (sa === '') return 1;
+        if (sb === '') return -1;
+        if (/^\d+$/.test(sa) && /^\d+$/.test(sb) && sa.length !== sb.length) return sa.length - sb.length;
+        return sa < sb ? -1 : 1;
+    };
+    const isFulfilledRow = (r) => String(r.fulfillment_status || '').toLowerCase() === 'fulfilled' || String(r.lineitem_fulfillment_status || '').toLowerCase() === 'fulfilled';
+    const isRevenueBearingType = (t) => !DONOR_TYPES.has(t) && !COST_ONLY_TYPES.has(t);
+    const carrierOrder = rows.map((_r, i) => i).sort((a, b) =>
+        cmpCarrierKey(rows[a].line_item_id, rows[b].line_item_id) || cmpCarrierKey(rows[a].id, rows[b].id) || (a - b));
+    const carrierTiers = [
+        (r) => isRevenueBearingType(typeOf(r)) && isFulfilledRow(r),          // 1. revenue-bearing, fulfilled
+        (r) => isRevenueBearingType(typeOf(r)),                               // 2. revenue-bearing, not yet fulfilled
+        (r) => !VOID_TYPES.has(typeOf(r)) && !DONOR_TYPES.has(typeOf(r)),     // 3. any non-voided, non-donor row
+        () => true                                                            // 4. any row (unless all IGNORE)
+    ];
+    let carrierIdx = -1;
+    let carrierTier = 0;
+    if (!rows.every(r => typeOf(r) === 'IGNORE')) {
+        for (let t = 0; t < carrierTiers.length && carrierIdx === -1; t++) {
+            const hit = carrierOrder.find(i => carrierTiers[t](rows[i]));
+            if (hit !== undefined) { carrierIdx = hit; carrierTier = t + 1; }
+        }
+    }
+
     // 1. RAW DATA HARVESTING
     let totalOrderCaptured = 0; // Inflated CSV total
     let exactPayoutTotal = 0;
@@ -248,8 +319,10 @@ window.runForensicAccounting = function(rows) {
     let totalTaxes = 0;
     let donorCreditPool = 0;
     let refundLossPool = 0;
-    
-    rows.forEach((r, i) => {
+
+    // Harvest in carrier-key order (not input order) so float sums are identical for any permutation.
+    carrierOrder.forEach(i => {
+        const r = rows[i];
         let t = parseFloat(r.total || 0);
         if (t > totalOrderCaptured) totalOrderCaptured = t;
         
@@ -285,7 +358,8 @@ window.runForensicAccounting = function(rows) {
         }
     });
 
-    rows.forEach(r => {
+    carrierOrder.forEach(i => {
+        const r = rows[i];
         let type = r.transaction_type || 'Standard';
         if (type === 'Exchange Replacement') {
             let val = (parseFloat(r.actual_sale_price || 0) * parseFloat(r.qty_sold || 1)) - parseFloat(r.discount_amount || 0);
@@ -299,20 +373,25 @@ window.runForensicAccounting = function(rows) {
     
     let trueConcessionRefund = Math.max(0, orderRefundTotal - consumedCredit - refundLossPool);
 
-    let firstShippableIndex = rows.findIndex(r => {
-        let t = r.transaction_type || 'Standard';
-        let st = (r.fulfillment_status || '').toLowerCase();
-        let lst = (r.lineitem_fulfillment_status || '').toLowerCase();
-        return ((st === 'fulfilled' || lst === 'fulfilled') && t !== 'Pre-Ship Exchange' && t !== 'IGNORE' && t !== 'Cancelled' && t !== 'Scrapped Exchange' && t !== 'Post-Ship Exchange');
-    });
-    if (firstShippableIndex === -1) firstShippableIndex = 0;
-
     let processed = rows.map((r, i) => {
         let type = r.transaction_type || 'Standard';
         let status = (r.fulfillment_status || '').toLowerCase();
         let lStatus = (r.lineitem_fulfillment_status || '').toLowerCase();
-        
-        let cogs = (window.getEngineTrueCogs(r.internal_recipe_name) || 0) * (parseFloat(r.qty_sold) || 1);
+
+        // SNAPSHOT-FIRST COGS: cogs_at_sale is a LINE TOTAL frozen at sale time and is never
+        // multiplied by qty again. Only the live BOM fallback is multiplied by qty.
+        let cogsSnapshot = parseFloat(r.cogs_at_sale);
+        let cogsLine;
+        let cogsBasis;
+        if (cogsSnapshot > 0) {
+            cogsLine = q2(cogsSnapshot);
+            cogsBasis = 'Snapshot';
+        } else {
+            cogsLine = q2(getLiveUnitCogs(r.internal_recipe_name) * (parseFloat(r.qty_sold) || 1));
+            cogsBasis = cogsLine !== 0 ? 'Live fallback' : 'None';
+        }
+        // Transaction-type rules below zero `cogs`; `cogsLine` stays unzeroed for snapshot writers.
+        let cogs = cogsLine;
         let actShipCost;
         
         let isAbandonedPartial = (status !== 'pending' && status !== 'unfulfilled') && (lStatus === 'pending' || lStatus === 'unfulfilled');
@@ -400,57 +479,105 @@ window.runForensicAccounting = function(rows) {
             rawItemRevenue: lineRevenue,
             liveCogs: cogs, stripeFee: fee, actualShipCost: actShipCost,
             _tempLineRevenue: lineRevenue,
-            _src: src
+            _src: src,
+            _cogsLine: cogsLine,
+            _cogsBasis: cogsBasis
         };
     });
 
-    let activeLineRevenueSum = processed.reduce((sum, r) => sum + r._tempLineRevenue, 0);
+    let activeLineRevenueSum = carrierOrder.reduce((sum, i) => sum + processed[i]._tempLineRevenue, 0);
     let trueOrderCaptured = activeLineRevenueSum + totalShipping + totalTaxes + unspentExchangeCredit;
-    
+
+    // Order-level money exists only when the order has a carrier (an all-IGNORE order has none:
+    // no fee, no exchange credit, no refund concession, net $0.00).
+    const hasCarrier = carrierIdx !== -1;
     let orderStripeFee = 0;
-    if (exactPayoutTotal > 0) {
-        orderStripeFee = Math.max(0, trueOrderCaptured - exactPayoutTotal);
-    } else {
-        let src = processed[0] ? processed[0]._src : 'web';
-        orderStripeFee = window.getEngineStripeFee(trueOrderCaptured, src);
+    if (hasCarrier) {
+        if (exactPayoutTotal > 0) {
+            orderStripeFee = q2(Math.max(0, trueOrderCaptured - exactPayoutTotal));
+        } else {
+            orderStripeFee = q2(window.getEngineStripeFee(trueOrderCaptured, processed[carrierIdx]._src));
+        }
     }
+    const orderCredit = hasCarrier ? unspentExchangeCredit : 0;
+    const orderConcession = hasCarrier ? trueConcessionRefund : 0;
+    // A voided carrier (tier 4 only) keeps shipping/tax out of both net and Gross, as before.
+    const carrierChargesMemo = hasCarrier && !VOID_TYPES.has(typeOf(processed[carrierIdx]));
+    const orderShipCollected = carrierChargesMemo ? totalShipping : 0;
+    const orderTaxCollected = carrierChargesMemo ? totalTaxes : 0;
+    // Pro-rata refunded tax (owner default Q-H): concession x order tax / order charges.
+    const orderTaxRefunded = (orderConcession > 0 && orderTaxCollected > 0 && trueOrderCaptured > 0)
+        ? q2(Math.min(orderTaxCollected, orderConcession * orderTaxCollected / trueOrderCaptured))
+        : 0;
 
     processed.forEach((r, i) => {
         let isDonor = r.transaction_type === 'Pre-Ship Exchange' || r.transaction_type === 'Post-Ship Exchange' || r.transaction_type === 'Scrapped Exchange';
         let isVoided = r.transaction_type === 'Cancelled' || r.transaction_type === 'IGNORE' || r.transaction_type === 'Partial Refund';
-        
-        r.fee = (i === firstShippableIndex) ? orderStripeFee : 0;
+        const isCarrier = i === carrierIdx;
+
+        r.fee = isCarrier ? orderStripeFee : 0;
         r.stripeFee = r.fee;
 
         if (!isVoided && !isDonor) {
             // This runs for Standard, Warranty, Gift, Exchange Replacement, AND our isRefundLoss types (using 0 revenue)
             r.net = r._tempLineRevenue + parseFloat(r.forensic_shipping || r.shipping || 0) - r.fee - r.actShipCost - r.cogs;
-            if (i === firstShippableIndex && unspentExchangeCredit > 0) {
-                r.net += unspentExchangeCredit;
+            if (isCarrier && orderCredit > 0) {
+                r.net += orderCredit;
             }
         } else {
-            // Apply order-level fee and unspent credit to Donors/Voided if they are the primary row
+            // Apply order-level fee and unspent credit to Donors/Voided if they are the carrier row
             r.net -= r.fee;
-            if (i === firstShippableIndex && unspentExchangeCredit > 0) {
-                r.net += unspentExchangeCredit;
+            if (isCarrier && orderCredit > 0) {
+                r.net += orderCredit;
             }
         }
 
+        // engineGrossCaptured = customer charges after the refund concession, INCLUDING tax (fee base unchanged).
         r.engineGrossCaptured = (isVoided || isDonor || r.isCostOnlyItem) ? 0 : r.trueLineCaptured;
-        if (i === firstShippableIndex && !isVoided && !isDonor && !r.isCostOnlyItem) {
-            if (unspentExchangeCredit > 0) r.engineGrossCaptured += unspentExchangeCredit;
-            r.engineGrossCaptured += totalShipping;
-            r.engineGrossCaptured += totalTaxes;
+        if (isCarrier) {
+            // Cost-only carriers (Gift/Warranty/...) now also carry the order's shipping/tax/credit (Q-J).
+            r.engineGrossCaptured += orderCredit + orderShipCollected + orderTaxCollected;
         }
 
-        if (i === firstShippableIndex && trueConcessionRefund > 0) {
-            r.net -= trueConcessionRefund;
-            r.engineGrossCaptured -= trueConcessionRefund;
-            r.applied_order_refund = trueConcessionRefund;
+        if (isCarrier && orderConcession > 0) {
+            // Refunded tax was never in net, so only the non-tax share of the concession reduces net (Q-H).
+            r.net -= (orderConcession - orderTaxRefunded);
+            r.engineGrossCaptured -= orderConcession;
+            r.applied_order_refund = orderConcession;
+        } else {
+            delete r.applied_order_refund; // drop a stale value carried in from a previously processed row
         }
+
+        const revenueBearing = !isVoided && !isDonor && !r.isCostOnlyItem;
+        const hasLineRevenue = revenueBearing && r._tempLineRevenue !== 0;
+        const lineDiscount = parseFloat(r.discount_amount || 0) || 0;
+        let postageBasis = 'Missing';
+        if (isVoided) postageBasis = 'None';
+        else if (r.actShipCost > 0) postageBasis = 'Recorded';
+        else if (isDonor) postageBasis = 'None';
+
+        r.engineParts = {
+            v: 1,
+            cogsLine: r._cogsLine,
+            cogsBasis: r._cogsBasis,
+            productSales: hasLineRevenue ? q2(r._tempLineRevenue + lineDiscount) : 0,
+            discount: hasLineRevenue ? q2(lineDiscount) : 0,
+            shipCollected: isCarrier ? q2(orderShipCollected) : 0,
+            taxCollected: isCarrier ? q2(orderTaxCollected) : 0,
+            taxRefunded: isCarrier ? orderTaxRefunded : 0,
+            exchangeCredit: isCarrier ? q2(orderCredit) : 0,
+            concession: isCarrier ? q2(orderConcession) : 0,
+            feeBasis: r.fee !== 0 ? 'Estimated' : 'None',
+            postageInNet: isVoided ? 0 : q2(r.actShipCost),
+            postageBasis: postageBasis,
+            isCarrier: isCarrier,
+            carrierTier: isCarrier ? carrierTier : 0
+        };
 
         delete r._tempLineRevenue;
         delete r._src;
+        delete r._cogsLine;
+        delete r._cogsBasis;
     });
 
     return processed;
@@ -970,17 +1097,24 @@ function syncOrderzStats() {
 }
 
 function syncStatzStats() {
-    if (typeof salesDB === 'undefined') return;
-    let totals = window.salesEngineTotals || { captured: 0, cogs: 0, net: 0, count: salesDB.length || 1 };
-    
-    let roi = totals.cogs > 0 ? (totals.net / totals.cogs) * 100 : 0;
-    let avgYield = totals.count > 0 ? (totals.net / totals.count) : 0;
-    
-    setStat('statStatzRev', fmtMoney(totals.captured));
-    setStat('statStatzNet', fmtMoney(totals.net));
-    setStat('statStatzRoi', roi.toFixed(1) + '%');
-    setStat('statStatzAvgProf', fmtMoney(avgYield));
-    setStat('statStatzRawExp', fmtMoney(totals.cogs));
+    // Loading state: until renderSalesTable() has run the engine, leave every hub value at '--'
+    // instead of painting a misleading $0.00.
+    const totals = window.salesEngineTotals;
+    if (!totals) return;
+
+    const net = Number(totals.net) || 0;
+    const cogs = Number(totals.cogs) || 0;
+    const unitsKept = Number(totals.unitsKept) || 0;
+    const grossExTax = (typeof totals.grossExTax === 'number') ? totals.grossExTax : (Number(totals.captured) || 0);
+
+    const returnOnCogs = cogs > 0 ? (net / cogs) * 100 : 0;
+    const netPerUnit = unitsKept > 0 ? (net / unitsKept) : 0;
+
+    setStat('statStatzRev', fmtMoney(grossExTax));          // Gross Revenue (ex-tax)
+    setStat('statStatzNet', fmtMoney(net));                 // Net Profit
+    setStat('statStatzRoi', returnOnCogs.toFixed(1) + '%'); // Return on COGS
+    setStat('statStatzAvgProf', fmtMoney(netPerUnit));      // Net per Unit Sold (kept units)
+    setStat('statStatzRawExp', fmtMoney(cogs));             // COGS (Frozen at Sale)
 }
 
 function syncSimulatorzStats() {
@@ -1323,4 +1457,92 @@ window.initNeoDropdownMemory = function() {
 
 // Boot dropdown memory
 document.addEventListener('DOMContentLoaded', window.initNeoDropdownMemory);
-window.initNeoDropdownMemory();
+window.initNeoDropdownMemory();
+
+// ==========================================
+// PROCESSED-SALES HUB REPAINT (zero-refresh)
+// ==========================================
+// renderSalesTable() dispatches `neogleamz:processed-sales` right after it publishes
+// window.salesEngineTotals / window.processedSalesDB. Repaint only the two hub cards that read
+// them (not the full 13-module updateHubStats sweep).
+window.addEventListener('neogleamz:processed-sales', () => {
+    try {
+        syncStatzStats();
+        syncOrderzStats();
+    } catch (e) {
+        console.warn('[Engine] processed-sales hub repaint failed:', e);
+    }
+});
+
+// ==========================================
+// KEYSET PAGER (sales ledger full load)
+// ==========================================
+/**
+ * Pulls every row of a table page by page, ordered by a unique, immutable key.
+ * Stops only on an EMPTY page (never on a short page), so a server `max_rows` cap lower than
+ * `pageSize` cannot end the load early. Rows are de-duplicated by key. Any page error returns
+ * `{ data: null, error }` so callers show an Error state instead of a silent partial load.
+ * @param {function((string|number|null), number): Promise<{data: Array, error: *}>} fetchPage - (afterKey, pageSize) => page.
+ * @param {{pageSize?: number, maxPages?: number, key?: string}} [opts]
+ * @returns {Promise<{data: (Array|null), error: *}>}
+ */
+window.fetchAllRowsByKeyset = async function(fetchPage, opts = {}) {
+    const pageSize = opts.pageSize || 1000;
+    const maxPages = opts.maxPages || 100;
+    const key = opts.key || 'id';
+    const byKey = new Map();
+    let afterKey = null;
+    try {
+        for (let page = 0; page < maxPages; page++) {
+            const res = await fetchPage(afterKey, pageSize);
+            if (!res || res.error) return { data: null, error: (res && res.error) || new Error('Ledger page fetch failed') };
+            const rows = Array.isArray(res.data) ? res.data : [];
+            if (rows.length === 0) return { data: Array.from(byKey.values()), error: null };
+            rows.forEach(row => {
+                if (row && row[key] !== undefined && row[key] !== null) byKey.set(String(row[key]), row);
+            });
+            const lastRow = rows[rows.length - 1];
+            const nextKey = lastRow ? lastRow[key] : null;
+            if (nextKey === undefined || nextKey === null || nextKey === afterKey) {
+                return { data: null, error: new Error('Ledger pager could not advance past key ' + String(afterKey)) };
+            }
+            afterKey = nextKey;
+        }
+        console.warn(`[Engine] Keyset pager stopped at the ${maxPages}-page safety cap (${byKey.size} rows loaded).`);
+        return { data: Array.from(byKey.values()), error: null };
+    } catch (e) {
+        return { data: null, error: e };
+    }
+};
+
+/**
+ * Loads the full `sales_ledger` (keyset pages of 1000 on `id`), then sorts client-side by
+ * sale_date DESC (NULL dates first, matching Postgres DESC), then id DESC.
+ * @param {Object} [client] - Supabase client (defaults to the global supabaseClient).
+ * @returns {Promise<{data: (Array|null), error: *}>}
+ */
+window.fetchAllSalesLedgerRows = async function(client) {
+    const db = client || (typeof supabaseClient !== 'undefined' ? supabaseClient : null);
+    if (!db) return { data: null, error: new Error('Supabase client unavailable') };
+    const res = await window.fetchAllRowsByKeyset((afterKey, pageSize) => {
+        let q = db.from('sales_ledger').select('*');
+        if (afterKey !== null) q = q.gt('id', afterKey);
+        return q.order('id', { ascending: true }).limit(pageSize);
+    }, { pageSize: 1000, maxPages: 100, key: 'id' });
+    if (res.error || !res.data) return res;
+    const keyOf = (v) => (v === null || v === undefined) ? '' : String(v);
+    res.data.sort((a, b) => {
+        const da = keyOf(a.sale_date);
+        const dbDate = keyOf(b.sale_date);
+        if (da !== dbDate) {
+            if (da === '') return -1;
+            if (dbDate === '') return 1;
+            return da < dbDate ? 1 : -1;
+        }
+        const ia = keyOf(a.id);
+        const ib = keyOf(b.id);
+        if (ia === ib) return 0;
+        return ia < ib ? 1 : -1;
+    });
+    return res;
+};
