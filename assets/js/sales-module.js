@@ -2107,17 +2107,519 @@ window.triggerShopifyCatalogSync = async function() {
 };
 
 // ==========================================
-// WEBHOOKS MANAGER SYSTEM
+// WEBHOOKS MANAGER SYSTEM (LIVE REALTIME CONSOLE)
 // ==========================================
 
 let cachedWebhookLogs = [];
+let modalWebhookLogs = [];
+let webhookTotalCount = 0;
+let webhookDbCounts = { total: 0, processed: 0, pending: 0, failed: 0, loaded: false };
+let webhookPage = 1;
+let webhookPageSize = 100; // '10' | '25' | '50' | '100' | 'all'
+let webhookLogsFetchInFlight = false;
+let webhookModalFetchInFlight = false;
+let selectedWebhookEventId = null;
+let webhookStatusFilter = 'all';
+let webhookSearchQuery = '';
+let webhookSortState = { col: 'created_at', dir: 'desc' };
+
+const WEBHOOK_STATUS_COLORS = {
+    processed: '#10b981',
+    pending: '#f59e0b',
+    failed: '#ef4444'
+};
+
+function getWebhookStatusColor(status) {
+    const key = String(status || '').toLowerCase();
+    return WEBHOOK_STATUS_COLORS[key] || '#94a3b8';
+}
+
+function isWebhooksModalOpen() {
+    const modal = document.getElementById('webhooksModal');
+    return !!(modal && modal.style.display !== 'none');
+}
+
+function formatWebhookRef(log) {
+    const topic = String(log.topic || '').toLowerCase();
+    if (topic.startsWith('orders/')) {
+        return log.order_name ? String(log.order_name) : (log.fulfill_order_id ? `#${log.fulfill_order_id}` : '—');
+    }
+    if (topic.startsWith('fulfillments/')) {
+        return log.fulfill_order_id ? `Order ID ${log.fulfill_order_id}` : (log.order_name ? String(log.order_name) : '—');
+    }
+    if (topic.startsWith('products/')) {
+        return log.product_title ? String(log.product_title) : '—';
+    }
+    return log.order_name || log.fulfill_order_id || log.product_title || '—';
+}
+
+function formatWebhookDetails(log) {
+    const topic = String(log.topic || '').toLowerCase();
+    const parts = [];
+    if (topic.startsWith('orders/')) {
+        if (log.total_price !== null && log.total_price !== undefined && log.total_price !== '') {
+            const num = parseFloat(log.total_price);
+            parts.push(Number.isFinite(num) ? `$${num.toFixed(2)}` : `$${log.total_price}`);
+        }
+        const statusBits = [log.financial_status, log.fulfillment_status].filter(Boolean);
+        if (statusBits.length > 0) parts.push(statusBits.join(' / '));
+        if (log.tags && String(log.tags).trim() !== '') parts.push(`[${String(log.tags).trim()}]`);
+    } else if (topic.startsWith('fulfillments/')) {
+        if (log.carrier) parts.push(String(log.carrier));
+        if (log.tracking) parts.push(String(log.tracking));
+    } else if (topic.startsWith('products/')) {
+        if (log.product_title) parts.push(String(log.product_title));
+    }
+    return parts.join(' • ') || '—';
+}
+
+function enrichWebhookLog(row) {
+    const ref_label = formatWebhookRef(row);
+    const details_label = formatWebhookDetails(row);
+    return { ...row, ref_label, details_label };
+}
+
+const WEBHOOK_SELECT_COLS = 'id, shopify_event_id, topic, status, created_at, order_name:payload->>name, fulfill_order_id:payload->>order_id, product_title:payload->>title, total_price:payload->>total_price, financial_status:payload->>financial_status, fulfillment_status:payload->>fulfillment_status, carrier:payload->>tracking_company, tracking:payload->tracking_numbers->>0, tags:payload->>tags';
+
+function getActiveModalLogsSource() {
+    return modalWebhookLogs.length > 0 ? modalWebhookLogs : cachedWebhookLogs;
+}
+
+function getFilteredAndSortedWebhookLogs() {
+    const source = getActiveModalLogsSource();
+    const q = webhookSearchQuery.trim().toLowerCase();
+    const filtered = source.filter(log => {
+        if (webhookStatusFilter !== 'all' && String(log.status || '').toLowerCase() !== webhookStatusFilter) {
+            return false;
+        }
+        if (q) {
+            const haystack = [
+                log.shopify_event_id,
+                log.topic,
+                log.status,
+                log.ref_label,
+                log.details_label,
+                log.order_name,
+                log.tracking,
+                log.carrier,
+                log.tags
+            ].map(v => String(v || '').toLowerCase()).join(' ');
+            return haystack.includes(q);
+        }
+        return true;
+    });
+
+    const col = webhookSortState.col;
+    const mult = webhookSortState.dir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+        if (col === 'created_at') {
+            return (new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()) * mult;
+        }
+        const av = String(a[col] || '').toLowerCase();
+        const bv = String(b[col] || '').toLowerCase();
+        if (av < bv) return -1 * mult;
+        if (av > bv) return 1 * mult;
+        return 0;
+    });
+    return filtered;
+}
+
+function getEffectiveWebhookCounts() {
+    if (webhookDbCounts.loaded) return webhookDbCounts;
+    const src = cachedWebhookLogs;
+    return {
+        total: webhookTotalCount || src.length,
+        processed: src.filter(l => l.status === 'processed').length,
+        pending: src.filter(l => l.status === 'pending').length,
+        failed: src.filter(l => l.status === 'failed').length,
+        loaded: false
+    };
+}
+
+async function fetchWebhookCounts() {
+    try {
+        const [rTotal, rProc, rPend, rFail] = await Promise.all([
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'processed'),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+            supabaseClient.from('shopify_webhook_logs').select('id', { count: 'exact', head: true }).eq('status', 'failed')
+        ]);
+        const total = typeof rTotal.count === 'number' ? rTotal.count : webhookTotalCount;
+        const processed = typeof rProc.count === 'number' ? rProc.count : 0;
+        const pending = typeof rPend.count === 'number' ? rPend.count : 0;
+        const failed = typeof rFail.count === 'number' ? rFail.count : 0;
+        webhookTotalCount = total;
+        webhookDbCounts = { total, processed, pending, failed, loaded: true };
+    } catch (e) {
+        console.warn('[Webhooks] Failed to fetch exact status counts:', e);
+    }
+}
+
+function updateWebhookFilterButtons() {
+    const counts = getEffectiveWebhookCounts();
+    const labels = {
+        all: `TOTAL (${counts.total})`,
+        processed: `PROCESSED (${counts.processed})`,
+        pending: `PENDING (${counts.pending})`,
+        failed: `FAILED (${counts.failed})`
+    };
+    const colors = {
+        all: '#3b82f6',
+        processed: '#10b981',
+        pending: '#f59e0b',
+        failed: '#ef4444'
+    };
+
+    document.querySelectorAll('.wh-filter-btn').forEach(btn => {
+        const st = btn.getAttribute('data-status') || 'all';
+        const isActive = st === webhookStatusFilter;
+        const c = colors[st] || '#3b82f6';
+        btn.textContent = labels[st] || st.toUpperCase();
+        btn.style.background = isActive ? c : 'transparent';
+        btn.style.color = isActive ? '#ffffff' : c;
+        btn.style.borderColor = c;
+    });
+}
+
+function getWebhookTopicStyle(topic, eventId) {
+    const t = String(topic || '').toLowerCase();
+    const isForce = String(eventId || '').startsWith('force-sync-');
+    if (isForce) return { label: 'FORCE SYNC', color: '#22d3ee', bg: 'rgba(34,211,238,0.12)', border: 'rgba(34,211,238,0.35)' };
+    if (t === 'orders/create') return { label: t, color: '#10b981', bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)' };
+    if (t === 'orders/updated') return { label: t, color: '#60a5fa', bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.35)' };
+    if (t.startsWith('fulfillments/')) return { label: t, color: '#f59e0b', bg: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.35)' };
+    if (t.startsWith('products/')) return { label: t, color: '#c084fc', bg: 'rgba(192,132,252,0.12)', border: 'rgba(192,132,252,0.35)' };
+    return { label: t || 'unknown', color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)' };
+}
+
+function getWebhookChannelBadge(tags) {
+    const s = String(tags || '').toLowerCase();
+    if (s.includes('etsy')) return { label: 'ETSY', color: '#fb923c', bg: 'rgba(251,146,60,0.14)', border: 'rgba(251,146,60,0.35)' };
+    if (s.includes('ebay')) return { label: 'EBAY', color: '#facc15', bg: 'rgba(250,204,21,0.14)', border: 'rgba(250,204,21,0.35)' };
+    return null;
+}
+
+function formatWebhookShortDateTime(iso) {
+    if (!iso) return '--/-- --:--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '--/-- --:--';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `${mm}/${dd} ${time}`;
+}
+
+function computeWebhookDiffs(logs) {
+    // Walk oldest -> newest per order so each event knows what actually changed vs the prior webhook
+    const ordered = [...logs].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+    const prevByOrder = new Map();
+    const diffByKey = new Map();
+
+    ordered.forEach(log => {
+        const key = String(log.id || log.shopify_event_id || '');
+        const topic = String(log.topic || '').toLowerCase();
+        const isForce = String(log.shopify_event_id || '').startsWith('force-sync-');
+        const orderKey = log.order_name || (log.fulfill_order_id ? `id:${log.fulfill_order_id}` : null);
+
+        let badge = { text: 'EVENT', color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)' };
+
+        if (isForce) {
+            badge = { text: '⚡ MANUAL SYNC', color: '#22d3ee', bg: 'rgba(34,211,238,0.14)', border: 'rgba(34,211,238,0.35)' };
+        } else if (topic.startsWith('fulfillments/')) {
+            badge = log.tracking
+                ? { text: '🚚 TRACKING ADDED', color: '#f59e0b', bg: 'rgba(245,158,11,0.14)', border: 'rgba(245,158,11,0.4)' }
+                : { text: '📦 FULFILLMENT', color: '#f59e0b', bg: 'rgba(245,158,11,0.14)', border: 'rgba(245,158,11,0.4)' };
+        } else if (topic.startsWith('products/')) {
+            badge = { text: '🏷️ PRODUCT', color: '#c084fc', bg: 'rgba(192,132,252,0.14)', border: 'rgba(192,132,252,0.35)' };
+        } else if (orderKey && topic.startsWith('orders/')) {
+            const prev = prevByOrder.get(orderKey);
+            if (!prev) {
+                badge = topic === 'orders/create'
+                    ? { text: '🆕 NEW ORDER', color: '#10b981', bg: 'rgba(16,185,129,0.14)', border: 'rgba(16,185,129,0.4)' }
+                    : { text: '🆕 FIRST SEEN', color: '#10b981', bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)' };
+            } else {
+                const changes = [];
+                if (String(prev.fulfillment_status || '') !== String(log.fulfillment_status || '')) {
+                    changes.push(String(log.fulfillment_status || '').toLowerCase() === 'fulfilled'
+                        ? '📦 FULFILLED'
+                        : `📦 ${log.fulfillment_status || 'UNFULFILLED'}`);
+                }
+                if (String(prev.financial_status || '') !== String(log.financial_status || '')) {
+                    changes.push(`💳 ${(log.financial_status || 'updated').toUpperCase()}`);
+                }
+                if (String(prev.total_price || '') !== String(log.total_price || '')) {
+                    changes.push(`💰 $${parseFloat(prev.total_price || 0).toFixed(2)}→$${parseFloat(log.total_price || 0).toFixed(2)}`);
+                }
+                if (String(prev.tags || '') !== String(log.tags || '')) {
+                    changes.push('🏷️ TAGS');
+                }
+                if (changes.length > 0) {
+                    const isFulfill = changes.some(c => c.includes('FULFILLED'));
+                    badge = isFulfill
+                        ? { text: changes.join(' • '), color: '#34d399', bg: 'rgba(52,211,153,0.14)', border: 'rgba(52,211,153,0.4)' }
+                        : { text: changes.join(' • '), color: '#fbbf24', bg: 'rgba(251,191,36,0.14)', border: 'rgba(251,191,36,0.4)' };
+                } else {
+                    badge = { text: '↻ NO CHANGE', color: '#64748b', bg: 'rgba(100,116,139,0.1)', border: 'rgba(100,116,139,0.28)' };
+                }
+            }
+            prevByOrder.set(orderKey, log);
+        }
+
+        if (key) diffByKey.set(key, badge);
+    });
+
+    return diffByKey;
+}
+
+function makeMiniPill(text, color, bg, border) {
+    const pill = document.createElement('span');
+    pill.style.cssText = `color:${color}; background:${bg}; border:1px solid ${border}; padding:1px 6px; border-radius:4px; font-size:9px; font-weight:800; white-space:nowrap; flex-shrink:0;`;
+    pill.textContent = text;
+    return pill;
+}
+
+window.renderWebhookLiveConsole = function() {
+    const total = cachedWebhookLogs.length;
+    const counts = getEffectiveWebhookCounts();
+
+    const elTotal = document.getElementById('whKpiTotal');
+    const elProcessed = document.getElementById('whKpiProcessed');
+    const elPending = document.getElementById('whKpiPending');
+    const elFailed = document.getElementById('whKpiFailed');
+    const totalDbLabel = counts.total > 0 ? `${counts.total} total in DB` : `${total} cached`;
+    if (elTotal) elTotal.textContent = String(counts.total);
+    if (elProcessed) elProcessed.textContent = String(counts.processed);
+    if (elPending) elPending.textContent = String(counts.pending);
+    if (elFailed) elFailed.textContent = String(counts.failed);
+
+    const summary = document.getElementById('webhookStatsSummary');
+    if (summary) {
+        summary.textContent = `> WEBHOOK_STREAM: LIVE (${totalDbLabel})`;
+        summary.style.color = counts.failed > 0 ? '#ef4444' : (counts.pending > 0 ? '#f59e0b' : '#10b981');
+    }
+
+    const feed = document.getElementById('webhookLiveFeed');
+    if (!feed) return;
+    feed.textContent = '';
+
+    if (total === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color:#64748b; font-style:italic; text-align:center; padding:18px 0;';
+        empty.textContent = 'No webhook events recorded yet.';
+        feed.appendChild(empty);
+        return;
+    }
+
+    const diffMap = computeWebhookDiffs(cachedWebhookLogs);
+    const recent = cachedWebhookLogs.slice(0, 25);
+    const frag = document.createDocumentFragment();
+    recent.forEach(log => {
+        const key = String(log.id || log.shopify_event_id || '');
+        const diff = diffMap.get(key);
+        const topicStyle = getWebhookTopicStyle(log.topic, log.shopify_event_id);
+        const chBadge = getWebhookChannelBadge(log.tags);
+
+        const row = document.createElement('div');
+        row.setAttribute('data-click', 'click_openWebhookFromFeed');
+        row.setAttribute('data-event-id', String(log.shopify_event_id || ''));
+        row.style.cssText = `display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 7px; border-radius:4px; border-left:3px solid ${topicStyle.color}; border-bottom:1px solid rgba(255,255,255,0.04); cursor:pointer; background:rgba(255,255,255,0.02);`;
+
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex; align-items:center; gap:6px; min-width:0; flex:1; overflow:hidden;';
+
+        const timeSpan = document.createElement('span');
+        timeSpan.style.cssText = 'color:#64748b; flex-shrink:0; font-size:9px; min-width:78px;';
+        timeSpan.textContent = formatWebhookShortDateTime(log.created_at);
+
+        const topicPill = makeMiniPill(topicStyle.label, topicStyle.color, topicStyle.bg, topicStyle.border);
+
+        left.appendChild(timeSpan);
+        left.appendChild(topicPill);
+
+        if (log.ref_label && log.ref_label !== '—') {
+            const refSpan = document.createElement('span');
+            refSpan.style.cssText = 'color:#f8fafc; font-weight:900; flex-shrink:0;';
+            refSpan.textContent = log.ref_label;
+            left.appendChild(refSpan);
+        }
+
+        if (chBadge) {
+            left.appendChild(makeMiniPill(chBadge.label, chBadge.color, chBadge.bg, chBadge.border));
+        }
+
+        if (diff) {
+            left.appendChild(makeMiniPill(diff.text, diff.color, diff.bg, diff.border));
+        }
+
+        const detailSpan = document.createElement('span');
+        detailSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:9px;';
+        const detailText = (log.details_label && log.details_label !== '—') ? log.details_label : String(log.shopify_event_id || '');
+        detailSpan.textContent = detailText;
+        detailSpan.title = `${log.shopify_event_id || ''} — ${detailText}`;
+        left.appendChild(detailSpan);
+
+        const statusC = getWebhookStatusColor(log.status);
+        const statusPill = makeMiniPill(
+            String(log.status || 'unknown').toUpperCase(),
+            statusC,
+            `${statusC}20`,
+            `${statusC}55`
+        );
+
+        row.appendChild(left);
+        row.appendChild(statusPill);
+        frag.appendChild(row);
+    });
+    feed.appendChild(frag);
+};
+
+window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
+    if (!slim || (!slim.id && !slim.shopify_event_id)) return;
+    const enriched = enrichWebhookLog(slim);
+
+    const matches = (entry) => (
+        (enriched.id && entry.id && String(entry.id) === String(enriched.id)) ||
+        (enriched.shopify_event_id && entry.shopify_event_id && String(entry.shopify_event_id) === String(enriched.shopify_event_id))
+    );
+
+    if (eventType === 'INSERT') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx === -1) {
+            cachedWebhookLogs.unshift(enriched);
+            if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
+            if (webhookTotalCount > 0) webhookTotalCount++;
+            if (webhookDbCounts.loaded) {
+                webhookDbCounts.total++;
+                const sk = String(enriched.status || '').toLowerCase();
+                if (sk === 'processed' || sk === 'pending' || sk === 'failed') webhookDbCounts[sk]++;
+            }
+            if (webhookPage === 1 && modalWebhookLogs.length > 0) {
+                modalWebhookLogs.unshift(enriched);
+                if (webhookPageSize !== 'all' && modalWebhookLogs.length > Number(webhookPageSize)) {
+                    modalWebhookLogs.length = Number(webhookPageSize);
+                }
+            }
+        } else {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
+            const newSt = String(enriched.status || '').toLowerCase();
+            if (webhookDbCounts.loaded && oldSt !== newSt) {
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+                if (newSt === 'processed' || newSt === 'pending' || newSt === 'failed') webhookDbCounts[newSt]++;
+            }
+            cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
+        }
+    } else if (eventType === 'UPDATE') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx !== -1) {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
+            const newSt = String(enriched.status || '').toLowerCase();
+            if (webhookDbCounts.loaded && oldSt !== newSt) {
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+                if (newSt === 'processed' || newSt === 'pending' || newSt === 'failed') webhookDbCounts[newSt]++;
+            }
+            cachedWebhookLogs[idx] = enrichWebhookLog({ ...cachedWebhookLogs[idx], ...enriched });
+        } else {
+            cachedWebhookLogs.unshift(enriched);
+            if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
+        }
+        const mIdx = modalWebhookLogs.findIndex(matches);
+        if (mIdx !== -1) {
+            modalWebhookLogs[mIdx] = enrichWebhookLog({ ...modalWebhookLogs[mIdx], ...enriched });
+        }
+    } else if (eventType === 'DELETE') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx !== -1) {
+            const oldSt = String(cachedWebhookLogs[idx].status || '').toLowerCase();
+            cachedWebhookLogs.splice(idx, 1);
+            if (webhookTotalCount > 0) webhookTotalCount--;
+            if (webhookDbCounts.loaded) {
+                webhookDbCounts.total = Math.max(0, webhookDbCounts.total - 1);
+                if (oldSt === 'processed' || oldSt === 'pending' || oldSt === 'failed') webhookDbCounts[oldSt] = Math.max(0, webhookDbCounts[oldSt] - 1);
+            }
+        }
+        const mIdx = modalWebhookLogs.findIndex(matches);
+        if (mIdx !== -1) modalWebhookLogs.splice(mIdx, 1);
+    }
+
+    if (typeof window.renderWebhookLiveConsole === 'function') {
+        window.renderWebhookLiveConsole();
+    }
+    if (isWebhooksModalOpen()) {
+        window.renderWebhooksTable();
+    }
+};
+
+window.fetchWebhookModalPage = async function(options = {}) {
+    const silent = !!options.silent;
+    if (webhookModalFetchInFlight) return;
+    webhookModalFetchInFlight = true;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!silent && isWebhooksModalOpen() && wrap) {
+        wrap.textContent = '';
+        const loading = document.createElement('div');
+        loading.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-size:12px;';
+        loading.textContent = 'Loading webhook logs...';
+        wrap.appendChild(loading);
+    }
+
+    try {
+        let query = supabaseClient
+            .from('shopify_webhook_logs')
+            .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
+            .order('created_at', { ascending: false });
+
+        if (webhookPageSize !== 'all') {
+            const size = Number(webhookPageSize) || 100;
+            const from = (webhookPage - 1) * size;
+            const to = from + size - 1;
+            query = query.range(from, to);
+        } else {
+            query = query.limit(5000);
+        }
+
+        const [{ data, error, count }] = await Promise.all([
+            query,
+            fetchWebhookCounts()
+        ]);
+        if (error) throw error;
+
+        if (typeof count === 'number') webhookTotalCount = count;
+        modalWebhookLogs = (data || []).map(enrichWebhookLog);
+        if (webhookPage === 1 && modalWebhookLogs.length > 0 && cachedWebhookLogs.length === 0) {
+            cachedWebhookLogs = modalWebhookLogs.slice(0, 100);
+        }
+        window.renderWebhookLiveConsole();
+        if (isWebhooksModalOpen()) window.renderWebhooksTable();
+    } catch (err) {
+        console.error("Error fetching webhook modal page:", err);
+        if (isWebhooksModalOpen() && wrap) {
+            wrap.textContent = '';
+            const errDiv = document.createElement('div');
+            errDiv.style.cssText = 'text-align:center; padding:24px; color:#ef4444; font-size:12px; font-weight:700;';
+            errDiv.textContent = `Failed to load logs: ${err.message || String(err)}`;
+            wrap.appendChild(errDiv);
+        }
+    } finally {
+        webhookModalFetchInFlight = false;
+    }
+};
 
 window.click_openWebhooksModal = async function() {
     const modal = document.getElementById('webhooksModal');
     if (modal) {
         modal.style.display = 'flex';
-        await window.fetchWebhookLogs();
+        const sel = document.getElementById('webhookPageSizeSelect');
+        if (sel) sel.value = String(webhookPageSize);
+        window.renderWebhooksTable();
+        await window.fetchWebhookModalPage({ silent: modalWebhookLogs.length > 0 || cachedWebhookLogs.length > 0 });
     }
+};
+
+window.click_openWebhookFromFeed = async function(el) {
+    const eventId = el ? el.getAttribute('data-event-id') : null;
+    if (eventId) selectedWebhookEventId = eventId;
+    await window.click_openWebhooksModal();
 };
 
 window.click_closeWebhooksModal = function() {
@@ -2125,78 +2627,370 @@ window.click_closeWebhooksModal = function() {
     if (modal) modal.style.display = 'none';
 };
 
-window.fetchWebhookLogs = async function() {
-    const tbody = document.getElementById('webhooksTableBody');
-    if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">Loading webhook logs...</td></tr>';
-    
+window.click_refreshWebhooks = async function() {
+    await window.fetchWebhookModalPage({ silent: false });
+    await window.fetchWebhookLogs({ silent: true });
+};
+
+window.change_webhookPageSize = async function(el) {
+    const val = el ? el.value : '100';
+    webhookPageSize = val === 'all' ? 'all' : (parseInt(val, 10) || 100);
+    webhookPage = 1;
+    await window.fetchWebhookModalPage({ silent: false });
+};
+
+window.click_webhookPrevPage = async function() {
+    if (webhookPageSize === 'all' || webhookPage <= 1) return;
+    webhookPage--;
+    await window.fetchWebhookModalPage({ silent: false });
+};
+
+window.click_webhookNextPage = async function() {
+    if (webhookPageSize === 'all') return;
+    const size = Number(webhookPageSize) || 100;
+    const totalPages = Math.max(1, Math.ceil((webhookTotalCount || getActiveModalLogsSource().length) / size));
+    if (webhookPage >= totalPages) return;
+    webhookPage++;
+    await window.fetchWebhookModalPage({ silent: false });
+};
+
+window.click_filterWebhooksStatus = function(el) {
+    const st = el ? el.getAttribute('data-status') : 'all';
+    webhookStatusFilter = st || 'all';
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.keyup_filterWebhooksSearch = function(el) {
+    webhookSearchQuery = el ? String(el.value || '') : '';
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.click_sortWebhooks = function(el) {
+    if (typeof isResizing !== 'undefined' && isResizing) return;
+    const col = el ? el.getAttribute('data-col') : null;
+    if (!col) return;
+    if (webhookSortState.col === col) {
+        webhookSortState.dir = webhookSortState.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        webhookSortState.col = col;
+        webhookSortState.dir = col === 'created_at' ? 'desc' : 'asc';
+    }
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.click_selectWebhookRow = function(el) {
+    const eventId = el ? el.getAttribute('data-event-id') : null;
+    if (!eventId) return;
+    selectedWebhookEventId = eventId;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!wrap) return;
+    wrap.querySelectorAll('tbody tr.wh-row').forEach(tr => {
+        const isSel = tr.getAttribute('data-event-id') === eventId;
+        tr.setAttribute('data-selected', isSel ? 'true' : 'false');
+        tr.style.background = isSel ? 'rgba(59,130,246,0.16)' : '';
+        const radio = tr.querySelector('input[type="radio"][name="webhookSelect"]');
+        if (radio) radio.checked = isSel;
+    });
+};
+
+window.click_autoFitWebhooksTable = function() {
+    const table = document.querySelector('#webhooksTableWrap table');
+    if (!table) return;
+    const headerRow = table.querySelector('thead tr');
+    const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+    if (!headerRow) return;
+
+    const ths = Array.from(headerRow.children);
+    const probe = document.createElement('span');
+    probe.style.cssText = 'visibility:hidden; position:fixed; top:-9999px; left:-9999px; white-space:nowrap; pointer-events:none;';
+    document.body.appendChild(probe);
+
+    const prefKey = 'webhooksTableWrap_wh-row';
+    if (typeof window.cloudTablePrefs === 'object' && window.cloudTablePrefs !== null) {
+        if (!window.cloudTablePrefs[prefKey]) window.cloudTablePrefs[prefKey] = { order: [], widths: {} };
+    }
+
+    ths.forEach((th, colIdx) => {
+        const title = String(th.innerText || '').replace(/\u270F\uFE0F|[\n▲▼]/g, '').trim();
+        if (!title) return;
+
+        if (title === 'Sel') {
+            const w = '48px';
+            th.style.width = w; th.style.minWidth = w; th.style.maxWidth = w;
+            if (window.cloudTablePrefs?.[prefKey]) window.cloudTablePrefs[prefKey].widths[title] = w;
+            return;
+        }
+
+        const thStyle = window.getComputedStyle(th);
+        probe.style.font = thStyle.font;
+        probe.style.textTransform = thStyle.textTransform;
+        probe.style.letterSpacing = thStyle.letterSpacing;
+        probe.textContent = title;
+        let maxW = probe.offsetWidth + 32; // header padding + sort icon + resizer
+
+        bodyRows.forEach(tr => {
+            const td = tr.children[colIdx];
+            if (!td) return;
+            const tdStyle = window.getComputedStyle(td);
+            probe.style.font = tdStyle.font;
+            probe.style.textTransform = tdStyle.textTransform;
+            probe.style.letterSpacing = tdStyle.letterSpacing;
+            probe.textContent = String(td.textContent || '').trim();
+            const cellW = probe.offsetWidth + 24;
+            if (cellW > maxW) maxW = cellW;
+        });
+
+        maxW = Math.min(Math.max(maxW, 80), 560);
+        const optW = `${Math.ceil(maxW)}px`;
+        th.style.width = optW; th.style.minWidth = optW; th.style.maxWidth = optW;
+        if (window.cloudTablePrefs?.[prefKey]) window.cloudTablePrefs[prefKey].widths[title] = optW;
+    });
+
+    document.body.removeChild(probe);
+    if (typeof window.saveCloudPrefs === 'function') window.saveCloudPrefs();
+};
+
+window.fetchWebhookLogs = async function(options = {}) {
+    const silent = !!options.silent;
+    if (webhookLogsFetchInFlight) return;
+    webhookLogsFetchInFlight = true;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!silent && isWebhooksModalOpen() && wrap) {
+        wrap.textContent = '';
+        const loading = document.createElement('div');
+        loading.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-size:12px;';
+        loading.textContent = 'Loading webhook logs...';
+        wrap.appendChild(loading);
+    }
+
     try {
-        const { data, error } = await supabaseClient
-            .from('shopify_webhook_logs')
-            .select('id, shopify_event_id, topic, status, created_at')
-            .order('created_at', { ascending: false })
-            .limit(100);
-            
+        const [{ data, error, count }] = await Promise.all([
+            supabaseClient
+                .from('shopify_webhook_logs')
+                .select(WEBHOOK_SELECT_COLS, { count: 'exact' })
+                .order('created_at', { ascending: false })
+                .limit(100),
+            fetchWebhookCounts()
+        ]);
+
         if (error) throw error;
-        
-        cachedWebhookLogs = data || [];
-        window.renderWebhooksTable(cachedWebhookLogs);
-        
-        const summary = document.getElementById('webhookStatsSummary');
-        if (summary) {
-            const pending = cachedWebhookLogs.filter(l => l.status === 'pending').length;
-            const failed = cachedWebhookLogs.filter(l => l.status === 'failed').length;
-            summary.innerHTML = window.safeHTML(`Logs: ${cachedWebhookLogs.length} | Pending: ${pending} | Failed: <span style="color:#ef4444;">${failed}</span>`);
+
+        if (typeof count === 'number') webhookTotalCount = count;
+        cachedWebhookLogs = (data || []).map(enrichWebhookLog);
+        window.renderWebhookLiveConsole();
+        if (isWebhooksModalOpen() && modalWebhookLogs.length === 0) {
+            window.renderWebhooksTable();
         }
     } catch (err) {
         console.error("Error fetching webhook logs:", err);
-        tbody.innerHTML = window.safeHTML(`<tr><td colspan="5" style="text-align:center; padding:20px; color:#ef4444;">Failed to load logs: ${err.message}</td></tr>`);
+        const summary = document.getElementById('webhookStatsSummary');
+        if (summary) {
+            summary.textContent = '> WEBHOOK_STREAM: ERROR';
+            summary.style.color = '#ef4444';
+        }
+        if (isWebhooksModalOpen() && wrap) {
+            wrap.textContent = '';
+            const errDiv = document.createElement('div');
+            errDiv.style.cssText = 'text-align:center; padding:24px; color:#ef4444; font-size:12px; font-weight:700;';
+            errDiv.textContent = `Failed to load logs: ${err.message || String(err)}`;
+            wrap.appendChild(errDiv);
+        }
+    } finally {
+        webhookLogsFetchInFlight = false;
     }
-}
+};
 
-window.renderWebhooksTable = function(logs) {
-    const tbody = document.getElementById('webhooksTableBody');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    
-    if (logs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">No webhook logs found.</td></tr>';
-        return;
+window.renderWebhooksTable = function() {
+    updateWebhookFilterButtons();
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!wrap) return;
+
+    const source = getActiveModalLogsSource();
+    const logs = getFilteredAndSortedWebhookLogs();
+    const diffMap = computeWebhookDiffs(source);
+    const totalCount = webhookTotalCount || source.length;
+    const countSummary = document.getElementById('webhookModalCountSummary');
+    if (countSummary) {
+        countSummary.textContent = `${logs.length} shown • ${totalCount} total in DB`;
     }
-    
-    logs.forEach(log => {
-        const tr = document.createElement('tr');
-        tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-        
-        let statusColor = '#94a3b8';
-        if (log.status === 'processed') statusColor = '#10b981';
-        if (log.status === 'failed') statusColor = '#ef4444';
-        if (log.status === 'pending') statusColor = '#f59e0b';
-        
-        const date = new Date(log.created_at).toLocaleString();
-        
-        tr.innerHTML = window.safeHTML(`
-            <td style="padding:8px; text-align:center;">
-                <input type="radio" name="webhookSelect" value="${log.shopify_event_id}">
-            </td>
-            <td style="padding:8px; font-family:monospace; font-size:10px;">${log.shopify_event_id}</td>
-            <td style="padding:8px;">${log.topic || 'N/A'}</td>
-            <td style="padding:8px; font-size:10px; color:#94a3b8;">${date}</td>
-            <td style="padding:8px; color:${statusColor}; font-weight:bold; text-transform:uppercase;">${log.status}</td>
-        `);
-        tbody.appendChild(tr);
+
+    const pageIndicator = document.getElementById('webhookPageIndicator');
+    const prevBtn = document.getElementById('btnWebhookPrevPage');
+    const nextBtn = document.getElementById('btnWebhookNextPage');
+    if (webhookPageSize === 'all') {
+        if (pageIndicator) pageIndicator.textContent = `All (${source.length})`;
+        if (prevBtn) { prevBtn.disabled = true; prevBtn.style.opacity = '0.4'; }
+        if (nextBtn) { nextBtn.disabled = true; nextBtn.style.opacity = '0.4'; }
+    } else {
+        const size = Number(webhookPageSize) || 100;
+        const totalPages = Math.max(1, Math.ceil(totalCount / size));
+        if (webhookPage > totalPages) webhookPage = totalPages;
+        if (pageIndicator) pageIndicator.textContent = `Page ${webhookPage} / ${totalPages}`;
+        if (prevBtn) { prevBtn.disabled = webhookPage <= 1; prevBtn.style.opacity = webhookPage <= 1 ? '0.4' : '1'; }
+        if (nextBtn) { nextBtn.disabled = webhookPage >= totalPages; nextBtn.style.opacity = webhookPage >= totalPages ? '0.4' : '1'; }
+    }
+
+    // Seed clean default column widths once (avoids empty-header 105px trap in applyTableInteractivity)
+    if (typeof window.cloudTablePrefs === 'object' && window.cloudTablePrefs !== null) {
+        const prefKey = 'webhooksTableWrap_wh-row';
+        if (!window.cloudTablePrefs[prefKey] || !window.cloudTablePrefs[prefKey].widths?.['What Changed']) {
+            window.cloudTablePrefs[prefKey] = {
+                order: ['Sel', 'Order / Ref', 'What Changed', 'Topic', 'Details', 'Timestamp', 'Status', 'Event ID'],
+                widths: {
+                    'Sel': '48px',
+                    'Order / Ref': '130px',
+                    'What Changed': '165px',
+                    'Topic': '145px',
+                    'Details': '240px',
+                    'Timestamp': '175px',
+                    'Status': '105px',
+                    'Event ID': '240px'
+                }
+            };
+        }
+    }
+
+    const columns = [
+        { label: 'Sel', key: null, align: 'center' },
+        { label: 'Order / Ref', key: 'ref_label', align: 'left' },
+        { label: 'What Changed', key: null, align: 'left' },
+        { label: 'Topic', key: 'topic', align: 'left' },
+        { label: 'Details', key: 'details_label', align: 'left' },
+        { label: 'Timestamp', key: 'created_at', align: 'left' },
+        { label: 'Status', key: 'status', align: 'center' },
+        { label: 'Event ID', key: 'shopify_event_id', align: 'left' }
+    ];
+
+    const table = document.createElement('table');
+    table.style.cssText = 'border-collapse: separate; border-spacing: 0; font-size: 11px;';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    columns.forEach(c => {
+        const th = document.createElement('th');
+        th.style.cssText = `position: sticky; top: 0; z-index: 20; background: var(--bg-bar); padding: 8px 10px; text-align: ${c.align}; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: inset 0 -1px 0 var(--border-color), inset -1px 0 0 var(--border-color); border: none;`;
+        th.textContent = c.label;
+        if (c.key) {
+            th.style.cursor = 'pointer';
+            th.setAttribute('data-click', 'click_sortWebhooks');
+            th.setAttribute('data-col', c.key);
+            if (webhookSortState.col === c.key) {
+                th.classList.add(webhookSortState.dir === 'asc' ? 'sorted-asc' : 'sorted-desc');
+            }
+        }
+        headRow.appendChild(th);
     });
-}
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    tbody.id = 'webhooksTableBody';
+
+    if (logs.length === 0) {
+        const emptyTr = document.createElement('tr');
+        emptyTr.className = 'wh-row';
+        const emptyTd = document.createElement('td');
+        emptyTd.colSpan = 8;
+        emptyTd.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-style:italic;';
+        emptyTd.textContent = 'No webhook logs match the current filter.';
+        emptyTr.appendChild(emptyTd);
+        tbody.appendChild(emptyTr);
+    } else {
+        logs.forEach(log => {
+            const evId = String(log.shopify_event_id || '');
+            const isSel = selectedWebhookEventId === evId;
+            const tr = document.createElement('tr');
+            // Constant className keeps applyTableInteractivity cloudTablePrefs key stable
+            tr.className = 'wh-row';
+            tr.setAttribute('data-click', 'click_selectWebhookRow');
+            tr.setAttribute('data-event-id', evId);
+            tr.setAttribute('data-selected', isSel ? 'true' : 'false');
+            tr.style.cssText = `cursor:pointer; border-bottom:1px solid rgba(255,255,255,0.05);${isSel ? ' background:rgba(59,130,246,0.16);' : ''}`;
+
+            const tdSel = document.createElement('td');
+            tdSel.style.cssText = 'padding:7px 6px; text-align:center; border-bottom:1px solid rgba(255,255,255,0.05);';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'webhookSelect';
+            radio.value = evId;
+            radio.checked = isSel;
+            radio.style.cursor = 'pointer';
+            tdSel.appendChild(radio);
+
+            const tdRef = document.createElement('td');
+            tdRef.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdRef.title = String(log.ref_label || '—');
+            tdRef.textContent = String(log.ref_label || '—');
+
+            const diff = diffMap.get(String(log.id || log.shopify_event_id || ''));
+            const tdDiff = document.createElement('td');
+            tdDiff.style.cssText = 'padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            if (diff) {
+                tdDiff.appendChild(makeMiniPill(diff.text, diff.color, diff.bg, diff.border));
+            } else {
+                tdDiff.textContent = '—';
+            }
+
+            const topicStyle = getWebhookTopicStyle(log.topic, log.shopify_event_id);
+            const tdTopic = document.createElement('td');
+            tdTopic.style.cssText = `padding:6px 8px; font-family:monospace; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);`;
+            tdTopic.title = String(log.topic || 'N/A');
+            tdTopic.appendChild(makeMiniPill(topicStyle.label, topicStyle.color, topicStyle.bg, topicStyle.border));
+
+            const tdDetails = document.createElement('td');
+            tdDetails.style.cssText = 'padding:7px 10px; font-size:10px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdDetails.title = String(log.details_label || '—');
+            tdDetails.textContent = String(log.details_label || '—');
+
+            const tdTime = document.createElement('td');
+            tdTime.style.cssText = 'padding:7px 10px; font-size:10px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            const dt = log.created_at ? new Date(log.created_at) : null;
+            const dtText = dt && !Number.isNaN(dt.getTime()) ? dt.toLocaleString() : 'N/A';
+            tdTime.title = dtText;
+            tdTime.textContent = dtText;
+
+            const tdStatus = document.createElement('td');
+            const statusColor = getWebhookStatusColor(log.status);
+            tdStatus.style.cssText = 'padding:6px 8px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdStatus.appendChild(makeMiniPill(String(log.status || 'unknown').toUpperCase(), statusColor, `${statusColor}20`, `${statusColor}55`));
+
+            const tdId = document.createElement('td');
+            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdId.title = evId;
+            tdId.textContent = evId;
+
+            tr.appendChild(tdSel);
+            tr.appendChild(tdRef);
+            tr.appendChild(tdDiff);
+            tr.appendChild(tdTopic);
+            tr.appendChild(tdDetails);
+            tr.appendChild(tdTime);
+            tr.appendChild(tdStatus);
+            tr.appendChild(tdId);
+            tbody.appendChild(tr);
+        });
+    }
+
+    table.appendChild(tbody);
+    wrap.textContent = '';
+    wrap.appendChild(table);
+
+    if (isWebhooksModalOpen() && typeof applyTableInteractivity === 'function') {
+        applyTableInteractivity('webhooksTableWrap');
+    }
+};
 
 window.click_manuallyRunWebhook = async function() {
     if (manualWebhookInFlight) return;
-    const selected = document.querySelector('input[name="webhookSelect"]:checked');
-    if (!selected) {
+    const selectedRadio = document.querySelector('input[name="webhookSelect"]:checked');
+    const eventId = selectedWebhookEventId || (selectedRadio ? selectedRadio.value : null);
+    if (!eventId) {
         alert("Please select a webhook event to replay.");
         return;
     }
-    
-    const eventId = selected.value;
+
     const btn = document.getElementById('btnManuallyRunWebhook');
 
     const runReplay = async () => {
@@ -2229,7 +3023,7 @@ window.click_manuallyRunWebhook = async function() {
             sysLog(`Replay successful for ${eventId}.`);
             alert("Webhook replayed successfully!");
             
-            await window.fetchWebhookLogs();
+            await window.fetchWebhookLogs({ silent: true });
             if (typeof window.loadData === 'function') {
                 await window.loadData(true);
             }

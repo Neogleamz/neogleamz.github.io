@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script src="assets/js/system-version.js?v=v.2026.12.23.0155"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.23.0218"></script>
     <meta charset="UTF-8">
     <!-- CSP via <meta> tag: report-uri/report-to directives are silently ignored here
          per W3C CSP spec §7.1 — they only function in HTTP response headers.
@@ -19,7 +19,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.0155"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.0218"></script>
 
     <script>
         const savedTheme = localStorage.getItem("theme") || "light";
@@ -3040,19 +3040,29 @@
                             </div>
                         </div>
 
-                        <!-- 4. Webhooks Manager -->
-                        <div class="panel-card" style="border-left: 4px solid #3b82f6; display:flex; flex-direction:column;">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; padding-bottom:10px; border-bottom:1px solid rgba(255,255,255,0.05);">
-                                <h3 style="margin:0; font-size:14px; text-transform:uppercase; flex:1;">🪝 Webhooks Manager</h3>
-                                <p style="margin:0; font-size:10px; color:var(--text-muted); text-align:center; flex:2;">View, manage, and manually trigger webhook events.</p>
+                        <!-- 4. Webhooks Manager (Live Realtime Console) -->
+                        <div class="panel-card" style="border-left: 4px solid #3b82f6; display:flex; flex-direction:column; justify-content:flex-start; gap:8px; min-height:0;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:2px; padding-bottom:8px; border-bottom:1px solid rgba(255,255,255,0.05); flex-shrink:0;">
+                                <h3 style="margin:0; font-size:14px; text-transform:uppercase; flex:1; white-space:nowrap; border-bottom:none; padding-bottom:0; text-align:left;">🪝 Webhooks Manager</h3>
+                                <p style="margin:0; font-size:10px; color:var(--text-muted); text-align:center; flex:2;">Live Shopify webhook stream &amp; replay console.</p>
                                 <div style="flex:1; display:flex; justify-content:flex-end; gap:6px;">
-                                    <button class="btn-green" data-click="click_openForceSyncModal" style="padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px; border:1px solid #10b981; color:#10b981; background:transparent;">⚡ FORCE SYNC</button>
-                                    <button class="btn-blue-neon" data-click="click_openWebhooksModal" style="padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px;">OPEN MANAGER</button>
+                                    <button class="btn-green" data-click="click_openForceSyncModal" style="width:auto; padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px; border:1px solid #10b981; color:#10b981; background:transparent; white-space:nowrap;">⚡ FORCE SYNC</button>
+                                    <button class="btn-blue-neon" data-click="click_openWebhooksModal" style="width:auto; padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px; white-space:nowrap;">OPEN MANAGER</button>
                                 </div>
                             </div>
-                            
-                            <div style="display:flex; flex-direction:column; gap:8px; flex-grow:1; justify-content:center; align-items:center; color:var(--text-muted); font-size:11px;">
-                                <span id="webhookStatsSummary">System ready. Awaiting webhook events.</span>
+
+                            <!-- Live KPI Pill Strip -->
+                            <div id="webhookKpiBar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:0; font-size:10px; font-weight:800; flex-shrink:0;">
+                                <span style="background:rgba(59,130,246,0.12); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); padding:2px 8px; border-radius:10px;">TOTAL: <span id="whKpiTotal">0</span></span>
+                                <span style="background:rgba(16,185,129,0.12); color:#10b981; border:1px solid rgba(16,185,129,0.3); padding:2px 8px; border-radius:10px;">PROCESSED: <span id="whKpiProcessed">0</span></span>
+                                <span style="background:rgba(245,158,11,0.12); color:#f59e0b; border:1px solid rgba(245,158,11,0.3); padding:2px 8px; border-radius:10px;">PENDING: <span id="whKpiPending">0</span></span>
+                                <span style="background:rgba(239,68,68,0.12); color:#ef4444; border:1px solid rgba(239,68,68,0.3); padding:2px 8px; border-radius:10px;">FAILED: <span id="whKpiFailed">0</span></span>
+                                <span id="webhookStatsSummary" style="margin-left:auto; color:#64748b; font-family:monospace; font-size:9px;">&gt; WEBHOOK_STREAM: STANDBY</span>
+                            </div>
+
+                            <!-- Live Dark Monospace Mini-Feed (fills remaining card height) -->
+                            <div id="webhookLiveFeed" style="flex:1 1 0; min-height:220px; overflow-y:auto; background:#0b1121; border:1px solid var(--border-color); border-radius:4px; padding:8px 10px; font-family:monospace; font-size:10px; display:flex; flex-direction:column; gap:4px;">
+                                <div style="color:#64748b; font-style:italic; text-align:center; padding:18px 0;">Awaiting live webhook stream...</div>
                             </div>
                         </div>
                     </div>
@@ -5040,6 +5050,7 @@
         if (typeof updateHubStats === 'function') updateHubStats();
         sysLog(`Loaded NEXUZ Console: ${paneId}`);
         if(paneId === 'salez' && typeof renderAliasManager === 'function') renderAliasManager();
+        if(paneId === 'salez' && typeof window.fetchWebhookLogs === 'function') window.fetchWebhookLogs({ silent: true });
     }
 
     // --- SKU ALIAS MANAGER Logic ---
@@ -6180,21 +6191,21 @@
         }
     };
 </script>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.23.0155"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.23.0155"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.23.0218"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.23.0218"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -6985,33 +6996,57 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.0155"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.0218"></script>
     <script src="assets/js/label-designer.js?v=1"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.23.0155"></script>
-    <!-- Webhooks Manager Modal -->
-    <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(0,0,0,0.85); z-index:10010; justify-content:center; align-items:center; backdrop-filter:blur(8px);">
-        <div class="container" style="width:100%; max-width:1000px; display:flex; flex-direction:column; background:var(--bg-container); padding:20px; max-height:85vh; border-radius:8px;">
-            <h2 style="margin-top:0; border-bottom:1px solid var(--border-color); padding-bottom:10px;">🪝 Webhook Events Log</h2>
-            
-            <div style="flex:1; overflow-y:auto; margin-bottom:15px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-panel); padding:10px;">
-                <table style="width:100%; text-align:left; border-collapse:collapse; font-size:12px;">
-                    <thead>
-                        <tr style="border-bottom:1px solid var(--border-color);">
-                            <th style="padding:8px; width:40px;"></th>
-                            <th style="padding:8px;">Event ID</th>
-                            <th style="padding:8px;">Topic</th>
-                            <th style="padding:8px;">Timestamp</th>
-                            <th style="padding:8px;">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="webhooksTableBody">
-                        <!-- JS will populate rows here -->
-                    </tbody>
-                </table>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.23.0218"></script>
+    <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
+    <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
+        <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-color); padding-bottom:10px; gap:10px; flex-wrap:wrap; flex-shrink:0;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <h2 style="margin:0; font-size:clamp(14px, 1.6vw, 18px);">🪝 Webhook Events Log</h2>
+                    <span id="webhookModalLiveBadge" style="font-size:9px; font-weight:900; font-family:monospace; color:#10b981; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); padding:2px 8px; border-radius:10px; letter-spacing:0.5px;">● LIVE</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <span id="webhookModalCountSummary" style="font-size:11px; color:var(--text-muted); font-family:monospace;">0 events</span>
+                    <button type="button" class="btn-red" style="width:auto; padding:6px 14px; font-size:11px; font-weight:800;" data-click="click_closeWebhooksModal">✕ CLOSE</button>
+                </div>
             </div>
-            
-            <div style="display:flex; justify-content:space-between; align-items:center;">
+
+            <!-- Filter & Action Toolbar -->
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; flex-shrink:0;">
+                <div id="webhookStatusFilters" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                    <button type="button" class="wh-filter-btn" data-click="click_filterWebhooksStatus" data-status="all" style="width:auto; flex:0 0 auto; padding:5px 12px; font-size:10px; font-weight:800; border-radius:4px; cursor:pointer; background:#3b82f6; color:#fff; border:1px solid #3b82f6; white-space:nowrap;">TOTAL</button>
+                    <button type="button" class="wh-filter-btn" data-click="click_filterWebhooksStatus" data-status="processed" style="width:auto; flex:0 0 auto; padding:5px 12px; font-size:10px; font-weight:800; border-radius:4px; cursor:pointer; background:transparent; color:#10b981; border:1px solid rgba(16,185,129,0.4); white-space:nowrap;">PROCESSED</button>
+                    <button type="button" class="wh-filter-btn" data-click="click_filterWebhooksStatus" data-status="pending" style="width:auto; flex:0 0 auto; padding:5px 12px; font-size:10px; font-weight:800; border-radius:4px; cursor:pointer; background:transparent; color:#f59e0b; border:1px solid rgba(245,158,11,0.4); white-space:nowrap;">PENDING</button>
+                    <button type="button" class="wh-filter-btn" data-click="click_filterWebhooksStatus" data-status="failed" style="width:auto; flex:0 0 auto; padding:5px 12px; font-size:10px; font-weight:800; border-radius:4px; cursor:pointer; background:transparent; color:#ef4444; border:1px solid rgba(239,68,68,0.4); white-space:nowrap;">FAILED</button>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex:1; justify-content:flex-end; min-width:min(100%, 260px);">
+                    <input type="text" id="webhookSearchInput" placeholder="Search Order #, Event ID, topic, tracking..." data-keyup="keyup_filterWebhooksSearch" style="flex:1; min-width:160px; max-width:340px; padding:6px 10px; font-size:11px; border-radius:4px; border:1px solid var(--border-color); background:var(--bg-panel); color:var(--text-main); outline:none;">
+                    <button type="button" class="btn-ghost-base btn-ghost-blue" data-click="click_refreshWebhooks" style="width:auto; flex:0 0 auto; padding:6px 10px; font-size:10px; font-weight:800; border-radius:4px; white-space:nowrap;">↻ REFRESH</button>
+                    <button type="button" class="btn-ghost-base btn-ghost-blue" data-click="click_autoFitWebhooksTable" style="width:auto; flex:0 0 auto; padding:6px 10px; font-size:10px; font-weight:800; border-radius:4px; white-space:nowrap;">↔️ AUTO-FIT</button>
+                </div>
+            </div>
+
+            <div id="webhooksTableWrap" class="table-wrap" style="flex:1; min-height:0; min-width:0; width:100%; overflow:auto; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-panel);">
+                <!-- Full standardized table rebuilt by renderWebhooksTable() + applyTableInteractivity('webhooksTableWrap') -->
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0; border-top:1px solid var(--border-color); padding-top:10px;">
                 <button id="btnManuallyRunWebhook" class="btn-green" style="width:auto; padding:8px 20px;" data-click="click_manuallyRunWebhook">Manually Run Selected</button>
+                <div id="webhookPaginationBar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11px; color:var(--text-muted); font-family:monospace;">
+                    <label for="webhookPageSizeSelect" style="font-size:10px; font-weight:800; color:var(--text-muted);">PER PAGE:</label>
+                    <select id="webhookPageSizeSelect" data-change="change_webhookPageSize" style="width:auto; padding:4px 8px; font-size:11px; border-radius:4px; border:1px solid var(--border-color); background:var(--bg-panel); color:var(--text-main); cursor:pointer;">
+                        <option value="10">10</option>
+                        <option value="25">25</option>
+                        <option value="50">50</option>
+                        <option value="100" selected>100</option>
+                        <option value="all">ALL</option>
+                    </select>
+                    <button type="button" id="btnWebhookPrevPage" class="btn-ghost-base btn-ghost-blue" data-click="click_webhookPrevPage" style="width:auto; padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px;">‹ PREV</button>
+                    <span id="webhookPageIndicator" style="min-width:90px; text-align:center;">Page 1 / 1</span>
+                    <button type="button" id="btnWebhookNextPage" class="btn-ghost-base btn-ghost-blue" data-click="click_webhookNextPage" style="width:auto; padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px;">NEXT ›</button>
+                </div>
                 <button class="btn-red" style="width:auto; padding:8px 20px;" data-click="click_closeWebhooksModal">Close</button>
             </div>
         </div>

@@ -101,6 +101,30 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_manuallyRunWebhook':
                     if (typeof window.click_manuallyRunWebhook === 'function') window.click_manuallyRunWebhook();
                     break;
+                case 'click_selectWebhookRow':
+                    if (typeof window.click_selectWebhookRow === 'function') window.click_selectWebhookRow(el);
+                    break;
+                case 'click_openWebhookFromFeed':
+                    if (typeof window.click_openWebhookFromFeed === 'function') window.click_openWebhookFromFeed(el);
+                    break;
+                case 'click_filterWebhooksStatus':
+                    if (typeof window.click_filterWebhooksStatus === 'function') window.click_filterWebhooksStatus(el);
+                    break;
+                case 'click_sortWebhooks':
+                    if (typeof window.click_sortWebhooks === 'function') window.click_sortWebhooks(el);
+                    break;
+                case 'click_autoFitWebhooksTable':
+                    if (typeof window.click_autoFitWebhooksTable === 'function') window.click_autoFitWebhooksTable();
+                    break;
+                case 'click_refreshWebhooks':
+                    if (typeof window.click_refreshWebhooks === 'function') window.click_refreshWebhooks();
+                    break;
+                case 'click_webhookPrevPage':
+                    if (typeof window.click_webhookPrevPage === 'function') window.click_webhookPrevPage();
+                    break;
+                case 'click_webhookNextPage':
+                    if (typeof window.click_webhookNextPage === 'function') window.click_webhookNextPage();
+                    break;
                 case 'click_openTipzModal':
                     openTipzModal();
                     break;
@@ -1571,6 +1595,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'keyup_window_updateColumnFilter':
                     if (typeof window.keyup_window_updateColumnFilter === 'function') window.keyup_window_updateColumnFilter(el);
                     break;
+                case 'keyup_filterWebhooksSearch':
+                    if (typeof window.keyup_filterWebhooksSearch === 'function') window.keyup_filterWebhooksSearch(el);
+                    break;
                 case 'keyup_window_updateInvColumnFilter':
                     if (typeof window.keyup_window_updateInvColumnFilter === 'function') window.keyup_window_updateInvColumnFilter(el);
                     break;
@@ -1674,6 +1701,9 @@ document.addEventListener('DOMContentLoaded', () => {
             switch(action) {
                 case 'change_updateSaleType':
                     if (typeof window.updateSaleType === 'function') window.updateSaleType(el, el.getAttribute('data-order'), el.getAttribute('data-sku'), el.getAttribute('data-id'));
+                    break;
+                case 'change_webhookPageSize':
+                    if (typeof window.change_webhookPageSize === 'function') window.change_webhookPageSize(el);
                     break;
                 case 'change_handleNativeMobileCameraCapture':
                     if (typeof window.change_handleNativeMobileCameraCapture === 'function') window.change_handleNativeMobileCameraCapture(event);

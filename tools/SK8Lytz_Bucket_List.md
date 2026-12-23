@@ -24,12 +24,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Clean sweep — all P1 epics successfully completed and archived!* ✅
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
-
-### Target: `main`
-**Epic: Webhooks Manager Live Realtime Console & Standardized Table Overhaul (branch `feat/webhooks-manager-live-console`)**
-*(Logged by `/idea_intake` following `/brainstorm` session + dual validation sweep — 2026-12-23)*
-
-- [ ] `feat/webhooks-manager-live-console` : **Webhooks Manager Live Realtime Console & Standardized Table Overhaul** - Upgrade the **NEXUZ → SALEZ** Webhooks Manager card from a static placeholder into an auto-loading live Realtime console (KPI summary pills + dark monospace mini-feed via the existing `neogleamz-global-sync` channel, projecting metadata-only without JSONB `payload` blobs), overhaul `#webhooksModal` to use `applyTableInteractivity('webhooksTableWrap')` (aligned sticky headers, `Sel` column seeded at `44px`, drag-resize/reorder/sort, `cloudTablePrefs` persistence, status filter pills, search bar, `↻ Refresh`, `↔️ Auto-Fit`, persistent `selectedWebhookEventId`, and `createElement`/`textContent` XSS-immune rows), and run an age-guarded SQL backfill to clear the 32 historical pre-`v1.6.0` `fulfillments/create` rows stuck at `'pending'`. Derived from `/brainstorm` ADR ([docs/architecture/webhooks-manager-live-console.md](file:///d:/GitHub/neogleamz.github.io/docs/architecture/webhooks-manager-live-console.md)). (Plan: [docs/plans/feat-webhooks-manager-live-console.md](file:///d:/GitHub/neogleamz.github.io/docs/plans/feat-webhooks-manager-live-console.md))
+*Clean sweep — all P2 enhancements successfully completed and archived!* ✅
 
 ## 🧹 Technical Debt
 *Clean sweep — all technical debt items successfully completed and archived!* ✅
@@ -37,6 +32,14 @@ This document acts as the permanent, living task tracker integrated directly wit
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Epic: Webhooks Manager Live Realtime Console & Standardized Table Overhaul (branch `feat/webhooks-manager-live-console`)**
+*(Archived — 2026-12-23)*
+*Logged by `/idea_intake` following `/brainstorm` session + dual validation sweep — 2026-12-23. Executed as a single-task `/bucketlist` pass (commit `35b285d`).*
+
+#### 🟡 P2 — Enhancements & Automation
+- [x] `feat/webhooks-manager-live-console` : **Webhooks Manager Live Realtime Console & Standardized Table Overhaul** - Upgraded the **NEXUZ → SALEZ** Webhooks Manager card into an auto-loading live Realtime console (KPI summary pills + dark monospace mini-feed fed by the existing `neogleamz-global-sync` channel, projecting metadata-only without JSONB `payload` blobs), overhauled `#webhooksModal` to use `applyTableInteractivity('webhooksTableWrap')` (aligned sticky headers, `Sel` column seeded at `44px`, drag-resize/reorder/sort, `cloudTablePrefs` persistence, status filter pills, search bar, `↻ Refresh`, `↔️ Auto-Fit`, persistent `selectedWebhookEventId`, and `createElement`/`textContent` XSS-immune rows), and ran an age-guarded live SQL backfill clearing all 32 historical pre-`v1.6.0` `fulfillments/create` rows stuck at `'pending'` (all 606 logged webhooks now `processed`). *Done — Verified: 0 new XSS violations (0 critical, 15 pre-existing advisory-only in unrelated `tools/*.html`), 0 new Nomenclature Audit findings (N6_UNUSED_CSS reduced 29→27 by adopting `.sorted-asc`/`.sorted-desc`), 59/59 tests pass, 0 ESLint errors/warnings.* Derived from `/brainstorm` ADR ([docs/architecture/webhooks-manager-live-console.md](../docs/architecture/webhooks-manager-live-console.md)). (Plan: [docs/plans/feat-webhooks-manager-live-console.md](../docs/plans/feat-webhooks-manager-live-console.md)) [Files: index.html, assets/js/sales-module.js, assets/js/system-realtime-sync.js, assets/js/system-event-delegator.js]
 
 ### Target: `main`
 **Epic: Sales Ledger Order Duplication Race & Fulfillment Sync Integrity (branch `fix/sales-ledger-order-duplication-race`)**

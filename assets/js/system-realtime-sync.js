@@ -42,6 +42,7 @@
             if (name === 'fetchWorkOrders') return typeof window.fetchWorkOrders === 'function' ? window.fetchWorkOrders : null;
             if (name === 'fetchInventoryData') return typeof window.fetchInventoryData === 'function' ? window.fetchInventoryData : null;
             if (name === 'loadData' || name === 'fetchSalesData') return typeof window.loadData === 'function' ? () => window.loadData(true) : null;
+            if (name === 'fetchWebhookLogs') return typeof window.fetchWebhookLogs === 'function' ? () => window.fetchWebhookLogs({ silent: true }) : null;
 
             if (name === 'renderSalesTable') return typeof window.renderSalesTable === 'function' ? window.renderSalesTable : null;
             if (name === 'renderAliasManager') return typeof window.renderAliasManager === 'function' ? window.renderAliasManager : null;
@@ -284,6 +285,31 @@
             queueRender('renderVelocityzFGI');
             queueRender('renderAnalyticsDashboard');
             queueRender('updateHubStats');
+        }
+
+        // 4b. Shopify Webhook Logs (project summary fields and immediately drop heavy JSONB payload)
+        if (table === 'shopify_webhook_logs') {
+            const rec = eventType === 'DELETE' ? (oldRecord || {}) : (newRecord || {});
+            const p = (rec.payload && typeof rec.payload === 'object') ? rec.payload : {};
+            const slim = {
+                id: rec.id,
+                shopify_event_id: rec.shopify_event_id,
+                topic: rec.topic,
+                status: rec.status,
+                created_at: rec.created_at,
+                order_name: p.name || null,
+                fulfill_order_id: p.order_id ? String(p.order_id) : null,
+                product_title: p.title || null,
+                total_price: p.total_price || null,
+                financial_status: p.financial_status || null,
+                fulfillment_status: p.fulfillment_status || null,
+                carrier: p.tracking_company || null,
+                tracking: (Array.isArray(p.tracking_numbers) && p.tracking_numbers[0]) || p.tracking_number || null,
+                tags: p.tags || null
+            };
+            if (typeof window.applyWebhookLogRealtimeEvent === 'function') {
+                window.applyWebhookLogRealtimeEvent(eventType, slim);
+            }
         }
 
         // 5. Storefront Aliases Cache
