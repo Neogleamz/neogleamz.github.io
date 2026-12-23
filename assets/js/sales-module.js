@@ -2107,17 +2107,218 @@ window.triggerShopifyCatalogSync = async function() {
 };
 
 // ==========================================
-// WEBHOOKS MANAGER SYSTEM
+// WEBHOOKS MANAGER SYSTEM (LIVE REALTIME CONSOLE)
 // ==========================================
 
 let cachedWebhookLogs = [];
+let webhookLogsFetchInFlight = false;
+let selectedWebhookEventId = null;
+let webhookStatusFilter = 'all';
+let webhookSearchQuery = '';
+let webhookSortState = { col: 'created_at', dir: 'desc' };
+
+const WEBHOOK_STATUS_COLORS = {
+    processed: '#10b981',
+    pending: '#f59e0b',
+    failed: '#ef4444'
+};
+
+function getWebhookStatusColor(status) {
+    const key = String(status || '').toLowerCase();
+    return WEBHOOK_STATUS_COLORS[key] || '#94a3b8';
+}
+
+function isWebhooksModalOpen() {
+    const modal = document.getElementById('webhooksModal');
+    return !!(modal && modal.style.display !== 'none');
+}
+
+function getFilteredAndSortedWebhookLogs() {
+    const q = webhookSearchQuery.trim().toLowerCase();
+    const filtered = cachedWebhookLogs.filter(log => {
+        if (webhookStatusFilter !== 'all' && String(log.status || '').toLowerCase() !== webhookStatusFilter) {
+            return false;
+        }
+        if (q) {
+            const evId = String(log.shopify_event_id || '').toLowerCase();
+            const topic = String(log.topic || '').toLowerCase();
+            const st = String(log.status || '').toLowerCase();
+            return evId.includes(q) || topic.includes(q) || st.includes(q);
+        }
+        return true;
+    });
+
+    const col = webhookSortState.col;
+    const mult = webhookSortState.dir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+        if (col === 'created_at') {
+            return (new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()) * mult;
+        }
+        const av = String(a[col] || '').toLowerCase();
+        const bv = String(b[col] || '').toLowerCase();
+        if (av < bv) return -1 * mult;
+        if (av > bv) return 1 * mult;
+        return 0;
+    });
+    return filtered;
+}
+
+function updateWebhookFilterButtons() {
+    const counts = {
+        all: cachedWebhookLogs.length,
+        processed: cachedWebhookLogs.filter(l => l.status === 'processed').length,
+        pending: cachedWebhookLogs.filter(l => l.status === 'pending').length,
+        failed: cachedWebhookLogs.filter(l => l.status === 'failed').length
+    };
+    const labels = {
+        all: `ALL (${counts.all})`,
+        processed: `PROCESSED (${counts.processed})`,
+        pending: `PENDING (${counts.pending})`,
+        failed: `FAILED (${counts.failed})`
+    };
+    const colors = {
+        all: '#3b82f6',
+        processed: '#10b981',
+        pending: '#f59e0b',
+        failed: '#ef4444'
+    };
+
+    document.querySelectorAll('.wh-filter-btn').forEach(btn => {
+        const st = btn.getAttribute('data-status') || 'all';
+        const isActive = st === webhookStatusFilter;
+        const c = colors[st] || '#3b82f6';
+        btn.textContent = labels[st] || st.toUpperCase();
+        btn.style.background = isActive ? c : 'transparent';
+        btn.style.color = isActive ? '#ffffff' : c;
+        btn.style.borderColor = c;
+    });
+}
+
+window.renderWebhookLiveConsole = function() {
+    const total = cachedWebhookLogs.length;
+    const processed = cachedWebhookLogs.filter(l => l.status === 'processed').length;
+    const pending = cachedWebhookLogs.filter(l => l.status === 'pending').length;
+    const failed = cachedWebhookLogs.filter(l => l.status === 'failed').length;
+
+    const elTotal = document.getElementById('whKpiTotal');
+    const elProcessed = document.getElementById('whKpiProcessed');
+    const elPending = document.getElementById('whKpiPending');
+    const elFailed = document.getElementById('whKpiFailed');
+    if (elTotal) elTotal.textContent = String(total);
+    if (elProcessed) elProcessed.textContent = String(processed);
+    if (elPending) elPending.textContent = String(pending);
+    if (elFailed) elFailed.textContent = String(failed);
+
+    const summary = document.getElementById('webhookStatsSummary');
+    if (summary) {
+        summary.textContent = `> WEBHOOK_STREAM: LIVE (${total} cached)`;
+        summary.style.color = failed > 0 ? '#ef4444' : (pending > 0 ? '#f59e0b' : '#10b981');
+    }
+
+    const feed = document.getElementById('webhookLiveFeed');
+    if (!feed) return;
+    feed.textContent = '';
+
+    if (total === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color:#64748b; font-style:italic; text-align:center; padding:18px 0;';
+        empty.textContent = 'No webhook events recorded yet.';
+        feed.appendChild(empty);
+        return;
+    }
+
+    const recent = cachedWebhookLogs.slice(0, 20);
+    const frag = document.createDocumentFragment();
+    recent.forEach(log => {
+        const row = document.createElement('div');
+        row.setAttribute('data-click', 'click_openWebhookFromFeed');
+        row.setAttribute('data-event-id', String(log.shopify_event_id || ''));
+        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 6px; border-radius:3px; border-bottom:1px solid rgba(255,255,255,0.04); cursor:pointer; background:rgba(255,255,255,0.02);';
+
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex; align-items:center; gap:8px; min-width:0; flex:1;';
+
+        const timeSpan = document.createElement('span');
+        timeSpan.style.cssText = 'color:#64748b; flex-shrink:0;';
+        const d = log.created_at ? new Date(log.created_at) : null;
+        timeSpan.textContent = d && !Number.isNaN(d.getTime())
+            ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            : '--:--';
+
+        const topicSpan = document.createElement('span');
+        topicSpan.style.cssText = 'color:#e2e8f0; font-weight:700; flex-shrink:0;';
+        topicSpan.textContent = String(log.topic || 'unknown');
+
+        const idSpan = document.createElement('span');
+        idSpan.style.cssText = 'color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
+        idSpan.textContent = String(log.shopify_event_id || '');
+
+        left.appendChild(timeSpan);
+        left.appendChild(topicSpan);
+        left.appendChild(idSpan);
+
+        const badge = document.createElement('span');
+        const c = getWebhookStatusColor(log.status);
+        badge.style.cssText = `color:${c}; font-weight:900; text-transform:uppercase; font-size:9px; flex-shrink:0;`;
+        badge.textContent = String(log.status || 'unknown');
+
+        row.appendChild(left);
+        row.appendChild(badge);
+        frag.appendChild(row);
+    });
+    feed.appendChild(frag);
+};
+
+window.applyWebhookLogRealtimeEvent = function(eventType, slim) {
+    if (!slim || (!slim.id && !slim.shopify_event_id)) return;
+
+    const matches = (entry) => (
+        (slim.id && entry.id && String(entry.id) === String(slim.id)) ||
+        (slim.shopify_event_id && entry.shopify_event_id && String(entry.shopify_event_id) === String(slim.shopify_event_id))
+    );
+
+    if (eventType === 'INSERT') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx === -1) {
+            cachedWebhookLogs.unshift(slim);
+            if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
+        } else {
+            cachedWebhookLogs[idx] = { ...cachedWebhookLogs[idx], ...slim };
+        }
+    } else if (eventType === 'UPDATE') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx !== -1) {
+            cachedWebhookLogs[idx] = { ...cachedWebhookLogs[idx], ...slim };
+        } else {
+            cachedWebhookLogs.unshift(slim);
+            if (cachedWebhookLogs.length > 100) cachedWebhookLogs.length = 100;
+        }
+    } else if (eventType === 'DELETE') {
+        const idx = cachedWebhookLogs.findIndex(matches);
+        if (idx !== -1) cachedWebhookLogs.splice(idx, 1);
+    }
+
+    if (typeof window.renderWebhookLiveConsole === 'function') {
+        window.renderWebhookLiveConsole();
+    }
+    if (isWebhooksModalOpen()) {
+        window.renderWebhooksTable();
+    }
+};
 
 window.click_openWebhooksModal = async function() {
     const modal = document.getElementById('webhooksModal');
     if (modal) {
         modal.style.display = 'flex';
-        await window.fetchWebhookLogs();
+        window.renderWebhooksTable();
+        await window.fetchWebhookLogs({ silent: cachedWebhookLogs.length > 0 });
     }
+};
+
+window.click_openWebhookFromFeed = async function(el) {
+    const eventId = el ? el.getAttribute('data-event-id') : null;
+    if (eventId) selectedWebhookEventId = eventId;
+    await window.click_openWebhooksModal();
 };
 
 window.click_closeWebhooksModal = function() {
@@ -2125,78 +2326,245 @@ window.click_closeWebhooksModal = function() {
     if (modal) modal.style.display = 'none';
 };
 
-window.fetchWebhookLogs = async function() {
-    const tbody = document.getElementById('webhooksTableBody');
-    if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">Loading webhook logs...</td></tr>';
-    
+window.click_refreshWebhooks = async function() {
+    await window.fetchWebhookLogs({ silent: false });
+};
+
+window.click_filterWebhooksStatus = function(el) {
+    const st = el ? el.getAttribute('data-status') : 'all';
+    webhookStatusFilter = st || 'all';
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.keyup_filterWebhooksSearch = function(el) {
+    webhookSearchQuery = el ? String(el.value || '') : '';
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.click_sortWebhooks = function(el) {
+    if (typeof isResizing !== 'undefined' && isResizing) return;
+    const col = el ? el.getAttribute('data-col') : null;
+    if (!col) return;
+    if (webhookSortState.col === col) {
+        webhookSortState.dir = webhookSortState.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        webhookSortState.col = col;
+        webhookSortState.dir = col === 'created_at' ? 'desc' : 'asc';
+    }
+    if (isWebhooksModalOpen()) window.renderWebhooksTable();
+};
+
+window.click_selectWebhookRow = function(el) {
+    const eventId = el ? el.getAttribute('data-event-id') : null;
+    if (!eventId) return;
+    selectedWebhookEventId = eventId;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!wrap) return;
+    wrap.querySelectorAll('tbody tr.wh-row').forEach(tr => {
+        const isSel = tr.getAttribute('data-event-id') === eventId;
+        tr.setAttribute('data-selected', isSel ? 'true' : 'false');
+        tr.style.background = isSel ? 'rgba(59,130,246,0.16)' : '';
+        const radio = tr.querySelector('input[type="radio"][name="webhookSelect"]');
+        if (radio) radio.checked = isSel;
+    });
+};
+
+window.click_autoFitWebhooksTable = function() {
+    const headerRow = document.querySelector('#webhooksTableWrap thead tr');
+    if (headerRow) {
+        headerRow.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    }
+};
+
+window.fetchWebhookLogs = async function(options = {}) {
+    const silent = !!options.silent;
+    if (webhookLogsFetchInFlight) return;
+    webhookLogsFetchInFlight = true;
+
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!silent && isWebhooksModalOpen() && wrap) {
+        wrap.textContent = '';
+        const loading = document.createElement('div');
+        loading.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-size:12px;';
+        loading.textContent = 'Loading webhook logs...';
+        wrap.appendChild(loading);
+    }
+
     try {
         const { data, error } = await supabaseClient
             .from('shopify_webhook_logs')
             .select('id, shopify_event_id, topic, status, created_at')
             .order('created_at', { ascending: false })
             .limit(100);
-            
+
         if (error) throw error;
-        
+
         cachedWebhookLogs = data || [];
-        window.renderWebhooksTable(cachedWebhookLogs);
-        
-        const summary = document.getElementById('webhookStatsSummary');
-        if (summary) {
-            const pending = cachedWebhookLogs.filter(l => l.status === 'pending').length;
-            const failed = cachedWebhookLogs.filter(l => l.status === 'failed').length;
-            summary.innerHTML = window.safeHTML(`Logs: ${cachedWebhookLogs.length} | Pending: ${pending} | Failed: <span style="color:#ef4444;">${failed}</span>`);
+        window.renderWebhookLiveConsole();
+        if (isWebhooksModalOpen()) {
+            window.renderWebhooksTable();
         }
     } catch (err) {
         console.error("Error fetching webhook logs:", err);
-        tbody.innerHTML = window.safeHTML(`<tr><td colspan="5" style="text-align:center; padding:20px; color:#ef4444;">Failed to load logs: ${err.message}</td></tr>`);
+        const summary = document.getElementById('webhookStatsSummary');
+        if (summary) {
+            summary.textContent = '> WEBHOOK_STREAM: ERROR';
+            summary.style.color = '#ef4444';
+        }
+        if (isWebhooksModalOpen() && wrap) {
+            wrap.textContent = '';
+            const errDiv = document.createElement('div');
+            errDiv.style.cssText = 'text-align:center; padding:24px; color:#ef4444; font-size:12px; font-weight:700;';
+            errDiv.textContent = `Failed to load logs: ${err.message || String(err)}`;
+            wrap.appendChild(errDiv);
+        }
+    } finally {
+        webhookLogsFetchInFlight = false;
     }
-}
+};
 
-window.renderWebhooksTable = function(logs) {
-    const tbody = document.getElementById('webhooksTableBody');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    
-    if (logs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">No webhook logs found.</td></tr>';
-        return;
+window.renderWebhooksTable = function() {
+    updateWebhookFilterButtons();
+    const wrap = document.getElementById('webhooksTableWrap');
+    if (!wrap) return;
+
+    const logs = getFilteredAndSortedWebhookLogs();
+    const countSummary = document.getElementById('webhookModalCountSummary');
+    if (countSummary) {
+        countSummary.textContent = `${logs.length} of ${cachedWebhookLogs.length} events`;
     }
-    
-    logs.forEach(log => {
-        const tr = document.createElement('tr');
-        tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-        
-        let statusColor = '#94a3b8';
-        if (log.status === 'processed') statusColor = '#10b981';
-        if (log.status === 'failed') statusColor = '#ef4444';
-        if (log.status === 'pending') statusColor = '#f59e0b';
-        
-        const date = new Date(log.created_at).toLocaleString();
-        
-        tr.innerHTML = window.safeHTML(`
-            <td style="padding:8px; text-align:center;">
-                <input type="radio" name="webhookSelect" value="${log.shopify_event_id}">
-            </td>
-            <td style="padding:8px; font-family:monospace; font-size:10px;">${log.shopify_event_id}</td>
-            <td style="padding:8px;">${log.topic || 'N/A'}</td>
-            <td style="padding:8px; font-size:10px; color:#94a3b8;">${date}</td>
-            <td style="padding:8px; color:${statusColor}; font-weight:bold; text-transform:uppercase;">${log.status}</td>
-        `);
-        tbody.appendChild(tr);
+
+    // Seed clean default column widths once (avoids empty-header 105px trap in applyTableInteractivity)
+    if (typeof window.cloudTablePrefs === 'object' && window.cloudTablePrefs !== null) {
+        const prefKey = 'webhooksTableWrap_wh-row';
+        if (!window.cloudTablePrefs[prefKey]) {
+            window.cloudTablePrefs[prefKey] = {
+                order: ['Sel', 'Event ID', 'Topic', 'Timestamp', 'Status'],
+                widths: {
+                    'Sel': '48px',
+                    'Event ID': '290px',
+                    'Topic': '190px',
+                    'Timestamp': '190px',
+                    'Status': '115px'
+                }
+            };
+        }
+    }
+
+    const columns = [
+        { label: 'Sel', key: null, align: 'center' },
+        { label: 'Event ID', key: 'shopify_event_id', align: 'left' },
+        { label: 'Topic', key: 'topic', align: 'left' },
+        { label: 'Timestamp', key: 'created_at', align: 'left' },
+        { label: 'Status', key: 'status', align: 'center' }
+    ];
+
+    const table = document.createElement('table');
+    table.style.cssText = 'border-collapse: separate; border-spacing: 0; font-size: 11px;';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    columns.forEach(c => {
+        const th = document.createElement('th');
+        th.style.cssText = `position: sticky; top: 0; z-index: 20; background: var(--bg-bar); padding: 8px 10px; text-align: ${c.align}; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: inset 0 -1px 0 var(--border-color), inset -1px 0 0 var(--border-color); border: none;`;
+        th.textContent = c.label;
+        if (c.key) {
+            th.style.cursor = 'pointer';
+            th.setAttribute('data-click', 'click_sortWebhooks');
+            th.setAttribute('data-col', c.key);
+            if (webhookSortState.col === c.key) {
+                th.classList.add(webhookSortState.dir === 'asc' ? 'sorted-asc' : 'sorted-desc');
+            }
+        }
+        headRow.appendChild(th);
     });
-}
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    tbody.id = 'webhooksTableBody';
+
+    if (logs.length === 0) {
+        const emptyTr = document.createElement('tr');
+        emptyTr.className = 'wh-row';
+        const emptyTd = document.createElement('td');
+        emptyTd.colSpan = 5;
+        emptyTd.style.cssText = 'text-align:center; padding:24px; color:var(--text-muted); font-style:italic;';
+        emptyTd.textContent = 'No webhook logs match the current filter.';
+        emptyTr.appendChild(emptyTd);
+        tbody.appendChild(emptyTr);
+    } else {
+        logs.forEach(log => {
+            const evId = String(log.shopify_event_id || '');
+            const isSel = selectedWebhookEventId === evId;
+            const tr = document.createElement('tr');
+            // Constant className keeps applyTableInteractivity cloudTablePrefs key stable
+            tr.className = 'wh-row';
+            tr.setAttribute('data-click', 'click_selectWebhookRow');
+            tr.setAttribute('data-event-id', evId);
+            tr.setAttribute('data-selected', isSel ? 'true' : 'false');
+            tr.style.cssText = `cursor:pointer; border-bottom:1px solid rgba(255,255,255,0.05);${isSel ? ' background:rgba(59,130,246,0.16);' : ''}`;
+
+            const tdSel = document.createElement('td');
+            tdSel.style.cssText = 'padding:7px 6px; text-align:center; border-bottom:1px solid rgba(255,255,255,0.05);';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'webhookSelect';
+            radio.value = evId;
+            radio.checked = isSel;
+            radio.style.cursor = 'pointer';
+            tdSel.appendChild(radio);
+
+            const tdId = document.createElement('td');
+            tdId.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdId.title = evId;
+            tdId.textContent = evId;
+
+            const tdTopic = document.createElement('td');
+            tdTopic.style.cssText = 'padding:7px 10px; font-family:monospace; font-size:10px; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            tdTopic.title = String(log.topic || 'N/A');
+            tdTopic.textContent = String(log.topic || 'N/A');
+
+            const tdTime = document.createElement('td');
+            tdTime.style.cssText = 'padding:7px 10px; font-size:10px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);';
+            const dt = log.created_at ? new Date(log.created_at) : null;
+            const dtText = dt && !Number.isNaN(dt.getTime()) ? dt.toLocaleString() : 'N/A';
+            tdTime.title = dtText;
+            tdTime.textContent = dtText;
+
+            const tdStatus = document.createElement('td');
+            const statusColor = getWebhookStatusColor(log.status);
+            tdStatus.style.cssText = `padding:7px 10px; text-align:center; color:${statusColor}; font-weight:800; font-size:10px; text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid rgba(255,255,255,0.05);`;
+            tdStatus.textContent = String(log.status || 'unknown');
+
+            tr.appendChild(tdSel);
+            tr.appendChild(tdId);
+            tr.appendChild(tdTopic);
+            tr.appendChild(tdTime);
+            tr.appendChild(tdStatus);
+            tbody.appendChild(tr);
+        });
+    }
+
+    table.appendChild(tbody);
+    wrap.textContent = '';
+    wrap.appendChild(table);
+
+    if (isWebhooksModalOpen() && typeof applyTableInteractivity === 'function') {
+        applyTableInteractivity('webhooksTableWrap');
+    }
+};
 
 window.click_manuallyRunWebhook = async function() {
     if (manualWebhookInFlight) return;
-    const selected = document.querySelector('input[name="webhookSelect"]:checked');
-    if (!selected) {
+    const selectedRadio = document.querySelector('input[name="webhookSelect"]:checked');
+    const eventId = selectedWebhookEventId || (selectedRadio ? selectedRadio.value : null);
+    if (!eventId) {
         alert("Please select a webhook event to replay.");
         return;
     }
-    
-    const eventId = selected.value;
+
     const btn = document.getElementById('btnManuallyRunWebhook');
 
     const runReplay = async () => {
@@ -2229,7 +2597,7 @@ window.click_manuallyRunWebhook = async function() {
             sysLog(`Replay successful for ${eventId}.`);
             alert("Webhook replayed successfully!");
             
-            await window.fetchWebhookLogs();
+            await window.fetchWebhookLogs({ silent: true });
             if (typeof window.loadData === 'function') {
                 await window.loadData(true);
             }

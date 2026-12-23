@@ -42,6 +42,7 @@
             if (name === 'fetchWorkOrders') return typeof window.fetchWorkOrders === 'function' ? window.fetchWorkOrders : null;
             if (name === 'fetchInventoryData') return typeof window.fetchInventoryData === 'function' ? window.fetchInventoryData : null;
             if (name === 'loadData' || name === 'fetchSalesData') return typeof window.loadData === 'function' ? () => window.loadData(true) : null;
+            if (name === 'fetchWebhookLogs') return typeof window.fetchWebhookLogs === 'function' ? () => window.fetchWebhookLogs({ silent: true }) : null;
 
             if (name === 'renderSalesTable') return typeof window.renderSalesTable === 'function' ? window.renderSalesTable : null;
             if (name === 'renderAliasManager') return typeof window.renderAliasManager === 'function' ? window.renderAliasManager : null;
@@ -284,6 +285,21 @@
             queueRender('renderVelocityzFGI');
             queueRender('renderAnalyticsDashboard');
             queueRender('updateHubStats');
+        }
+
+        // 4b. Shopify Webhook Logs (metadata-only projection — drop heavy JSONB payload immediately)
+        if (table === 'shopify_webhook_logs') {
+            const rec = eventType === 'DELETE' ? (oldRecord || {}) : (newRecord || {});
+            const slim = {
+                id: rec.id,
+                shopify_event_id: rec.shopify_event_id,
+                topic: rec.topic,
+                status: rec.status,
+                created_at: rec.created_at
+            };
+            if (typeof window.applyWebhookLogRealtimeEvent === 'function') {
+                window.applyWebhookLogRealtimeEvent(eventType, slim);
+            }
         }
 
         // 5. Storefront Aliases Cache
