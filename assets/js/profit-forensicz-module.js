@@ -21,8 +21,8 @@
     // Flags and constants
     // ---------------------------------------------------------------------------------
 
-    /** Export CSV stays off until production sign-ups are re-confirmed disabled (plan Q-E). */
-    const PF_EXPORT_ENABLED = false;
+    /** Export CSV enabled 2026-12-23 after the Q-E re-confirmation (disable_signup = true). Set back to false immediately if sign-ups or anonymous sign-ins are ever re-enabled. */
+    const PF_EXPORT_ENABLED = true;
 
     const PREF_KEY = 'sk8lytz_forensicz_v1';
     const PAGE_SIZE = 200;
