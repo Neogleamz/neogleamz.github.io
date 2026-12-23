@@ -472,7 +472,15 @@ window.applyDifferentialHighlighting = async function(payload, table, conflictSt
     if (!payload || payload.length === 0 || !table) return payload;
     
     let conflictKeys = conflictStr ? conflictStr.split(',').map(s=>s.trim()) : [];
-    if (table === 'sales_ledger' && conflictKeys.length === 0) conflictKeys = ['order_id', 'storefront_sku'];
+    if (table === 'sales_ledger' && conflictKeys.length === 0) {
+        if (payload.some(r => r.id !== undefined && r.id !== null && r.id !== '')) {
+            conflictKeys = ['id'];
+        } else if (payload.some(r => r.line_item_id !== undefined && r.line_item_id !== null && r.line_item_id !== '')) {
+            conflictKeys = ['order_id', 'line_item_id'];
+        } else {
+            conflictKeys = ['order_id', 'storefront_sku'];
+        }
+    }
     if (table === 'raw_orders' && conflictKeys.length === 0) conflictKeys = ['di_item_id'];
     if (table === 'raw_parcel_summary' && conflictKeys.length === 0) conflictKeys = ['parcel_no'];
     if (table === 'raw_parcel_items' && conflictKeys.length === 0) conflictKeys = ['parcel_no', 'di_item_id'];

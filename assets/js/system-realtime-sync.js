@@ -41,7 +41,7 @@
             if (name === 'refreshPrintQueue') return typeof window.refreshPrintQueue === 'function' ? window.refreshPrintQueue : null;
             if (name === 'fetchWorkOrders') return typeof window.fetchWorkOrders === 'function' ? window.fetchWorkOrders : null;
             if (name === 'fetchInventoryData') return typeof window.fetchInventoryData === 'function' ? window.fetchInventoryData : null;
-            if (name === 'fetchSalesData') return typeof window.fetchSalesData === 'function' ? window.fetchSalesData : null;
+            if (name === 'loadData' || name === 'fetchSalesData') return typeof window.loadData === 'function' ? () => window.loadData(true) : null;
 
             if (name === 'renderSalesTable') return typeof window.renderSalesTable === 'function' ? window.renderSalesTable : null;
             if (name === 'renderAliasManager') return typeof window.renderAliasManager === 'function' ? window.renderAliasManager : null;
@@ -271,7 +271,7 @@
                 if (idx !== -1) {
                     salesDB.splice(idx, 1);
                 } else {
-                    queueRender('fetchSalesData');
+                    queueRender('loadData');
                 }
             }
             queueRender('renderSalesTable');

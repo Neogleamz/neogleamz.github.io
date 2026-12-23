@@ -14,19 +14,38 @@ async function hashPII(rawStr: any) {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
+const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+function base64ToUint8Array(base64: string): Uint8Array | null {
+    try {
+        const binaryStr = atob(base64);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+            bytes[i] = binaryStr.charCodeAt(i);
+        }
+        return bytes;
+    } catch {
+        return null;
+    }
+}
+
 async function verifyShopifyWebhook(rawBuffer: ArrayBuffer, hmacHeader: string, secret: string) {
     if (!secret || !hmacHeader) return false;
+    const sigBytes = base64ToUint8Array(hmacHeader);
+    if (!sigBytes) return false;
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
         'raw',
         encoder.encode(secret),
         { name: 'HMAC', hash: 'SHA-256' },
         false,
-        ['sign', 'verify']
+        ['verify']
     );
-    const signature = await crypto.subtle.sign('HMAC', key, rawBuffer);
-    const base64Signature = btoa(String.fromCharCode(...new Uint8Array(signature)));
-    return base64Signature === hmacHeader;
+    return await crypto.subtle.verify('HMAC', key, sigBytes, rawBuffer);
 }
 // GRAPHQL Fetch completely removed due to Shopify Dev Dashboard API constraints.
 // System strictly relies on Webhook pushed payloads.
@@ -38,8 +57,11 @@ const isUuid = (s: any) =>
     typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
 serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
   if (req.method !== 'POST') {
-    return new Response('Method not allowed', { status: 405 })
+    return new Response('Method not allowed', { status: 405, headers: corsHeaders })
   }
 
   const hmacHeader = req.headers.get('x-shopify-hmac-sha256');
@@ -52,27 +74,57 @@ serve(async (req: Request) => {
   try {
     const rawBuffer = await req.arrayBuffer();
     const rawBody = new TextDecoder().decode(rawBuffer);
-    const payload = JSON.parse(rawBody)
+    let payload = JSON.parse(rawBody)
 
     // Initialize Supabase Admin Client
     const supabase = createClient(supabaseUrl, supabaseKey)
 
     if (payload.action === 'replay' && payload.shopify_event_id) {
-        // UI MANUALLY TRIGGERED REPLAY (Bypass HMAC, fetch from DB)
-        activeEventId = payload.shopify_event_id;
+        // UI MANUALLY TRIGGERED REPLAY — require authenticated admin JWT
+        const authHeader = req.headers.get('authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(JSON.stringify({ error: 'Unauthorized: Missing bearer token' }), {
+                status: 401,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+        const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+        if (userErr || !userData?.user) {
+            return new Response(JSON.stringify({ error: 'Unauthorized: Invalid session token' }), {
+                status: 401,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+        const { data: profile, error: profErr } = await supabase
+            .from('user_profiles')
+            .select('role')
+            .eq('user_id', userData.user.id)
+            .single();
+        if (profErr || profile?.role !== 'admin') {
+            return new Response(JSON.stringify({ error: 'Forbidden: Admin role required' }), {
+                status: 403,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+
+        activeEventId = String(payload.shopify_event_id);
         const { data: logEntry } = await supabase.from('shopify_webhook_logs').select('*').eq('shopify_event_id', activeEventId).single();
-        if (!logEntry) return new Response(JSON.stringify({ error: 'Log not found' }), { status: 404 });
+        if (!logEntry) {
+            return new Response(JSON.stringify({ error: 'Log not found' }), {
+                status: 404,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
         
-        Object.assign(payload, logEntry.payload);
-        topic = logEntry.topic || topic;
-        
-        delete payload.action;
-        delete payload.shopify_event_id;
+        // Strictly replace caller payload & topic with stored DB record (prevent field injection)
+        payload = structuredClone(logEntry.payload);
+        topic = logEntry.topic || null;
     } else {
         // NATIVE WEBHOOK INGESTION
         if (!hmacHeader || !await verifyShopifyWebhook(rawBuffer, hmacHeader, shopifySecret || '')) {
             console.error("HMAC Verification Failed! Unauthorized access attempt.");
-            return new Response('Unauthorized', { status: 401 });
+            return new Response('Unauthorized', { status: 401, headers: corsHeaders });
         }
 
         activeEventId = shopifyEventId || `custom-${Date.now()}`;
@@ -82,7 +134,32 @@ serve(async (req: Request) => {
             payload: payload,
             status: 'pending'
         });
-        if (logErr && logErr.code !== '23505') console.error('Failed to log webhook', logErr);
+        if (logErr) {
+            if (logErr.code === '23505') {
+                // Short-circuit duplicate webhook deliveries already processed or actively in-flight
+                const { data: existingLog } = await supabase
+                    .from('shopify_webhook_logs')
+                    .select('status, created_at')
+                    .eq('shopify_event_id', activeEventId)
+                    .single();
+                const ageMs = existingLog?.created_at
+                    ? (Date.now() - new Date(existingLog.created_at).getTime())
+                    : Infinity;
+                if (existingLog && (existingLog.status === 'processed' || (existingLog.status === 'pending' && ageMs < 120_000))) {
+                    return new Response(JSON.stringify({ success: true, deduplicated: true }), {
+                        status: 200,
+                        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                    });
+                }
+                // Stale pending or failed delivery: reclaim for retry
+                await supabase
+                    .from('shopify_webhook_logs')
+                    .update({ status: 'pending' })
+                    .eq('shopify_event_id', activeEventId);
+            } else {
+                console.error('Failed to log webhook', logErr);
+            }
+        }
     }
 
     // TOPIC ROUTER: If it's a product update/create, securely ingest the barcode
@@ -117,19 +194,55 @@ serve(async (req: Request) => {
                 console.error("Failed to sync product variants:", err);
             });
         }
-        return new Response(JSON.stringify({ success: true, mode: 'product_update' }), { status: 200 });
+        if (activeEventId) {
+            await supabase.from('shopify_webhook_logs').update({ status: 'processed' }).eq('shopify_event_id', activeEventId);
+        }
+        return new Response(JSON.stringify({ success: true, mode: 'product_update' }), {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
     }
 
     // TOPIC ROUTER: If it's a pure fulfillment create, handle lightweight tracking update
     if (topic === 'fulfillments/create') {
-        const tracking_number = payload.tracking_numbers?.[0] || null;
+        const tracking_number = payload.tracking_numbers?.[0] || payload.tracking_number || null;
         const carrier_name = payload.tracking_company || null;
-        if (tracking_number) {
-            await supabase.from('sales_ledger')
-                .update({ tracking_number, carrier_name, fulfillment_status: 'fulfilled' })
-                .eq('linked_order_id', String(payload.order_id));
+        const updateFields: Record<string, any> = { fulfillment_status: 'fulfilled' };
+        if (tracking_number) updateFields.tracking_number = tracking_number;
+        if (carrier_name) updateFields.carrier_name = carrier_name;
+
+        const fulfilledLineItemIds = Array.isArray(payload.line_items)
+            ? payload.line_items
+                .map((li: any) => (li?.id !== null && li?.id !== undefined && String(li.id).trim() !== '') ? String(li.id).trim() : null)
+                .filter(Boolean)
+            : [];
+
+        if (tracking_number || carrier_name) {
+            if (fulfilledLineItemIds.length > 0) {
+                const { data: updatedRows } = await supabase.from('sales_ledger')
+                    .update(updateFields)
+                    .eq('linked_order_id', String(payload.order_id))
+                    .in('line_item_id', fulfilledLineItemIds)
+                    .select('id');
+                // Fallback for legacy rows whose line_item_id is NULL
+                if (!updatedRows || updatedRows.length === 0) {
+                    await supabase.from('sales_ledger')
+                        .update(updateFields)
+                        .eq('linked_order_id', String(payload.order_id));
+                }
+            } else {
+                await supabase.from('sales_ledger')
+                    .update(updateFields)
+                    .eq('linked_order_id', String(payload.order_id));
+            }
         }
-        return new Response(JSON.stringify({ success: true, mode: 'fulfillment_update' }), { status: 200 });
+        if (activeEventId) {
+            await supabase.from('shopify_webhook_logs').update({ status: 'processed' }).eq('shopify_event_id', activeEventId);
+        }
+        return new Response(JSON.stringify({ success: true, mode: 'fulfillment_update' }), {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
     }
 
     // Default to full Order parsing
@@ -303,8 +416,10 @@ serve(async (req: Request) => {
           const qty = parseInt(item.quantity) || 1;
           const price = parseFloat(item.price) || 0;
 
-          const lineItemId = String(item.id);
-          const refundedQty = refundedLineItems[lineItemId] || 0;
+          const lineItemId = (item.id !== null && item.id !== undefined && String(item.id).trim() !== '')
+              ? String(item.id).trim()
+              : null;
+          const refundedQty = lineItemId ? (refundedLineItems[lineItemId] || 0) : 0;
           const netQty = Math.max(0, qty - refundedQty);
           // isReturned = this line item was fully returned/refunded (no net units remain)
           // qty_sold stays as the original qty (1) — the TYPE label explains the situation
@@ -473,104 +588,141 @@ serve(async (req: Request) => {
         });
       }
 
-    // 3. Inject to Database (Upsert Logic)
-    const { data: existingRecords } = await supabase
-      .from('sales_ledger')
-      .select('*')
-      .eq('order_id', orderIdStr);
+    // 3. Inject to Database (Race-Safe Upsert Loop with Monotonic Merge)
+    const MAX_ATTEMPTS = 3;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const { data: existingRecords } = await supabase
+        .from('sales_ledger')
+        .select('*')
+        .eq('order_id', orderIdStr);
 
-    const insertRows: any[] = [];
-    const updatePromises: any[] = [];
+      const insertRows: any[] = [];
+      const updatePromises: any[] = [];
 
-    ledgerRows.forEach(row => {
-      const existing = existingRecords?.find((e: any) => 
-        String(e.order_id) === String(row.order_id) && 
-        (e.line_item_id ? String(e.line_item_id) === String(row.line_item_id) : String(e.storefront_sku) === String(row.storefront_sku))
-      );
-      if (existing && existing.id) {
-        
-        // Carry forward existing manually injected values that the webhook does not natively receive.
-        // If cogs_at_sale is currently 0 in the DB, adopt the newly computed COGS from the webhook.
-        const dbShippingCost = parseFloat(existing.actual_shipping_cost) || 0;
-        const dbCogs = parseFloat(existing.cogs_at_sale) || row.cogs_at_sale || 0;
-        
-        // Recalculate Net Profit and Actual Payout preserving the database's existing cost data.
-        // For returned rows: net = -(cogs) - (return label cost), reflecting the true cost of the warranty/return.
-        // For active rows: standard formula including all order-level aggregates.
-        const isReturnedRow = String(existing.transaction_type || '').startsWith('Refunded -');
-        const updatedNetProfit = isReturnedRow
+      ledgerRows.forEach(baseRow => {
+        const row = { ...baseRow };
+        const existing = existingRecords?.find((e: any) =>
+          String(e.order_id) === String(row.order_id) &&
+          (e.line_item_id && row.line_item_id
+            ? String(e.line_item_id) === String(row.line_item_id)
+            : String(e.storefront_sku) === String(row.storefront_sku))
+        );
+
+        if (existing && existing.id) {
+          // Adopt newly provided Shopify Label: tag shipping cost (> 0), otherwise preserve
+          // manually entered or Billing CSV actual_shipping_cost from the DB.
+          const dbShippingCost = row.actual_shipping_cost > 0
+            ? row.actual_shipping_cost
+            : (parseFloat(existing.actual_shipping_cost) || 0);
+          const dbCogs = parseFloat(existing.cogs_at_sale) || row.cogs_at_sale || 0;
+
+          // Recalculate Net Profit and Actual Payout preserving the database's cost data.
+          const isReturnedRow = String(existing.transaction_type || '').startsWith('Refunded -') ||
+            String(row.transaction_type || '').startsWith('Refunded -');
+          const updatedNetProfit = isReturnedRow
             ? -(dbCogs) - (dbShippingCost)
             : row.subtotal + row.shipping + row.taxes - row.discount_amount - row.transaction_fees - dbShippingCost - dbCogs;
-        const updatedPayout = isReturnedRow ? 0 : (row.total - row.transaction_fees);
-        
-        row.actual_shipping_cost = dbShippingCost;
-        row.cogs_at_sale = dbCogs;
-        row.net_profit = updatedNetProfit;
-        row.actual_payout = updatedPayout;
+          const updatedPayout = isReturnedRow ? 0 : (row.total - row.transaction_fees);
 
-        const updatePayload = { ...row };
-        delete updatePayload.id;
-        delete updatePayload.created_at;
-        
-        // Prevent wiping fulfillment data if it was already injected
-        if (updatePayload.tracking_number === null && existing.tracking_number !== null) delete updatePayload.tracking_number;
-        if (updatePayload.carrier_name === null && existing.carrier_name !== null) delete updatePayload.carrier_name;
+          row.actual_shipping_cost = dbShippingCost;
+          row.cogs_at_sale = dbCogs;
+          row.net_profit = updatedNetProfit;
+          row.actual_payout = updatedPayout;
 
-        // Preserve manually-set transaction_type — if the user has already labeled this row
-        // (e.g. 'Warranty', 'Post-ship exchange') directly in Orderz, never overwrite it via webhook replay.
-        if (existing.transaction_type && existing.transaction_type !== 'Standard' && existing.transaction_type !== 'Refunded - Restocked') {
+          const updatePayload = { ...row };
+          delete updatePayload.id;
+          delete updatePayload.created_at;
+
+          // Monotonic guards: never regress tracking, carrier, or fulfillment status from an out-of-order webhook
+          if (updatePayload.tracking_number === null && existing.tracking_number !== null) delete updatePayload.tracking_number;
+          if (updatePayload.carrier_name === null && existing.carrier_name !== null) delete updatePayload.carrier_name;
+          if (
+            String(existing.fulfillment_status || '').toLowerCase() === 'fulfilled' &&
+            String(updatePayload.fulfillment_status || '').toLowerCase() !== 'fulfilled'
+          ) {
+            delete updatePayload.fulfillment_status;
+          }
+          if (
+            String(existing.lineitem_fulfillment_status || '').toLowerCase() === 'fulfilled' &&
+            String(updatePayload.lineitem_fulfillment_status || '').toLowerCase() !== 'fulfilled'
+          ) {
+            delete updatePayload.lineitem_fulfillment_status;
+          }
+
+          // Preserve manually-set transaction_type (e.g. 'Warranty', 'Post-ship exchange')
+          if (
+            existing.transaction_type &&
+            existing.transaction_type !== 'Standard' &&
+            existing.transaction_type !== 'Sale' &&
+            existing.transaction_type !== 'Refunded - Restocked'
+          ) {
             delete updatePayload.transaction_type;
+          }
+
+          updatePromises.push(supabase.from('sales_ledger').update(updatePayload).eq('id', existing.id));
+        } else {
+          insertRows.push(row);
         }
-
-        updatePromises.push(supabase.from('sales_ledger').update(updatePayload).eq('id', existing.id));
-      } else {
-        insertRows.push(row);
-      }
-    });
-
-    // Ghost Row Detection: Identify items physically removed from the order in Shopify
-    const existingToCancel = existingRecords?.filter((e: any) => 
-      !ledgerRows.some(r => 
-        String(r.order_id) === String(e.order_id) && 
-        (e.line_item_id ? String(r.line_item_id) === String(e.line_item_id) : String(r.storefront_sku) === String(e.storefront_sku))
-      )
-    );
-
-    if (existingToCancel && existingToCancel.length > 0) {
-      existingToCancel.forEach((ghost: any) => {
-        updatePromises.push(
-          supabase.from('sales_ledger')
-            .update({ 
-              transaction_type: 'Cancelled', 
-              net_profit: 0, 
-              actual_payout: 0,
-              cogs_at_sale: 0,
-              actual_shipping_cost: 0
-            })
-            .eq('id', ghost.id)
-        );
       });
-    }
 
-    if (insertRows.length > 0) {
-      const { error: insertErr } = await supabase.from('sales_ledger').insert(insertRows);
-      if (insertErr) {
-        console.error("Insert Error", insertErr);
-        // Mark the log as failed (not left stranded at 'pending') so the failure is visible.
-        if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
-        return new Response(JSON.stringify({ error: insertErr.message }), { status: 500 });
-      }
-    }
+      // Ghost Row Detection: Identify items physically removed from the order in Shopify
+      const existingToCancel = existingRecords?.filter((e: any) =>
+        !ledgerRows.some(r =>
+          String(r.order_id) === String(e.order_id) &&
+          (e.line_item_id && r.line_item_id
+            ? String(r.line_item_id) === String(e.line_item_id)
+            : String(r.storefront_sku) === String(e.storefront_sku))
+        )
+      );
 
-    if (updatePromises.length > 0) {
-      const results = await Promise.all(updatePromises);
-      const firstError = results.find(r => r.error);
-      if (firstError && firstError.error) {
-        console.error("Update Error", firstError.error);
-        // Mark the log as failed (not left stranded at 'pending') so the failure is visible.
-        if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
-        return new Response(JSON.stringify({ error: firstError.error.message }), { status: 500 });
+      if (existingToCancel && existingToCancel.length > 0) {
+        existingToCancel.forEach((ghost: any) => {
+          updatePromises.push(
+            supabase.from('sales_ledger')
+              .update({
+                transaction_type: 'Cancelled',
+                net_profit: 0,
+                actual_payout: 0,
+                cogs_at_sale: 0,
+                actual_shipping_cost: 0
+              })
+              .eq('id', ghost.id)
+          );
+        });
       }
+
+      if (insertRows.length > 0) {
+        const { error: insertErr } = await supabase.from('sales_ledger').insert(insertRows);
+        if (insertErr) {
+          if (insertErr.code === '23505' && attempt < MAX_ATTEMPTS - 1) {
+            // Concurrent webhook won the race via idx_sales_ledger_order_line_item_unique;
+            // re-read existing rows on next attempt and converge cleanly via UPDATE.
+            console.warn(`[shopify-webhook] Unique constraint 23505 for ${orderIdStr} (attempt ${attempt + 1}/${MAX_ATTEMPTS}) — retrying merge.`);
+            continue;
+          }
+          console.error("Insert Error", insertErr);
+          if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
+          return new Response(JSON.stringify({ error: insertErr.message }), {
+            status: 500,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+      }
+
+      if (updatePromises.length > 0) {
+        const results = await Promise.all(updatePromises);
+        const firstError = results.find(r => r.error);
+        if (firstError && firstError.error) {
+          console.error("Update Error", firstError.error);
+          if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
+          return new Response(JSON.stringify({ error: firstError.error.message }), {
+            status: 500,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+      }
+
+      break;
     }
     
     // Await all background storefront alias upserts
@@ -588,7 +740,7 @@ serve(async (req: Request) => {
     }
 
     return new Response(JSON.stringify({ success: true, count: ledgerRows.length }), {
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       status: 200
     })
 
@@ -598,6 +750,9 @@ serve(async (req: Request) => {
         const supabase = createClient(supabaseUrl, supabaseKey)
         await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
     }
-    return new Response(JSON.stringify({ error: err.message }), { status: 400 })
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 400,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    })
   }
 })

@@ -4,7 +4,7 @@
  * @property {any} setting_value
  * @property {string|null} description
  */
-/* global sysLog, prompt, loadParserConfig, setSysProgress, DOMParser, XLSX, FileReader, loadParcelConfig, executeWithButtonAction, setMasterStatus, loadData, showToast, loadSalesLedger, TextDecoder */
+/* global sysLog, prompt, loadParserConfig, setSysProgress, DOMParser, XLSX, FileReader, loadParcelConfig, executeWithButtonAction, setMasterStatus, loadData, showToast, TextDecoder */
 /* eslint-disable no-unused-vars */
 // --- 12. PARSERS & FILE SYNC ---
 function setModuleStatus(id, m, t) { try{let e=document.getElementById(id); e.innerText=m; e.className=`mod-status ${t}`;}catch(x){ console.error(x); } }
@@ -2522,7 +2522,7 @@ window.change_handleShopifyBillingUpload = async function(e) {
                 billingTrace(`Payload matrix cleanly routed directly to Global Data Modal.`, false);
                 setSysProgress(100, 'success');
                 let testImportContext = {
-                    resObj: { table: 'sales_ledger', conflict: 'order_id, storefront_sku', count: updatesToApply.length, data: updatesToApply },
+                    resObj: { table: 'sales_ledger', conflict: 'id', count: updatesToApply.length, data: updatesToApply },
                     isTestMode: true
                 };
                 if (typeof window.openSandboxModal === 'function') {
@@ -2565,7 +2565,7 @@ window.change_handleShopifyBillingUpload = async function(e) {
                     billingTrace(`💰 Total shipping cost mapped to Ledger: $${totalCost.toFixed(2)}`);
                     billingTrace("COMPLETED ALL PROCEDURES. Synchronized data to live database objects.");
                     setTimeout(() => showToast(`✅ Success! ${updatesToApply.length} shipping costs structurally updated.`), 10);
-                    if (typeof loadSalesLedger === 'function') loadSalesLedger(); // refresh sales board dynamically
+                    if (typeof window.loadData === 'function') window.loadData(true); // refresh sales board dynamically
                 }
             };
             

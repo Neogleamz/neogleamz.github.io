@@ -40,6 +40,38 @@ serve(async (req) => {
         if (!SHOPIFY_CLIENT_ID || !SHOPIFY_CLIENT_SECRET) {
             throw new Error("Missing Shopify credentials in Edge Function environment.");
         }
+        if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+            throw new Error("Missing Supabase credentials in Edge Function environment.");
+        }
+
+        // Admin JWT authorization gate — prevent non-admin app users from invoking Shopify sync
+        const authHeader = req.headers.get('authorization') || '';
+        const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!jwt) {
+            return new Response(JSON.stringify({ error: 'Unauthorized: Missing bearer token' }), {
+                status: 401,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+        const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+        const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(jwt);
+        if (userErr || !userData?.user) {
+            return new Response(JSON.stringify({ error: 'Unauthorized: Invalid session token' }), {
+                status: 401,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+        const { data: profile, error: profErr } = await supabaseAdmin
+            .from('user_profiles')
+            .select('role')
+            .eq('user_id', userData.user.id)
+            .single();
+        if (profErr || profile?.role !== 'admin') {
+            return new Response(JSON.stringify({ error: 'Forbidden: Admin role required' }), {
+                status: 403,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
 
         // Authenticate with Shopify
         console.log(`[SHOPIFY SYNC] Authenticating with Shopify...`);
@@ -172,8 +204,8 @@ serve(async (req) => {
         }
 
         console.log(`[FORCE SYNC] Fetching ID for order: #${order_id.replace('#', '')}`);
-        const cleanOrderId = order_id.toString().replace('#', '');
-        const listRes = await fetch(`https://${SHOPIFY_DOMAIN}/admin/api/2024-01/orders.json?status=any&name=${cleanOrderId}`, {
+        const cleanOrderId = order_id.toString().replace('#', '').trim();
+        const listRes = await fetch(`https://${SHOPIFY_DOMAIN}/admin/api/2024-01/orders.json?status=any&name=${encodeURIComponent(cleanOrderId)}`, {
             headers: { 'X-Shopify-Access-Token': token }
         });
         const listData = await listRes.json();
@@ -197,11 +229,13 @@ serve(async (req) => {
         console.log(`[FORCE SYNC] Proxying payload to native shopify-webhook Edge Function...`);
         const webhookUrl = `${SUPABASE_URL}/functions/v1/shopify-webhook`;
         
+        const deterministicEventId = `force-sync-${internalOrderId}-${orderData.order?.updated_at || Date.now()}`;
         const proxyRes = await fetch(webhookUrl, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'x-shopify-topic': 'orders/create',
+                'x-shopify-topic': 'orders/updated',
+                'x-shopify-webhook-id': deterministicEventId,
                 'x-shopify-hmac-sha256': hmac
             },
             body: rawPayload
