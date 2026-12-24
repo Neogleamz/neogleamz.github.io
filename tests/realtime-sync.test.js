@@ -409,6 +409,8 @@ describe('channel lifecycle (mock client)', () => {
         expect(count(winAdd, 'online')).toBe(1);
         expect(count(winAdd, 'offline')).toBe(1);
         expect(count(winAdd, 'pageshow')).toBe(1);
+        expect(count(winAdd, 'neogleamz:ledger-load-failed')).toBe(1);
+        expect(count(winAdd, 'neogleamz:ledger-loaded')).toBe(1);
         expect(client.auth.onAuthStateChange).toHaveBeenCalledTimes(1);
         // A second eval of the file in the same page is refused (no duplicate listeners).
         window.eval(SRC);
@@ -608,5 +610,319 @@ describe('channel lifecycle (mock client)', () => {
         await settle(2000);
         expect(window.refreshSalesLedger).toHaveBeenCalledTimes(1);
         expect(window.refreshSalesLedger.mock.calls[0][0].reason).toBe('orderz-open');
+    });
+
+    // ------------------------------------------------------------ item 1: DELETE-miss refetches
+    describe('item 1: cache-miss DELETE refetches point at real functions', () => {
+        test('source no longer mentions the dead names, and every queued name has a getGlobal branch', () => {
+            expect(SRC).not.toContain('teFetchTaskEngineData');
+            expect(SRC).not.toContain('fetchWorkOrders');
+            expect(SRC).not.toContain('fetchInventoryData');
+            const getGlobalSrc = SRC.slice(SRC.indexOf('const getGlobal ='), SRC.indexOf('if (typeof supabaseClient'));
+            const queued = Array.from(SRC.matchAll(/queueRender\('([A-Za-z0-9_]+)'\)/g)).map(m => m[1]);
+            const repaintBlock = SRC.match(/SALES_REPAINT_FNS = Object\.freeze\(\[([\s\S]*?)\]\)/)[1];
+            const repaint = Array.from(repaintBlock.matchAll(/'([A-Za-z0-9_]+)'/g)).map(m => m[1]);
+            expect(repaint.length).toBeGreaterThan(5);
+            const missing = Array.from(new Set([...queued, ...repaint])).filter(n => !getGlobalSrc.includes(`name === '${n}'`));
+            expect(missing).toEqual([]);
+        });
+
+        test('taskz DELETE of an unknown id reloads the task data once (two quick events merge); a known id does not', async () => {
+            await boot();
+            window.taskEngineDB = { taskz: [{ id: 't1' }], cyclez: [], projectz: [], teams: [], comments: [], activity: [], tagz: [] };
+            window.teFetchAllData = jest.fn();
+            window.teRenderTaskGrid = jest.fn();
+            const cb = latest().handlers[0].cb;
+            cb({ table: 'taskz', eventType: 'DELETE', new: {}, old: { id: 'ghost' } });
+            cb({ table: 'taskz', eventType: 'DELETE', new: {}, old: { id: 'ghost' } });
+            await settle(200);
+            expect(window.teFetchAllData).toHaveBeenCalledTimes(1);
+
+            window.teFetchAllData.mockClear();
+            cb({ table: 'taskz', eventType: 'DELETE', new: {}, old: { id: 't1' } });
+            await settle(200);
+            expect(window.taskEngineDB.taskz).toHaveLength(0);
+            expect(window.teFetchAllData).not.toHaveBeenCalled();
+            delete window.teFetchAllData;
+            delete window.teRenderTaskGrid;
+        });
+
+        test('work_orders DELETE of an unknown id reloads via loadData(true); a known id splices and does not', async () => {
+            await boot();
+            window.workOrdersDB = [{ wo_id: 'w1' }];
+            const cb = latest().handlers[0].cb;
+            cb({ table: 'work_orders', eventType: 'DELETE', new: {}, old: { wo_id: 'ghost' } });
+            await settle(200);
+            expect(window.loadData).toHaveBeenCalledTimes(1);
+            expect(window.loadData).toHaveBeenCalledWith(true);
+
+            window.loadData.mockClear();
+            cb({ table: 'work_orders', eventType: 'DELETE', new: {}, old: { wo_id: 'w1' } });
+            await settle(200);
+            expect(window.workOrdersDB).toHaveLength(0);
+            expect(window.loadData).not.toHaveBeenCalled();
+            delete window.workOrdersDB;
+        });
+    });
+
+    // ------------------------------------------------------------ item 2: task comments / activity cache keys
+    describe('item 2: task_comments and task_activity use the comments / activity cache keys', () => {
+        let cb;
+        beforeEach(async () => {
+            await boot();
+            window.taskEngineDB = { taskz: [], cyclez: [], projectz: [], teams: [], comments: [], activity: [], tagz: [] };
+            window.teRenderTaskGrid = jest.fn();
+            cb = latest().handlers[0].cb;
+        });
+        afterEach(() => {
+            delete window.taskEngineDB;
+            delete window.teRenderTaskGrid;
+        });
+
+        test('comments: INSERT prepends, no task_comments key, no double, UPDATE replaces, DELETE removes, grid repaints', async () => {
+            window.taskEngineDB.comments.push({ id: 'c0', task_id: 't1', text: 'old' });
+            cb({ table: 'task_comments', eventType: 'INSERT', new: { id: 'c1', task_id: 't1', text: 'hi' }, old: {} });
+            cb({ table: 'task_comments', eventType: 'INSERT', new: { id: 'c1', task_id: 't1', text: 'hi' }, old: {} });
+            expect(window.taskEngineDB.comments.map(r => r.id)).toEqual(['c1', 'c0']);
+            expect(window.taskEngineDB.task_comments).toBeUndefined();
+            cb({ table: 'task_comments', eventType: 'UPDATE', new: { id: 'c1', task_id: 't1', text: 'edited' }, old: {} });
+            expect(window.taskEngineDB.comments[0].text).toBe('edited');
+            cb({ table: 'task_comments', eventType: 'DELETE', new: {}, old: { id: 'c1' } });
+            expect(window.taskEngineDB.comments.map(r => r.id)).toEqual(['c0']);
+            await settle(60);
+            expect(window.teRenderTaskGrid).toHaveBeenCalled();
+        });
+
+        test('activity: INSERT lands in activity; an id-less local row of the same task and text is adopted, not duplicated', () => {
+            const local = { task_id: 't1', actor_type: 'me', action_text: 'Status changed to Done', timestamp: 'x' };
+            window.taskEngineDB.activity.push(local);
+            cb({ table: 'task_activity', eventType: 'INSERT', new: { id: 'a1', task_id: 't1', action_text: 'Status changed to Done', timestamp: 'x' }, old: {} });
+            expect(window.taskEngineDB.activity).toHaveLength(1);
+            expect(window.taskEngineDB.activity[0].id).toBe('a1');
+            expect(window.taskEngineDB.task_activity).toBeUndefined();
+            // The same echo again, and different text, behave normally.
+            cb({ table: 'task_activity', eventType: 'INSERT', new: { id: 'a1', task_id: 't1', action_text: 'Status changed to Done' }, old: {} });
+            expect(window.taskEngineDB.activity).toHaveLength(1);
+            cb({ table: 'task_activity', eventType: 'INSERT', new: { id: 'a2', task_id: 't1', action_text: 'Status changed to Open' }, old: {} });
+            expect(window.taskEngineDB.activity.map(r => r.id)).toEqual(['a2', 'a1']);
+        });
+
+        test('taskz INSERT still appends; an unknown table is ignored', () => {
+            window.taskEngineDB.taskz.push({ id: 'a' });
+            cb({ table: 'taskz', eventType: 'INSERT', new: { id: 'b' }, old: {} });
+            expect(window.taskEngineDB.taskz.map(r => r.id)).toEqual(['a', 'b']);
+            expect(() => cb({ table: 'constructor', eventType: 'INSERT', new: { id: 'z' }, old: {} })).not.toThrow();
+            expect(window.taskEngineDB.constructor).toBe(Object);
+        });
+    });
+
+    // ------------------------------------------------------------ item 7: debounced render safety net
+    test('item 7: a throwing debounced render is contained and does not block the next one', async () => {
+        await boot();
+        window.renderSalesTable = jest.fn(() => { throw new Error('x'); });
+        N._queueRender('renderSalesTable');
+        N._queueRender('updateHubStats');
+        await expect(settle(100)).resolves.toBeUndefined();
+        expect(window.renderSalesTable).toHaveBeenCalledTimes(1);
+        expect(window.updateHubStats).toHaveBeenCalledTimes(1);
+        expect(console.error).toHaveBeenCalled();
+    });
+
+    // ------------------------------------------------------------ item 5: sign-out discards queued work
+    describe('item 5: sign-out clears queued repaints, timers and state', () => {
+        test('a deferred (focus-guarded) render never fires after sign-out and the blur listener is removed', async () => {
+            await boot();
+            latest().statusCb('SUBSCRIBED');
+            const s1 = document.getElementById('s1');
+            const removeSpy = jest.spyOn(s1, 'removeEventListener');
+            s1.focus();
+            N._queueRender('renderSalesTable');
+            N._queueRender('loadData');
+            expect(N._debug().pendingRenders).toBe(2);
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            expect(N._debug().pendingRenders).toBe(0);
+            expect(removeSpy.mock.calls.some(c => c[0] === 'blur')).toBe(true);
+            await settle(30000);
+            expect(window.renderSalesTable).not.toHaveBeenCalled();
+            expect(window.loadData).not.toHaveBeenCalled();
+        });
+
+        test('a debounced (unfocused) render pending at sign-out does not fire', async () => {
+            await boot();
+            latest().statusCb('SUBSCRIBED');
+            N._queueRender('renderSalesTable');
+            client._session = null;
+            client._authCb('SIGNED_OUT', null);
+            await jest.advanceTimersByTimeAsync(1);
+            await settle(200);
+            expect(window.renderSalesTable).not.toHaveBeenCalled();
+        });
+
+        test('queueRender is a no-op while signed out', async () => {
+            await boot(null);
+            N._queueRender('renderSalesTable');
+            await settle(200);
+            expect(window.renderSalesTable).not.toHaveBeenCalled();
+            expect(N._debug().pendingRenders).toBe(0);
+        });
+
+        test('a reconnect retry pending at sign-out never builds a channel', async () => {
+            await boot();
+            latest().statusCb('CHANNEL_ERROR');
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            const built = client.channel.mock.calls.length;
+            await settle(60000);
+            expect(client.channel).toHaveBeenCalledTimes(built);
+        });
+
+        test('catch-up failure state does not leak into the next login', async () => {
+            await boot();
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: false, error: new Error('network') });
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            expect(label().getAttribute('data-state')).toBe('error');
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: true, changed: false });
+            client._session = { access_token: TOKEN_A };
+            await fireAuth('SIGNED_IN', { access_token: TOKEN_A });
+            latest().statusCb('SUBSCRIBED');
+            expect(label().getAttribute('data-state')).toBe('connected');
+        });
+    });
+
+    // ------------------------------------------------------------ item 6: stale catch-up result after logout
+    describe('item 6: an in-flight catch-up finishing after sign-out is ignored', () => {
+        function pendingLedger() {
+            let resolve;
+            window.refreshSalesLedger = jest.fn(() => new Promise(r => { resolve = r; }));
+            return (v) => resolve(v);
+        }
+
+        test('failure result after sign-out: label stays hidden, no retry', async () => {
+            await boot();
+            const resolve = pendingLedger();
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000); // catch-up now in flight
+            expect(window.refreshSalesLedger).toHaveBeenCalledTimes(1);
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            resolve({ ok: false, error: new Error('anon fetch') });
+            await settle(60000);
+            expect(label().hidden).toBe(true);
+            expect(label().getAttribute('data-state')).toBe('hidden');
+            expect(window.refreshSalesLedger).toHaveBeenCalledTimes(1);
+        });
+
+        test('success result after sign-out: no repaint, no full reload', async () => {
+            await boot();
+            const resolve = pendingLedger();
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            resolve({ ok: true, changed: true, added: 1, removed: 0 });
+            await settle(60000);
+            expect(window.renderSalesTable).not.toHaveBeenCalled();
+            expect(window.loadData).not.toHaveBeenCalled();
+            expect(label().hidden).toBe(true);
+        });
+
+        test('sign out and straight back in: the old run\'s failure does not mark the new session', async () => {
+            await boot();
+            const resolve = pendingLedger();
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            client._session = { access_token: TOKEN_A };
+            await fireAuth('SIGNED_IN', { access_token: TOKEN_A });
+            latest().statusCb('SUBSCRIBED');
+            resolve({ ok: false, error: new Error('old session') });
+            await settle(100);
+            expect(label().getAttribute('data-state')).toBe('connected');
+        });
+
+        test('a late CHANNEL_ERROR after sign-out does not un-hide the label', async () => {
+            await boot();
+            const ch = latest();
+            ch.statusCb('SUBSCRIBED');
+            client._session = null;
+            client._authCb('SIGNED_OUT', null);
+            await jest.advanceTimersByTimeAsync(1); // SIGNED_OUT handled; async teardown not finished
+            ch.statusCb('CHANNEL_ERROR', new Error('late'));
+            await settle(60000);
+            expect(label().hidden).toBe(true);
+            expect(label().getAttribute('data-state')).toBe('hidden');
+        });
+    });
+
+    // ------------------------------------------------------------ item 3: loadData failure on the label
+    describe('item 3: loadData failure is shown on the live-sync label', () => {
+        const fail = () => window.dispatchEvent(new window.CustomEvent('neogleamz:ledger-load-failed', { detail: { reason: 'load-data' } }));
+        const ok = () => window.dispatchEvent(new window.CustomEvent('neogleamz:ledger-loaded'));
+
+        test('failed shows the fixed loadError text; a later good load returns to connected', async () => {
+            await boot();
+            latest().statusCb('SUBSCRIBED');
+            fail();
+            expect(label().getAttribute('data-state')).toBe('loadError');
+            expect(label().textContent).toBe(T().loadError.text);
+            expect(T().loadError.text).toBe("Couldn't load the latest data. Showing what was loaded earlier. Reload the page to try again.");
+            expect(label().children).toHaveLength(0);
+            expect(label().className).toBe('status-bar mod-error');
+            ok();
+            expect(label().getAttribute('data-state')).toBe('connected');
+            expect(label().textContent).toBe('Live');
+        });
+
+        test('signed out: the event does not un-hide the label', async () => {
+            await boot(null);
+            fail();
+            expect(label().hidden).toBe(true);
+            expect(label().getAttribute('data-state')).toBe('hidden');
+        });
+
+        test('precedence: catch-up failure beats loadError; a reconnecting channel shows reconnecting, then loadError once SUBSCRIBED', async () => {
+            await boot();
+            latest().statusCb('SUBSCRIBED');
+            fail();
+            latest().statusCb('CHANNEL_ERROR');
+            expect(label().getAttribute('data-state')).toBe('reconnecting');
+            await settle(1100);
+            latest().statusCb('SUBSCRIBED');
+            expect(label().getAttribute('data-state')).toBe('loadError');
+            await settle(2000);
+
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: false, error: new Error('network') });
+            document.dispatchEvent(new window.Event('visibilitychange'));
+            await settle(15000);
+            expect(label().getAttribute('data-state')).toBe('error');
+        });
+
+        test('the failure flag is cleared by sign-out', async () => {
+            await boot();
+            latest().statusCb('SUBSCRIBED');
+            fail();
+            client._session = null;
+            await fireAuth('SIGNED_OUT', null);
+            client._session = { access_token: TOKEN_A };
+            await fireAuth('SIGNED_IN', { access_token: TOKEN_A });
+            latest().statusCb('SUBSCRIBED');
+            expect(label().getAttribute('data-state')).toBe('connected');
+        });
+
+        test('loadData (index.html) dispatches both events with fixed codes and returns { ok }', () => {
+            const body = INDEX_HTML.slice(INDEX_HTML.indexOf('async function loadData('), INDEX_HTML.indexOf('function switchTab('));
+            expect(body).toContain("'neogleamz:ledger-loaded'");
+            expect(body).toContain("'neogleamz:ledger-load-failed'");
+            expect(body).toMatch(/return \{ ok: true \}/);
+            expect(body).toMatch(/return \{ ok: false \}/);
+            const failDispatch = body.match(/neogleamz:ledger-load-failed'[^;]*;/)[0];
+            expect(failDispatch).toContain("reason: 'load-data'");
+            expect(failDispatch).not.toMatch(/err|message/);
+        });
     });
 });

@@ -105,6 +105,86 @@ describe('ORDERZ renders the newest ledger rows (H2 ruled out)', () => {
     });
 });
 
+describe('ORDERZ shows a visible notice when the table cannot be redrawn (item 4)', () => {
+    const NOTICE = 'This table could not be refreshed. Showing the last good version. Reload the page to try again.';
+    const wrapEl = () => document.getElementById('salesTableWrap');
+    const notices = () => wrapEl().querySelectorAll('[data-render-error]');
+    let forceFail;
+
+    beforeEach(() => {
+        window.sysLog.mockClear();
+        document.getElementById('salesTableWrap').innerHTML = '';
+    });
+    afterEach(() => { if (forceFail) { forceFail.mockRestore(); forceFail = null; } });
+
+    const failForensics = () => {
+        forceFail = jest.spyOn(window, 'runForensicAccounting').mockImplementation(() => { throw new Error('forced-fixture-failure'); });
+    };
+
+    test('a failing render keeps the old table, adds exactly one fixed-text notice and never shows the error text', () => {
+        window.salesDB = [...newestRows(), ...olderRows()];
+        renderSalesTable();
+        expect(notices()).toHaveLength(0);
+        expect(wrapEl().textContent).toContain('#1082');
+
+        failForensics();
+        expect(() => renderSalesTable()).not.toThrow();
+        expect(wrapEl().textContent).toContain('#1082');
+        expect(wrapEl().textContent).toContain('#1070');
+        expect(notices()).toHaveLength(1);
+        const note = notices()[0];
+        expect(note.textContent).toBe(NOTICE);
+        expect(note.children).toHaveLength(0);
+        expect(note.getAttribute('role')).toBe('status');
+        expect(wrapEl().firstElementChild).toBe(note);
+        expect(wrapEl().textContent).not.toContain('forced-fixture-failure');
+        expect(window.sysLog.mock.calls.some(c => String(c[0]).includes('Sales table render error'))).toBe(true);
+
+        // A second failing render does not stack notices.
+        renderSalesTable();
+        expect(notices()).toHaveLength(1);
+        expect(wrapEl().textContent).toContain('#1082');
+    });
+
+    test('the next good render removes the notice', () => {
+        window.salesDB = [...newestRows(), ...olderRows()];
+        renderSalesTable();
+        failForensics();
+        renderSalesTable();
+        expect(notices()).toHaveLength(1);
+        forceFail.mockRestore();
+        forceFail = null;
+        renderSalesTable();
+        expect(notices()).toHaveLength(0);
+        expect(wrapEl().textContent).toContain('#1082');
+    });
+
+    test('a first-render failure (empty wrap) shows only the notice and does not throw', () => {
+        window.salesDB = [...newestRows()];
+        failForensics();
+        expect(() => renderSalesTable()).not.toThrow();
+        expect(notices()).toHaveLength(1);
+        expect(wrapEl().querySelector('table')).toBeNull();
+    });
+
+    test('a failing render leaves the working sort-header listeners alive (controller not aborted)', () => {
+        window.salesDB = [...newestRows(), ...olderRows()];
+        renderSalesTable();
+        const controller = window.salesRenderEventController;
+        failForensics();
+        renderSalesTable();
+        expect(window.salesRenderEventController).toBe(controller);
+        expect(window.salesRenderEventController.signal.aborted).toBe(false);
+    });
+
+    test('the notice is built without innerHTML (source guard)', () => {
+        const src = read('assets/js/sales-module.js');
+        const fn = src.slice(src.indexOf('function showSalesTableRenderError('), src.indexOf('window.openSandboxForOrder'));
+        expect(fn).toContain('textContent');
+        expect(fn).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|e\.message/);
+    });
+});
+
 describe('window.refreshSalesLedger (sales-only catch-up)', () => {
     function seedLoaded(rows) {
         window.salesDB = rows;

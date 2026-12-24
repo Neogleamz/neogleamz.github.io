@@ -812,10 +812,6 @@ function sortSales(c) { if(isResizing) return; currentSalesSort = { column: c, d
 
 function renderSalesTable() {
     try {
-    if (window.salesRenderEventController) window.salesRenderEventController.abort();
-    window.salesRenderEventController = new AbortController();
-    const signal = window.salesRenderEventController.signal;
-
     let wrap = document.getElementById('salesTableWrap');
     if(!wrap) return;
 
@@ -947,8 +943,14 @@ function renderSalesTable() {
         });
     }
 
+        // Swap the sort-header listener controller only now, right before the old headers are replaced: a render
+        // that threw earlier keeps the old table AND its working sort listeners.
+        if (window.salesRenderEventController) window.salesRenderEventController.abort();
+        window.salesRenderEventController = new AbortController();
+        const signal = window.salesRenderEventController.signal;
+
         wrap.innerHTML = window.safeHTML(h + `</tbody></table>`);
-        
+
         wrap.querySelectorAll('th[data-sortcol]').forEach(th => {
             th.addEventListener('click', () => {
                 let col = th.getAttribute('data-sortcol');
@@ -957,7 +959,27 @@ function renderSalesTable() {
         });
 
         if(typeof applyTableInteractivity === 'function') applyTableInteractivity('salesTableWrap');
-    } catch(e) { sysLog('Sales table render error: ' + e.message, true); }
+    } catch(e) {
+        sysLog('Sales table render error: ' + e.message, true);
+        showSalesTableRenderError();
+    }
+}
+
+// Visible fallback when renderSalesTable throws: the last good table stays, a fixed-text notice sits above it.
+// The next successful render replaces the whole wrap content, which removes the notice. Never shows error text.
+function showSalesTableRenderError() {
+    try {
+        const wrap = document.getElementById('salesTableWrap');
+        if (!wrap) return;
+        Array.from(wrap.children).forEach(n => { if (n.hasAttribute('data-render-error')) n.remove(); });
+        const note = document.createElement('div');
+        note.className = 'empty-state';
+        note.setAttribute('data-render-error', 'orderz');
+        note.setAttribute('role', 'status');
+        note.style.cssText = 'color:#b91c1c; border-color:#ef4444; font-style:normal; text-align:left;';
+        note.textContent = 'This table could not be refreshed. Showing the last good version. Reload the page to try again.';
+        wrap.prepend(note);
+    } catch (_e) { /* the error handler must never throw */ }
 }
 
 window.openSandboxForOrder = function(orderId) {
