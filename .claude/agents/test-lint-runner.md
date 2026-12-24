@@ -18,6 +18,8 @@ Return:
 - **Warnings in changed files:** list each as `file:line rule`. For all other files, only count warnings by rule.
 - Overall: `PASS` only if tests are green AND eslint has 0 errors; otherwise `FAIL`.
 
+Never redirect or write output to a file named `nul` (on Windows it creates a real file in the repo root); read stdout instead, or write under `scratch/`.
+
 Do not interpret or fix. Just run and report the receipts.
 
 ### Out-of-scope findings (for ledger capture)
