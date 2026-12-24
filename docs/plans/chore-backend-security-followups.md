@@ -58,6 +58,7 @@ Batch 1 (3 code files + 1 docs file; one implementer for the three code files be
 - `supabase/functions/shopify-force-sync/index.ts` (edit)
 - `tests/edge-function-security.test.js` (edit: update the ordering and replay assertions that this change intentionally moves, add the new checks)
 - `docs/plans/chore-backend-security-hardening_ROLLBACK.sql` (edit: add a header comment only; no statement changes)
+- `docs/plans/chore-backend-security-followups_ROLLBACK.sql` (new at ship time: Batch 1 redeploy note; no SQL)
 
 After validation, in a separate `chore(ledger)` commit (not a parallel code agent): `tools/SK8Lytz_App_Master_Reference.md` (Edge Functions section: routing rule for signed vs admin requests, generic-error rule, request-data format rule).
 
