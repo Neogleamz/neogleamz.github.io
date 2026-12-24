@@ -113,9 +113,13 @@ describe('normalizeBillingCharges', () => {
 });
 
 // ---------- plan builder ----------
-const L = (id, order_id, cost = 0) => ({ id, order_id, actual_shipping_cost: cost });
+const L = (id, order_id, cost = 0, src = null) => ({ id, order_id, actual_shipping_cost: cost, postage_source: src });
 const norm = (charges, extra = {}) => ({ charges, rejected: [], skippedNoOrder: [], ...extra });
 const C = (rowNum, orderId, cents) => ({ rowNum, orderId, cents });
+/** Update object as the plan emits it (Batch 2: plus the new and old postage source). */
+const U = (id, order_id, cost, old, src, oldSrc) => ({
+    id, order_id, actual_shipping_cost: cost, old_shipping_cost: old, postage_source: src, old_postage_source: oldSrc
+});
 
 describe('buildBillingImportPlan', () => {
     test('one label per row; extra labels pooled into the first row; rows without a label zeroed', () => {
@@ -124,10 +128,10 @@ describe('buildBillingImportPlan', () => {
             [L('b', '#100', 9.99), L('a', '#100', 0), L('c', '#200', 1), L('d', '#200', 2), L('e', '#300', 5)]
         );
         expect(plan.updates).toEqual([
-            { id: 'a', order_id: '#100', actual_shipping_cost: 5.75, old_shipping_cost: 0 },   // 4.55 + pooled 1.20
-            { id: 'b', order_id: '#100', actual_shipping_cost: 3, old_shipping_cost: 9.99 },
-            { id: 'c', order_id: '#200', actual_shipping_cost: 7, old_shipping_cost: 1 },
-            { id: 'd', order_id: '#200', actual_shipping_cost: 0, old_shipping_cost: 2 }       // zeroed sibling
+            U('a', '#100', 5.75, 0, 'billing_csv', null),   // 4.55 + pooled 1.20
+            U('b', '#100', 3, 9.99, 'billing_csv', null),
+            U('c', '#200', 7, 1, 'billing_csv', null),
+            U('d', '#200', 0, 2, null, null)                 // zeroed sibling: legacy null source kept
         ]);
         expect(plan.totalCents).toBe(1575);
         expect(plan.matchedOrders).toBe(2);
@@ -139,13 +143,79 @@ describe('buildBillingImportPlan', () => {
         expect(plan.updates.some(u => u.id === 'e')).toBe(false);
     });
 
-    test('F-B: only rows that receive a cost > 0 are source-stamp candidates; zeroed siblings are not', () => {
+    test('F-B: only rows that receive a cost > 0 are stamped billing_csv; sourceStampIds equals exactly those rows', () => {
         const plan = window.buildBillingImportPlan(norm([C(2, '#200', 700)]), [L('c', '#200'), L('d', '#200', 2)]);
         expect(plan.sourceStampIds).toEqual(['c']);
         expect(plan.updates.find(u => u.id === 'd').actual_shipping_cost).toBe(0);
-        // Batch 1: no update object carries a postage_source key.
-        expect(plan.updates.every(u => !('postage_source' in u))).toBe(true);
-        expect(Object.keys(plan.updates[0]).sort()).toEqual(['actual_shipping_cost', 'id', 'old_shipping_cost', 'order_id']);
+        // Batch 2: every update object carries the new and the old source.
+        expect(Object.keys(plan.updates[0]).sort()).toEqual(['actual_shipping_cost', 'id', 'old_postage_source', 'old_shipping_cost', 'order_id', 'postage_source']);
+        expect(plan.updates.find(u => u.id === 'c')).toMatchObject({ postage_source: 'billing_csv', old_postage_source: null });
+        expect(plan.updates.find(u => u.id === 'd')).toMatchObject({ postage_source: null, old_postage_source: null });
+        expect(plan.updates.filter(u => u.postage_source === 'billing_csv').map(u => u.id)).toEqual(plan.sourceStampIds);
+        expect(plan.updates.filter(u => u.actual_shipping_cost > 0).map(u => u.id)).toEqual(plan.sourceStampIds);
+    });
+
+    test.each([
+        ['label_tag', null], ['billing_csv', null], ['not_required', 'not_required'], [null, null]
+    ])('a zeroed sibling with old source %p ends with %p', (oldSrc, expected) => {
+        const plan = window.buildBillingImportPlan(norm([C(2, '#200', 700)]), [L('c', '#200', 0), L('d', '#200', 0, oldSrc)]);
+        expect(plan.updates.find(u => u.id === 'd')).toEqual(U('d', '#200', 0, 0, expected, oldSrc));
+    });
+
+    test.each([['manual'], ['etsy_statement'], ['something_new']])('an order holding %p postage is skipped WHOLE and reported', (src) => {
+        const plan = window.buildBillingImportPlan(
+            norm([C(2, '#100', 455), C(3, '#200', 700), C(4, '#200', 100)]),
+            [L('a', '#100'), L('b', '#200', 0, null), L('c', '#200', 6.5, src)]   // mixed-source order #200
+        );
+        expect(plan.protectedSkipped).toEqual([{ orderId: '#200', cents: 800, source: src }]);
+        expect(plan.updates.map(u => u.id)).toEqual(['a']);   // no partial write of #200
+        expect(plan.sourceStampIds).toEqual(['a']);
+        expect(plan.matchedOrders).toBe(1);
+        expect(plan.totalCents).toBe(455);
+    });
+
+    test('a protected source with cost 0 does not block the import', () => {
+        const plan = window.buildBillingImportPlan(norm([C(2, '#100', 455)]), [L('a', '#100', 0, 'manual')]);
+        expect(plan.protectedSkipped).toEqual([]);
+        expect(plan.updates).toEqual([U('a', '#100', 4.55, 0, 'billing_csv', 'manual')]);
+    });
+
+    test('legacy null, label_tag, billing_csv and not_required orders are overwritten (the CSV is the authority)', () => {
+        const plan = window.buildBillingImportPlan(
+            norm([C(2, '#1', 500), C(3, '#2', 500), C(4, '#3', 500), C(5, '#4', 500)]),
+            [L('a', '#1', 9, null), L('b', '#2', 9, 'label_tag'), L('c', '#3', 9, 'billing_csv'), L('d', '#4', 0, 'not_required')]
+        );
+        expect(plan.protectedSkipped).toEqual([]);
+        expect(plan.updates).toEqual([
+            U('a', '#1', 5, 9, 'billing_csv', null),
+            U('b', '#2', 5, 9, 'billing_csv', 'label_tag'),
+            U('c', '#3', 5, 9, 'billing_csv', 'billing_csv'),
+            U('d', '#4', 5, 0, 'billing_csv', 'not_required')
+        ]);
+        expect(plan.notRequiredOverridden).toBe(1);
+        expect(plan.matchedOrders).toBe(4);
+        expect(plan.totalCents).toBe(2000);
+    });
+
+    test('every written source is billing_csv, null, or the unchanged old value', () => {
+        const ledger = [
+            L('a', '#1', 9, 'label_tag'), L('b', '#1', 4, 'label_tag'), L('c', '#1', 0, 'not_required'),
+            L('d', '#2', 0, 'billing_csv'), L('e', '#2', 3, 'billing_csv'), L('f', '#3', 2, null), L('g', '#3', 0, null)
+        ];
+        const plan = window.buildBillingImportPlan(norm([C(2, '#1', 100), C(3, '#2', 100), C(4, '#3', 100)]), ledger);
+        plan.updates.forEach(u => {
+            expect(u.postage_source === 'billing_csv' || u.postage_source === null || u.postage_source === u.old_postage_source).toBe(true);
+            if (u.actual_shipping_cost > 0) expect(u.postage_source).toBe('billing_csv');
+            else expect(u.postage_source).not.toBe('billing_csv');
+        });
+    });
+
+    test('unchangedCount needs both cost AND source unchanged', () => {
+        // cost already equal but source still label_tag: the row is a real change (stamp billing_csv)
+        const plan = window.buildBillingImportPlan(norm([C(2, '#1', 455)]), [L('a', '#1', 4.55, 'label_tag')]);
+        expect(plan.unchangedCount).toBe(0);
+        const again = window.buildBillingImportPlan(norm([C(2, '#1', 455)]), [L('a', '#1', 4.55, 'billing_csv')]);
+        expect(again.unchangedCount).toBe(1);
     });
 
     test('unmatched CSV orders are always reported, even when other orders match', () => {
@@ -166,15 +236,20 @@ describe('buildBillingImportPlan', () => {
 
     test('deterministic and idempotent: any CSV or ledger order gives the same plan; a re-import is all "unchanged"', () => {
         const charges = [C(2, '#100', 455), C(3, '#100', 300), C(4, '#100', 120), C(5, '#200', 700), C(6, '#30', 250)];
-        const ledger = [L('b', '#100'), L('a', '#100'), L('c', '#200'), L('d', '#200'), L('f', '#30')];
-        const ref = window.buildBillingImportPlan(norm(charges), ledger);
-        const reversed = window.buildBillingImportPlan(norm(charges.slice().reverse()), ledger.slice().reverse());
+        const ledger = [L('b', '#100', 0, 'label_tag'), L('a', '#100'), L('c', '#200'), L('d', '#200', 2.5, 'label_tag'), L('f', '#30', 0, 'not_required'), L('g', '#40', 1, 'manual')];
+        const ref = window.buildBillingImportPlan(norm(charges.concat([C(7, '#40', 900)])), ledger);
+        const reversed = window.buildBillingImportPlan(norm(charges.concat([C(7, '#40', 900)]).reverse()), ledger.slice().reverse());
         expect(reversed).toEqual(ref);
         expect(ref.updates.map(u => u.order_id)).toEqual(['#30', '#100', '#100', '#200', '#200']); // numeric order-id order
-        // Apply the plan, then import the same CSV again: identical plan, every row already equal.
-        const applied = ledger.map(r => ({ ...r, actual_shipping_cost: ref.updates.find(u => u.id === r.id).actual_shipping_cost }));
-        const again = window.buildBillingImportPlan(norm(charges), applied);
-        expect(again.updates.map(u => [u.id, u.actual_shipping_cost])).toEqual(ref.updates.map(u => [u.id, u.actual_shipping_cost]));
+        expect(ref.protectedSkipped).toEqual([{ orderId: '#40', cents: 900, source: 'manual' }]);
+        // Apply the plan (cost AND source), then import the same CSV again: identical plan, all unchanged.
+        const applied = ledger.map(r => {
+            const u = ref.updates.find(x => x.id === r.id);
+            return u ? { ...r, actual_shipping_cost: u.actual_shipping_cost, postage_source: u.postage_source } : r;
+        });
+        const again = window.buildBillingImportPlan(norm(charges.concat([C(7, '#40', 900)])), applied);
+        expect(again.updates.map(u => [u.id, u.actual_shipping_cost, u.postage_source])).toEqual(ref.updates.map(u => [u.id, u.actual_shipping_cost, u.postage_source]));
+        expect(again.updates.every(u => u.postage_source === u.old_postage_source)).toBe(true);
         expect(again.unchangedCount).toBe(again.updates.length);
     });
 
@@ -233,7 +308,7 @@ describe('fetchBillingLedgerRows (chunked .in() + keyset pages)', () => {
         expect(res.data).toHaveLength(5000);
         expect(new Set(res.data.map(r => r.id)).size).toBe(5000);
         expect(client.calls.every(c => c.table === 'sales_ledger' && c.ordered && c.inCol === 'order_id' && c.inList.length <= 100)).toBe(true);
-        expect(client.calls.every(c => c.cols === 'id, order_id, actual_shipping_cost')).toBe(true); // no postage_source before G1
+        expect(client.calls.every(c => c.cols === 'id, order_id, actual_shipping_cost, postage_source')).toBe(true); // Batch 2: reads the source
         expect(new Set(client.calls.map(c => c.inList.join('|'))).size).toBe(25);
     });
 
@@ -279,20 +354,28 @@ describe('dry run and rollback CSV', () => {
         expect(plan.updates.map(u => u.actual_shipping_cost)).toEqual([4.55, 0]);
         expect(writes).toEqual([]);
         expect(client.calls.every(c => typeof c.cols === 'string')).toBe(true);
+        // The Sandbox preview columns hold only enum strings or null in the source fields.
+        const allowed = [null, 'label_tag', 'billing_csv', 'manual', 'etsy_statement', 'not_required'];
+        plan.updates.forEach(u => {
+            expect(allowed).toContain(u.postage_source);
+            expect(allowed).toContain(u.old_postage_source);
+        });
     });
 
-    test('rollback CSV: fixed header, no hash columns, formula prefixes neutralized, exact money', () => {
+    test('rollback CSV: fixed header, no hash columns, formula prefixes neutralized, exact money, old/new source', () => {
         const csv = window.buildBillingRollbackCsv([
-            { id: '=cmd|"/c calc"!A1', order_id: '#1055', actual_shipping_cost: 4.55, old_shipping_cost: 0 },
-            { id: 'abc', order_id: '+SUM(A1)', actual_shipping_cost: 0, old_shipping_cost: 9.99, customer_email_hash: 'zzz' },
-            { id: '\tTAB', order_id: '@x', actual_shipping_cost: 1.005, old_shipping_cost: 2 }
+            { id: '=cmd|"/c calc"!A1', order_id: '#1055', actual_shipping_cost: 4.55, old_shipping_cost: 0, postage_source: 'billing_csv', old_postage_source: null },
+            { id: 'abc', order_id: '+SUM(A1)', actual_shipping_cost: 0, old_shipping_cost: 9.99, customer_email_hash: 'zzz', postage_source: null, old_postage_source: 'label_tag' },
+            { id: '\tTAB', order_id: '@x', actual_shipping_cost: 1.005, old_shipping_cost: 2, postage_source: '=HYPERLINK("x")', old_postage_source: '-1' }
         ]);
         const lines = csv.split('\r\n');
-        expect(lines[0]).toBe('"id","order_id","old_actual_shipping_cost","new_actual_shipping_cost"');
+        // The two source columns are appended: the first four positions never move.
+        expect(lines[0]).toBe('"id","order_id","old_actual_shipping_cost","new_actual_shipping_cost","old_postage_source","new_postage_source"');
         expect(csv).not.toMatch(/hash|zzz/i);
-        expect(lines[1]).toBe('"\'=cmd|""/c calc""!A1","#1055",0.00,4.55');
-        expect(lines[2]).toBe('"abc","\'+SUM(A1)",9.99,0.00');
-        expect(lines[3]).toBe('"\'\tTAB","\'@x",2.00,1.01');
+        expect(lines[1]).toBe('"\'=cmd|""/c calc""!A1","#1055",0.00,4.55,"","billing_csv"');
+        expect(lines[2]).toBe('"abc","\'+SUM(A1)",9.99,0.00,"label_tag",""');
+        // source cells are quote-guarded like every other text cell
+        expect(lines[3]).toBe('"\'\tTAB","\'@x",2.00,1.01,"\'-1","\'=HYPERLINK(""x"")"');
         expect(window.buildBillingRollbackCsv([])).toBe(lines[0]);
     });
 });
@@ -312,10 +395,13 @@ describe('importer source guards (system-tools-module.js)', () => {
         });
     });
 
-    test('no parseFloat, no var, no postage_source write, no inline handlers, no ternary safeHTML', () => {
+    test('no parseFloat, no var, postage_source written only in the one commit update, no inline handlers, no ternary safeHTML', () => {
         expect(block).not.toMatch(/parseFloat\(/);
         expect(block).not.toMatch(/\bvar\s/);
-        expect(block).not.toMatch(/postage_source\s*:/);
+        // Batch 2: the only postage_source write is the commit update, echoing the plan's value.
+        const writes = block.match(/postage_source\s*(?::|=(?!=))/g) || [];
+        expect(writes).toHaveLength(1);
+        expect(block).toContain('.update({ actual_shipping_cost: updateObj.actual_shipping_cost, postage_source: updateObj.postage_source })');
         expect(block).not.toMatch(/<[^>]*\son\w+\s*=/i); // no inline handler in any HTML string
         expect(block).not.toMatch(/window\.safeHTML\s*\?/);
         expect(block).not.toMatch(/Bypassing Supabase Connection/);

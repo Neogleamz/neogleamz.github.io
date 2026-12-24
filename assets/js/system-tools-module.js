@@ -2414,7 +2414,7 @@ function billingTraceList(items, toLine, isErr) {
     if (items.length > BILLING_TRACE_LIST_MAX) billingTrace(`   ...and ${items.length - BILLING_TRACE_LIST_MAX} more`, isErr);
 }
 
-/** Downloads the rollback CSV (id, order_id, old and new cost) through a Blob URL, then revokes it. */
+/** Downloads the rollback CSV (id, order_id, old and new cost, old and new source) through a Blob URL, then revokes it. */
 function downloadBillingRollbackCsv(updates) {
     const csv = window.buildBillingRollbackCsv(updates);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -2513,14 +2513,27 @@ window.change_handleShopifyBillingUpload = async function(e) {
                 billingTraceList(plan.unmatchedInLedger, u => `${u.orderId}: $${(u.cents / 100).toFixed(2)} across ${u.labels} label(s)`, true);
             }
 
+            // Orders whose postage was entered by hand or from a marketplace statement are skipped whole
+            // (owner Q-B2-2). Clear their postage_source by SQL to re-open one for import.
+            if (plan.protectedSkipped.length > 0) {
+                billingTrace(`⚠ ${plan.protectedSkipped.length} order(s) skipped: their postage is protected (entered by hand or from a statement). Nothing written for them:`, true);
+                billingTraceList(plan.protectedSkipped, p => `${p.orderId}: CSV $${(p.cents / 100).toFixed(2)} not applied (source: ${p.source})`, true);
+            }
+
             if (updatesToApply.length === 0) {
-                alert("Extracted shipping costs did not match any historical orders in the current Ledger.");
-                billingTrace("Extracted shipping costs did not match any historical orders in the current Ledger.", true);
+                const msg = plan.protectedSkipped.length > 0 && plan.matchedOrders === 0
+                    ? `Every matched order holds protected postage (entered by hand or from a statement). Nothing to write. Protected orders skipped: ${plan.protectedSkipped.length}.`
+                    : "Extracted shipping costs did not match any historical orders in the current Ledger.";
+                alert(msg);
+                billingTrace(msg, true);
                 setSysProgress(100, 'success');
                 return;
             }
 
-            billingTrace(`Plan: ${plan.matchedOrders} order(s) matched | ${updatesToApply.length} ledger row(s) to set (${plan.unchangedCount} already equal) | ${plan.rejected.length} rejected | ${plan.unmatchedInLedger.length} not in ledger | total label cost $${(plan.totalCents / 100).toFixed(2)}`);
+            billingTrace(`Plan: ${plan.matchedOrders} order(s) matched | ${updatesToApply.length} ledger row(s) to set (${plan.unchangedCount} already equal) | ${plan.sourceStampIds.length} row(s) will be marked as Billing CSV | ${plan.protectedSkipped.length} protected order(s) skipped | ${plan.rejected.length} rejected | ${plan.unmatchedInLedger.length} not in ledger | total label cost $${(plan.totalCents / 100).toFixed(2)}`);
+            if (plan.notRequiredOverridden > 0) {
+                billingTrace(`⚠ ${plan.notRequiredOverridden} "no label needed" marker(s) overridden: the CSV shows a label was bought for those orders.`, true);
+            }
 
             setSysProgress(80, 'working');
 
@@ -2550,17 +2563,18 @@ window.change_handleShopifyBillingUpload = async function(e) {
                 count: updatesToApply.length,
                 resObj: { table: 'sales_ledger', count: updatesToApply.length, data: updatesToApply },
                 customCommitFn: async function() {
-                    // Rollback file first: old cost per row, downloaded BEFORE the first write.
+                    // Rollback file first: old cost and source per row, downloaded BEFORE the first write.
                     downloadBillingRollbackCsv(updatesToApply);
-                    billingTrace(`💾 Rollback CSV downloaded (${updatesToApply.length} rows, old and new cost per row).`);
+                    billingTrace(`💾 Rollback CSV downloaded (${updatesToApply.length} rows, old and new cost and source per row).`);
                     billingTrace(`▶ Execution Phase: Updating database securely...`, false);
                     let successCount = 0;
                     let writtenCents = 0;
                     for (let updateObj of updatesToApply) {
-                        // Batch 1: cost only. postage_source is NOT written until migration 20261224010000 is applied (gate G1).
+                        // The only client write of the postage source column: 'billing_csv' on rows that receive a cost,
+                        // null on a zeroed tag/CSV sibling, otherwise the old value (window.buildBillingImportPlan).
                         const { error } = await supabaseClient
                             .from('sales_ledger')
-                            .update({ actual_shipping_cost: updateObj.actual_shipping_cost })
+                            .update({ actual_shipping_cost: updateObj.actual_shipping_cost, postage_source: updateObj.postage_source })
                             .eq('id', updateObj.id);
 
                         if (error) {

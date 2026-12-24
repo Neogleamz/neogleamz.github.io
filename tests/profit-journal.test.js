@@ -15,12 +15,14 @@ const MODULE_SRC = read('assets/js/profit-forensicz-module.js');
 const INDEX_HTML = read('index.html');
 const DELEGATOR_SRC = read('assets/js/system-event-delegator.js');
 const PF_BLOCK = INDEX_HTML.slice(INDEX_HTML.indexOf('<!-- PF:BEGIN -->'), INDEX_HTML.indexOf('<!-- PF:END -->') + '<!-- PF:END -->'.length);
+// The REAL STATZ hub label-cost row (B4f), taken from index.html so the markup itself is under test.
+const HUB_LABEL_ROW = (INDEX_HTML.match(/<div class="kpi-row" id="statStatzLabelRow"[^>]*>[\s\S]*?<\/div>/) || [''])[0];
 
 const LIVE_COST = { A: 20.00, B: 10.00, C: 25.00 };
 let PF;
 
 beforeAll(() => {
-    document.body.innerHTML = PF_BLOCK + '<div id="salesTableWrap"></div><div id="statStatzRev">--</div><div id="statStatzNet">--</div><div id="statStatzRoi">--</div><div id="statStatzAvgProf">--</div><div id="statStatzRawExp">--</div><div id="statOrderzTotal"></div><div id="statOrderzUnits"></div><div id="statOrderzShopify"></div><div id="statOrderzAon"></div><div id="statOrderzBurden"></div>';
+    document.body.innerHTML = PF_BLOCK + '<div id="salesTableWrap"></div><div id="statStatzRev">--</div><div id="statStatzNet">--</div><div id="statStatzRoi">--</div><div id="statStatzAvgProf">--</div><div id="statStatzRawExp">--</div><div id="statOrderzTotal"></div><div id="statOrderzUnits"></div><div id="statOrderzShopify"></div><div id="statOrderzAon"></div><div id="statOrderzBurden"></div>' + HUB_LABEL_ROW;
     window.sysLog = jest.fn();
     window.currentSalesSort = { column: 'd', direction: 'desc' };
     require('../assets/js/neogleamz-engine.js');
@@ -1292,5 +1294,153 @@ describe('openKPIReport routing and printKPIReport head fix', () => {
         expect(window.showToast).toHaveBeenCalled();
         window.open = realOpen;
         delete window.showToast;
+    });
+});
+
+// ---------- B4f: label-cost aging (plan feat-label-cost-source-2.md section 6) ----------
+describe('Label-cost aging: recurrence guard (B4f)', () => {
+    const costed = (id, date, over) => line({ order_id: id, actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: date, ...over });
+    const bare = (id, date, over) => line({ order_id: id, actual_sale_price: 60, total: 60, actual_shipping_cost: 0, cogs_at_sale: 15, sale_date: date, ...over });
+    const J = (rows) => PF.buildProfitJournal(processRows(rows));
+    const LAPSED = () => [costed('#A', '2026-03-01'), bare('#B', '2026-03-10'), bare('#C', '2026-03-20')];
+    const hubRow = () => document.getElementById('statStatzLabelRow');
+    const hubNote = () => document.getElementById('statStatzLabelNote');
+    /** Real path: renderSalesTable -> neogleamz:processed-sales -> idle build -> painter. */
+    function publish(raw) {
+        window.salesDB = raw;
+        window.__renderSalesTableForTest();
+        jest.advanceTimersByTime(2500);
+    }
+
+    beforeEach(() => { jest.useFakeTimers(); });
+    afterEach(() => { jest.runOnlyPendingTimers(); jest.useRealTimers(); });
+
+    test('lapsed: newest costed order date, and the shipped orders since without a label cost', () => {
+        expect(PF.labelCostAging(J(LAPSED()))).toEqual({ state: 'lapsed', lastDate: '2026-03-01', missingSince: 2, missingTotal: 2 });
+    });
+
+    test('never: no order has a label cost on file', () => {
+        expect(PF.labelCostAging(J([bare('#B', '2026-03-10'), bare('#C', '2026-03-20')]))).toEqual({ state: 'never', lastDate: '', missingSince: 2, missingTotal: 2 });
+    });
+
+    test('gaps only: missing orders exist but all are older than the newest costed order', () => {
+        expect(PF.labelCostAging(J([bare('#B', '2026-02-01'), costed('#A', '2026-03-01')]))).toEqual({ state: 'gaps', lastDate: '2026-03-01', missingSince: 0, missingTotal: 1 });
+    });
+
+    test('clear: every shipped order has a label cost', () => {
+        expect(PF.labelCostAging(J([costed('#A', '2026-03-01'), costed('#B', '2026-03-05')]))).toEqual({ state: 'clear', lastDate: '2026-03-05', missingSince: 0, missingTotal: 0 });
+        expect(PF.labelCostAging(null)).toEqual({ state: 'clear', lastDate: '', missingSince: 0, missingTotal: 0 });
+    });
+
+    test('a same-day order is not "since" (strictly after)', () => {
+        expect(PF.labelCostAging(J([costed('#A', '2026-03-01'), bare('#B', '2026-03-01')]))).toMatchObject({ state: 'gaps', missingSince: 0, missingTotal: 1 });
+    });
+
+    test('an undated (or hostile-dated) costed order never sets the newest date', () => {
+        expect(PF.labelCostAging(J([costed('#A', ''), bare('#B', '2026-03-10')]))).toMatchObject({ state: 'never', lastDate: '' });
+        expect(PF.labelCostAging(J([costed('#A', '<img src=x onerror=alert(1)>'), bare('#B', '2026-03-10')]))).toMatchObject({ state: 'never', lastDate: '' });
+    });
+
+    test('not_required and unfulfilled orders never count as missing', () => {
+        expect(PF.labelCostAging(J([costed('#A', '2026-03-01'), bare('#B', '2026-03-10', { postage_source: 'not_required' })])).state).toBe('clear');
+        expect(PF.labelCostAging(J([costed('#A', '2026-03-01'), bare('#B', '2026-03-10', { fulfillment_status: 'pending', lineitem_fulfillment_status: 'pending' })])).state).toBe('clear');
+    });
+
+    test('permutation invariant, memoized per journal, and missingTotal equals summary.flagCounts.nolabel', () => {
+        const ref = PF.labelCostAging(J(LAPSED()));
+        expect(PF.labelCostAging(J(LAPSED().reverse()))).toEqual(ref);
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        const a = PF.labelCostAging(j);
+        expect(PF.labelCostAging(j)).toBe(a);
+        expect(a.missingTotal).toBe(j.summary.flagCounts.nolabel);
+        expect(a.missingTotal).toBeGreaterThan(0);
+    });
+
+    test('Red Flagz subtext wording (fixed templates, singular/plural)', () => {
+        const base = 'Postage is missing, so net is overstated';
+        expect(PF.nolabelSubtext({ state: 'lapsed', lastDate: '2026-05-26', missingSince: 38, missingTotal: 40 }))
+            .toBe(base + '. Newest order with a label cost: 2026-05-26. 38 shipped orders since have none.');
+        expect(PF.nolabelSubtext({ state: 'lapsed', lastDate: '2026-05-26', missingSince: 1, missingTotal: 1 }))
+            .toBe(base + '. Newest order with a label cost: 2026-05-26. 1 shipped order since has none.');
+        expect(PF.nolabelSubtext({ state: 'never', lastDate: '', missingSince: 3, missingTotal: 3 })).toBe(base + '. No order has a label cost on file yet.');
+        expect(PF.nolabelSubtext({ state: 'gaps', lastDate: '2026-12-10', missingSince: 0, missingTotal: 2 })).toBe(base + '. Newest order with a label cost: 2026-12-10.');
+        expect(PF.nolabelSubtext({ state: 'clear', lastDate: '', missingSince: 0, missingTotal: 0 })).toBe(base);
+        expect(PF.nolabelSubtext(null)).toBe(base);
+    });
+
+    test('Red Flagz in the open dialog shows the aging sentence; a zero count still says "None in this scope"', () => {
+        window.processedSalesDB = processRows(LAPSED());
+        window.openProfitForensicz({ lens: 'net', trigger: document.body });
+        const dlg = document.getElementById('profitForensiczModal');
+        const sub = (k) => dlg.querySelector(`.pf-rrow[data-pf-flag="${k}"] .pf-rsub`).textContent;
+        expect(sub('nolabel')).toBe('Postage is missing, so net is overstated. Newest order with a label cost: 2026-03-01. 2 shipped orders since have none.');
+        expect(sub('noreconcile')).toBe('None in this scope');
+        dlg.close();
+        window.processedSalesDB = processRows([costed('#A', '2026-03-01')]);
+        window.openProfitForensicz({ lens: 'net', trigger: document.body });
+        expect(sub('nolabel')).toBe('None in this scope');
+        dlg.close();
+    });
+
+    test('hub row markup: passive (no handler, no role, no tabindex), hidden until the first build', () => {
+        expect(HUB_LABEL_ROW).toContain('id="statStatzLabelRow"');
+        expect(HUB_LABEL_ROW).toContain('style="display:none;"');
+        expect(HUB_LABEL_ROW).toContain('<strong id="statStatzLabelNote"');
+        expect(HUB_LABEL_ROW).not.toMatch(/data-click|role=|tabindex|\son\w+=/i);
+        // It lives inside the STATZ hub card, after the COGS row.
+        const statz = INDEX_HTML.slice(INDEX_HTML.indexOf('data-click="click_showSalezPane_analyticz"'), INDEX_HTML.indexOf('data-click="click_showSalezPane_commandz"'));
+        expect(statz.indexOf('id="statStatzRawExp"')).toBeLessThan(statz.indexOf('id="statStatzLabelRow"'));
+        expect(statz.indexOf('id="statStatzLabelRow"')).toBeGreaterThan(-1);
+    });
+
+    test('hub row: lapsed and never are shown with exact text; clear and gaps are hidden (zero-refresh via processed-sales)', () => {
+        publish(LAPSED());
+        expect(hubRow().style.display).not.toBe('none');
+        expect(hubNote().textContent).toBe('2 missing since 2026-03-01');
+        expect(hubRow().getAttribute('title')).toBe('Newest order with a label cost: 2026-03-01 (order date, not the day the cost was entered). 2 shipped orders since have none.');
+
+        publish([bare('#B', '2026-03-10')]);
+        expect(hubRow().style.display).not.toBe('none');
+        expect(hubNote().textContent).toBe('None on file');
+        expect(hubRow().getAttribute('title')).toBe('No order has a label cost on file yet. 1 shipped order has none.');
+
+        publish([costed('#A', '2026-03-01')]);
+        expect(hubRow().style.display).toBe('none');
+        publish([bare('#B', '2026-02-01'), costed('#A', '2026-03-01')]);
+        expect(hubRow().style.display).toBe('none');
+        expect(hubRow().hasAttribute('title')).toBe(false);
+    });
+
+    test('hub row: textContent only; a hostile sale_date or order id never becomes markup', () => {
+        publish([costed('<img src=x onerror=alert(1)>', '<img src=x onerror=alert(2)>'), bare('#B', '2026-03-10')]);
+        expect(hubNote().textContent).toBe('None on file');
+        expect(hubRow().innerHTML).not.toMatch(/<img|onerror/);
+        expect(hubRow().querySelectorAll('img').length).toBe(0);
+    });
+
+    test('hub row error state: a failed build shows "Check unavailable" with the fixed tooltip', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const real = window.processedSalesDB;
+        window.processedSalesDB = new Proxy([], { get(t, k) { if (k === 'length') throw new Error('boom'); return Reflect.get(t, k); } });
+        window.dispatchEvent(new window.CustomEvent('neogleamz:processed-sales', { detail: { rowCount: 0, orderCount: 0 } }));
+        jest.advanceTimersByTime(2500);
+        expect(hubRow().style.display).not.toBe('none');
+        expect(hubNote().textContent).toBe('Check unavailable');
+        expect(hubRow().getAttribute('title')).toBe('The label-cost check could not run. Open PROFIT FORENSICZ for details.');
+        expect(window.sysLog).toHaveBeenCalledWith(expect.stringContaining('idle build failed: boom'), true, null, true);
+        window.processedSalesDB = real;
+        warn.mockRestore();
+        // Recovery: the next good build repaints from data.
+        publish(LAPSED());
+        expect(hubNote().textContent).toBe('2 missing since 2026-03-01');
+    });
+
+    test('the painter is null-safe when the hub elements are absent', () => {
+        const row = hubRow();
+        const parent = row.parentNode;
+        parent.removeChild(row);
+        expect(() => PF.paintLabelCostAging(J(LAPSED()), '')).not.toThrow();
+        expect(() => PF.paintLabelCostAging(null, 'boom')).not.toThrow();
+        parent.appendChild(row);
     });
 });

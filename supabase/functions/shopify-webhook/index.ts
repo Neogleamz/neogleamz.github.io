@@ -109,6 +109,93 @@ function parseLabelTagCents(tagsStr: string) {
 }
 // --- LABEL TAG PARSER (END) ---
 
+// --- LABEL POSTAGE PRECEDENCE (BEGIN) ---
+// tests/webhook-label-tags.test.js extracts and evaluates this exact block too, so keep it
+// self-contained: no imports, no outer variables, and only `: string` / `: number` / `: any`
+// annotations (each optionally `[]`), with no return types or generics.
+// Plan: docs/plans/feat-label-cost-source-2.md section 3.3 (precedence decision table).
+//
+// Postage is an ORDER-level fact (the engine sums it across rows), so it is decided once per order
+// from ALL existing rows plus the summed tag, never row by row:
+// - A row with cost > 0 whose postage_source is anything but 'label_tag' is PROTECTED from a tag:
+//   'billing_csv', 'manual', 'etsy_statement', legacy NULL (every pre-June cost), a contradictory
+//   'not_required' with a cost, and any unrecognised value (fail safe). One protected row keeps the
+//   whole order as is ('keep'); an agreeing tag never stamps a legacy row (owner Q-B2-4).
+// - Otherwise a tag > 0 is ADOPTED on the first active row as 'label_tag', and every other row that
+//   still holds an older tag cost is cleared to 0 with an explicit NULL source (no double count).
+// - No valid tag ('idle') changes nothing: removing a tag never erases a stored cost.
+// - An order with no active row cannot carry the tag, so the tag is not stored ('keep' plus a warning).
+// - Ghost rows (line removed in Shopify): a tag cost or a zero cost is cleared; a protected or legacy
+//   cost is left untouched (owner Q-B2-3).
+
+/** Stored dollars (number or numeric string) to integer cents. Comparisons never use float equality. */
+function postageCents(value: any) {
+    const dollars = parseFloat(value);
+    return Number.isFinite(dollars) ? Math.round(dollars * 100) : 0;
+}
+
+/**
+ * Decides the order-level postage outcome.
+ * @returns {{mode: 'idle'|'keep'|'adopt', clearIds: string[], warn: string}}
+ */
+function resolveOrderPostage(existingRows: any[], tagCents: number, hasFirstActive: any = true) {
+    const rows = Array.isArray(existingRows) ? existingRows : [];
+    const tag = Number.isFinite(tagCents) && tagCents > 0 ? Math.round(tagCents) : 0;
+    if (tag <= 0) return { mode: 'idle', clearIds: [], warn: '' };
+
+    const tagRowIds: string[] = [];
+    let storedCents = 0;
+    let protectedRows = 0;
+    let noLabelMarker = false;
+    rows.forEach((r: any) => {
+        if (!r) return;
+        const cents = postageCents(r.actual_shipping_cost);
+        if (!(cents > 0)) {
+            if (r.postage_source === 'not_required') noLabelMarker = true;
+            return;
+        }
+        storedCents += cents;
+        if (r.postage_source === 'label_tag') tagRowIds.push(String(r.id));
+        else protectedRows++;
+    });
+
+    if (protectedRows > 0) {
+        let warn = '';
+        if (tagRowIds.length > 0) {
+            warn = `mixed postage rows left as is (tag ${tag} cents, stored ${storedCents} cents).`;
+        } else if (tag !== storedCents) {
+            warn = `tag ${tag} cents ignored; protected stored postage ${storedCents} cents kept.`;
+        }
+        return { mode: 'keep', clearIds: [], warn };
+    }
+    if (!hasFirstActive) {
+        return { mode: 'keep', clearIds: [], warn: `tag ${tag} cents not stored: the order has no active line to carry it.` };
+    }
+    const warn = noLabelMarker ? `tag ${tag} cents adopted over a "no label needed" marker.` : '';
+    return { mode: 'adopt', clearIds: tagRowIds, warn };
+}
+
+/**
+ * The postage for one row under the order decision.
+ * source: undefined = leave the column out of the write; null = explicit clear; 'label_tag' = stamp.
+ * existingRow is null for an insert (a new line), whose kept cost is therefore 0.
+ */
+function postageForRow(decision: any, existingRow: any, isFirstActive: any, tagCents: number) {
+    const kept = existingRow ? postageCents(existingRow.actual_shipping_cost) : 0;
+    if (!decision || decision.mode !== 'adopt') return { cents: kept, source: undefined };
+    if (isFirstActive) return { cents: Math.round(tagCents), source: 'label_tag' };
+    if (existingRow && decision.clearIds.indexOf(String(existingRow.id)) !== -1) return { cents: 0, source: null };
+    return { cents: kept, source: undefined };
+}
+
+/** A ghost row's postage is cleared only when it is a tag cost or already zero (rows 19-20). */
+function ghostPostage(existingRow: any) {
+    const cents = existingRow ? postageCents(existingRow.actual_shipping_cost) : 0;
+    const source = existingRow ? existingRow.postage_source : null;
+    return { clear: !(cents > 0) || source === 'label_tag' };
+}
+// --- LABEL POSTAGE PRECEDENCE (END) ---
+
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -650,6 +737,13 @@ serve(async (req: Request) => {
         .select('*')
         .eq('order_id', orderIdStr);
 
+      // Order-level postage precedence (LABEL POSTAGE PRECEDENCE block): decided once per attempt
+      // from every existing row of the order plus the summed tag, so a tag never overwrites a
+      // protected (Billing CSV / manual / Etsy / legacy) cost and never double counts across rows.
+      const hasActiveRow = ledgerRows.some((r: any) => r.isFirstRow);
+      const postageDecision = resolveOrderPostage(existingRecords || [], labelTag.cents, hasActiveRow);
+      if (postageDecision.warn) console.warn(`[LabelPostage] ${orderIdStr}: ${postageDecision.warn}`);
+
       const insertRows: any[] = [];
       const updatePromises: any[] = [];
 
@@ -661,13 +755,12 @@ serve(async (req: Request) => {
             ? String(e.line_item_id) === String(row.line_item_id)
             : String(e.storefront_sku) === String(row.storefront_sku))
         );
+        const pp = postageForRow(postageDecision, existing && existing.id ? existing : null, !!row.isFirstRow, labelTag.cents);
 
         if (existing && existing.id) {
-          // Adopt newly provided Shopify Label: tag shipping cost (> 0), otherwise preserve
-          // manually entered or Billing CSV actual_shipping_cost from the DB.
-          const dbShippingCost = row.actual_shipping_cost > 0
-            ? row.actual_shipping_cost
-            : (parseFloat(existing.actual_shipping_cost) || 0);
+          // Postage comes from the order-level decision: an adopted tag on the first active row,
+          // an explicit clear of a stale tag row, or the stored cost kept as is.
+          const dbShippingCost = pp.cents / 100;
           const dbCogs = parseFloat(existing.cogs_at_sale) || row.cogs_at_sale || 0;
 
           // Recalculate Net Profit and Actual Payout preserving the database's cost data.
@@ -713,8 +806,21 @@ serve(async (req: Request) => {
             delete updatePayload.transaction_type;
           }
 
+          // Postage source: stamp only an adopted tag, clear only a stale tag row; otherwise the key
+          // is absent so a protected or legacy source is never touched.
+          if (pp.source === 'label_tag') updatePayload.postage_source = 'label_tag';
+          else if (pp.source === null) updatePayload.postage_source = null;
+          else delete updatePayload.postage_source;
+
           updatePromises.push(supabase.from('sales_ledger').update(updatePayload).eq('id', existing.id));
         } else {
+          // A new line in an order whose postage is protected or legacy gets 0 (no second postage);
+          // its stored net moves by the same cents. Never an explicit NULL source on insert.
+          if (Math.round((Number(row.actual_shipping_cost) || 0) * 100) !== pp.cents) {
+            row.net_profit = Math.round((row.net_profit + (row.actual_shipping_cost - pp.cents / 100)) * 100) / 100;
+            row.actual_shipping_cost = pp.cents / 100;
+          }
+          if (pp.source === 'label_tag') row.postage_source = 'label_tag';
           insertRows.push(row);
         }
       });
@@ -731,15 +837,21 @@ serve(async (req: Request) => {
 
       if (existingToCancel && existingToCancel.length > 0) {
         existingToCancel.forEach((ghost: any) => {
+          const ghostUpdate: any = {
+            transaction_type: 'Cancelled',
+            net_profit: 0,
+            actual_payout: 0,
+            cogs_at_sale: 0
+          };
+          // Removing a line does not un-buy a label: a protected or legacy cost (and its source) is
+          // left untouched; a tag cost or zero cost is cleared (source sent only when it changes).
+          if (ghostPostage(ghost).clear) {
+            ghostUpdate.actual_shipping_cost = 0;
+            if (ghost.postage_source !== null && ghost.postage_source !== undefined) ghostUpdate.postage_source = null;
+          }
           updatePromises.push(
             supabase.from('sales_ledger')
-              .update({
-                transaction_type: 'Cancelled',
-                net_profit: 0,
-                actual_payout: 0,
-                cogs_at_sale: 0,
-                actual_shipping_cost: 0
-              })
+              .update(ghostUpdate)
               .eq('id', ghost.id)
           );
         });
