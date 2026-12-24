@@ -8,7 +8,7 @@ allowed-tools: Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git fetc
 
 Runs whenever a Supabase table, column, index or RLS policy is created or changed. The rules live in CLAUDE.md § Database changes & deploys (HYBRID) and § Core safety protocols; this file is the checklist.
 
-0. **Approval check.** The SQL step must already have been listed in plain English at the `/bucketlist` plan stop and approved ("proceed"), or been approved by the owner at the `/schema_diff` Defibrillate gate. If it was not, **HALT** and ask. One approval covers everything the plan listed; never ask twice for the same step.
+0. **Approval check.** The SQL step must already have been listed in plain English at the `/bucketlist` plan stop and approved ("proceed"), or been approved by the owner at the `/schema_diff` Defibrillate gate. If it was not, **HALT** and ask with a clickable approval question. One approval covers everything the plan listed; never ask twice for the same step.
 1. **Write the migration.** Save the DDL to `supabase/migrations/<UTC timestamp>_<name>.sql`. It must be additive and safe for the currently deployed code (new columns nullable or defaulted; no drops or renames of anything live code reads). If it is not additive, say so in plain English and stop for the owner.
 2. **Apply it.** `npx supabase db query --linked -f supabase/migrations/<file>.sql`. **Never** `supabase db push` and **never** `migration repair` without the owner's explicit yes (the remote migration history does not match the local folder). The owner never pastes SQL into the SQL Editor. The Supabase MCP is read-only; it cannot apply DDL.
 3. **Reload the API cache.** If columns were added, run `NOTIFY pgrst, 'reload schema'` through the same `db query --linked` path.

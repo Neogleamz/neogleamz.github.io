@@ -14,7 +14,7 @@ When the owner's prompt includes "Are you following", "Do you understand", "Make
 4. **Scope exclusions ("Out of Bounds"):** state what you will NOT do, to prevent scope creep (e.g. *"I will update the Bluetooth payload logic but NOT the UI components on this pass."*). **Every exclusion that is real work the owner still wants gets a follow-up tag** per CLAUDE.md § No orphaned findings: `📌 Tracked in <slug>` (an open task covers it), `📥 Logged to <slug | Inbox>` (hand it to `/idea-intake` after the owner says "aligned"; logging needs no extra approval), or `🚫 No task: <reason>` (allowed reasons only: by design, false positive, duplicate of `<slug>`, one-off owner action, owner declined YYYY-MM-DD). A pure "not on this pass" boundary is not "by design"; it gets logged.
 5. **Success criteria:** define the "definition of done" (e.g. *"Success means the element changes color within 100ms of the BLE connection without crashing."*).
 6. **The knowledge gap:** point out anything vague, contradictory or missing. If all is clear, say *"Context is 100% clear."*
-7. **The alignment check:** ask *"Is this alignment correct? Tell me where I am off, or type 'aligned' to lock this into my context."*
+7. **The alignment check:** ask *"Is this alignment correct?"* as a clickable question: "Aligned, lock it in (Recommended)" / "Not quite" ("Other" lets the owner say where you are off; typing 'aligned' still works).
 8. **Misalignment recovery loop:** if the owner says it is wrong, do NOT guess again or write code. Ask targeted clarifying questions (A/B choices where possible) until alignment is achieved.
 
 ---
@@ -41,4 +41,4 @@ A `> [!TIP]` block with the success criteria in 1-2 sentences.
 Each gap as a separate `> [!IMPORTANT]` block with a targeted question. If none: `> [!NOTE]` "Context is 100% clear."
 
 #### 🎯 Alignment Gate
-A `> [!IMPORTANT]` block: "Is this alignment correct? Tell me where I'm off, or type **'aligned'** to lock this into my context." Then a `🧷 Follow-ups: N found · N fixed · N logged · N no-task` line.
+A `> [!IMPORTANT]` block: "Is this alignment correct?", followed by the step 7 clickable question. Then a `🧷 Follow-ups: N found · N fixed · N logged · N no-task` line.

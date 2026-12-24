@@ -11,7 +11,15 @@ Internal business-ops platform for Neogleamz / SK8Lytz (skate LED hardware). Pur
 
 ## The owner's pipeline (never change its order or names)
 `/whiteboard` (discuss an idea) → `/idea-intake` (turn it into Bucket List tasks + plan docs) → `/bucketlist` (build and test each task) → owner bug-tests; fixes via `/bug-hunter` → `/ship-it` (merge to public `main`) → `/release` or `/release-silent` (versioning) → `/wind-down` (update every doc, skill, workflow and rule with the session's findings). Then repeat.
-- **Approvals:** the owner approves with "proceed" or "defaults". One approval per step covers everything that step listed — never ask twice for the same thing.
+- **Approvals:** the owner approves with "proceed" or "defaults", typed or clicked. One approval per step covers everything that step listed — never ask twice for the same thing.
+- **Clickable questions (owner's preference):** whenever a step stops for the owner's decision, ask with the `AskUserQuestion` tool instead of asking them to type. This covers approval gates, numbered questions with defaults, fix / abort / accept, a yes per item, A/B choices, "ready for the next step?" and the next-session priority.
+  - Show the plan, report or evidence as normal text first. The question only carries the decision.
+  - Format: 2–4 options per question, up to 4 questions per call. Put the default or recommended option first, labelled "(Recommended)". "Other" is added automatically for free-text feedback.
+  - More than 4 questions: first ask "Accept all defaults?" ("Yes, all defaults (Recommended)" / "No, let me answer each"), then ask the rest in groups of 4.
+  - A clicked answer counts as the typed word. Typed replies still work too.
+  - Only the main conversation asks; subagents never do.
+  - A plain-text question is fine only when the answer is truly open-ended (for example "paste the console error") or the tool is unavailable.
+  - Plugin techniques that ask questions use the same form (for example the brainstorming method inside `/whiteboard`).
 - **Plain English with the owner:** explain every internal label (batch ids, agent names, gate codes) in plain words. List approvals as "your proceed approves: …". No jargon without a one-line explanation.
 - **Proactive routing:** if the owner seems unsure what to run next, name the right `/command` and say why in one sentence.
 

@@ -14,8 +14,8 @@ Step 2 of the owner's pipeline (CLAUDE.md § The owner's pipeline). Record the i
    - On `main`: `git pull --ff-only origin main` (if it cannot fast-forward, HALT and explain). On any other branch: `git fetch origin main` and read the latest ledger with `git show origin/main:tools/SK8Lytz_Bucket_List.md`. Never checkout, stash or merge.
    - Search that ledger (open tasks and the archive) for the idea's files, functions, DOM IDs and keywords:
      - **Already covered by an open task** → do not create a task; report `📌 Tracked in <slug>`.
-     - **Done in the archive** → tell the owner which task shipped it and ask whether this is a regression or a new idea.
-     - **Overlapping open task** (its `[Files:]` overlap and it has no live branch) → offer to fold the idea into it (append to its note and update its plan) instead of a new task. On "defaults" or "proceed", fold.
+     - **Done in the archive** → tell the owner which task shipped it and ask (clickable) whether this is a regression or a new idea.
+     - **Overlapping open task** (its `[Files:]` overlap and it has no live branch) → offer to fold the idea into it (append to its note and update its plan) instead of a new task, as a clickable question: "Fold into <slug> (Recommended)" / "Make a new task". On "defaults" or "proceed", fold.
      - Otherwise create a new task.
 
 3. **Plan** (the `superpowers:writing-plans` layout only — no execution handoff, never `docs/superpowers/`):

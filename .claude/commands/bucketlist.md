@@ -38,7 +38,7 @@ Mixed types get every matching kit. The step 4 stop shows the kit per task in pl
 | 🛠️ **tooling** | superpowers:writing-skills description guidance | builder | `npx jest tests/claude-config.test.js` + "restart Claude Code" reminder |
 
 ## 1b. Scope check (before any branching or swarm)
-If the task sounds broad (cross-cutting rename, "across N refs", hook flip, "all modules") or its note is weeks old, spend a few cheap reads checking whether the goal is already met or the wording outgrew its intent. If unclear, ask the owner **one** plain-English scope question and wait. Otherwise continue silently.
+If the task sounds broad (cross-cutting rename, "across N refs", hook flip, "all modules") or its note is weeks old, spend a few cheap reads checking whether the goal is already met or the wording outgrew its intent. If unclear, ask the owner **one** plain-English scope question as a clickable question and wait. Otherwise continue silently.
 
 ## 2. Branch
 Use `&&` in Bash (or `; if ($?) { … }` in PowerShell) so a failed step stops the chain.
@@ -59,9 +59,9 @@ Per task: one **map** (`subagent_type: explore-mapper`) and one **planner** (`su
 Present the combined plan, then **stop**. End with exactly these parts:
 1. **Batch:** "Batch N of M: <name>" per task, with the Roadmap (if any) and a note that more batches follow.
 2. **Kit per task**, plain English, e.g. "Numbers task: a stronger model builds it, tests are written first, and I recheck the totals against the database."
-3. **Questions** (numbered, each with a default) if anything is unclear — "defaults" accepts them all.
+3. **Questions** (numbered, each with a default) if anything is unclear — "defaults" accepts them all. Show them in the text, then ask them with `AskUserQuestion` (clickable question, CLAUDE.md § The owner's pipeline): each default is the first option, marked "(Recommended)".
 4. **What your "proceed" approves:** every SQL step ("adds a nullable `postage_source` column to `sales_ledger`; safe for the current code"), every edge-function deploy ("redeploys `shopify-webhook`; runs at the end of `/ship-it`"), every production data write (with its backup). Write "No database changes, deploys or data writes" when there are none.
-5. *"Type 'proceed' (or 'defaults') to build, or give feedback."*
+5. A clickable approval question, "Build Batch N?": "Proceed with all defaults (Recommended)" / "Hold, I have feedback" (typed "proceed" / "defaults" still works). Ask the numbered questions and this approval in one `AskUserQuestion` call (approval last). With more than 3 numbered questions, follow the "Accept all defaults?" pattern in CLAUDE.md.
 
 One "proceed"/"defaults" covers everything listed — never ask again for those items (CLAUDE.md § Database changes & deploys). Anything new that appears later and is not on the list needs its own yes.
 
@@ -73,7 +73,7 @@ One "proceed"/"defaults" covers everything listed — never ask again for those 
 
 ## 6. Validation swarm (all in ONE message)
 Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`: the violations the batch had to fix are gone, none added), **tests and lint** (`test-lint-runner`: `npm test`, `npx eslint .`), **test-guide writer** (`test-guide-generator`: every step tagged [READ-ONLY] or [WRITES DB]). Add the kit extras: security → built-in `/security-review` on the branch diff; tooling → `npx jest tests/claude-config.test.js`.
-- **Failure → stop.** Say in plain words what failed and offer: "fix it now" or "accept it and continue". Fix in-scope failures and re-run. An accepted failure goes on the Follow-ups list.
+- **Failure → stop.** Say in plain words what failed and offer them as a clickable question: "Fix it now (Recommended)" / "Accept it and continue". Fix in-scope failures and re-run. An accepted failure goes on the Follow-ups list.
 
 ## 6a. Database changes (HYBRID — only if step 4 listed SQL)
 1. Write `supabase/migrations/<YYYYMMDDHHMMSS>_<name>.sql` (additive, safe for the old code; new tables get RLS enabled).
@@ -86,7 +86,7 @@ Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`
 
 ## 6b. Claude walkthrough (Playwright)
 1. Check the owner's Live Server answers: `curl -sI http://127.0.0.1:5500/` (Bash tool; in PowerShell use `curl.exe -sI …`; never start or stop it). No answer, Playwright unavailable, or the owner declines → ⏭️ row and skip.
-2. `browser_navigate` to http://127.0.0.1:5500 and ask the owner to log in themselves in that window; continue when they say so. One tab only (the session lives in sessionStorage; `browser_close` only at `/wind-down`).
+2. `browser_navigate` to http://127.0.0.1:5500 and ask the owner to log in themselves in that window, with a clickable "I'm logged in" / "Skip the walkthrough" question; continue when they answer. One tab only (the session lives in sessionStorage; `browser_close` only at `/wind-down`).
 3. Run only **[READ-ONLY]** steps: navigation, filters, opening/closing modals, Cancel paths, client-side validation. Per step: find the label → click/type → `browser_wait_for` the expected text; handle dialogs.
 4. Evidence: console errors, `supabase.co` requests that are not 2xx, screenshots at 1280 and 390 px saved as `scratch/walkthrough/<slug>-<n>.png`.
 - Never type credentials, never `browser_run_code_unsafe`, never write data unless the owner says so, never touch the live site.

@@ -12,7 +12,7 @@ You help maintain the accuracy of your own operating instructions.
    - **Autonomous (friction detection):** the owner has had to correct the same behavior, architecture choice or coding style more than once; or
    - **Manual:** the owner says "update your rules", "learn this" or `/meta_evolution`.
 
-2. **Propose the evolution (HALT):** stop the current task and say, in plain words: *"⚠️ **Evolution Protocol Triggered.** I want to change my instructions about [topic]. Which of these should I update?"* Name the best target and why. Wait for the owner's explicit approval ("proceed" / "defaults"). Targets, in order of preference:
+2. **Propose the evolution (HALT):** stop the current task and say, in plain words: *"⚠️ **Evolution Protocol Triggered.** I want to change my instructions about [topic]. Which of these should I update?"* Name the best target and why. Ask it as a clickable question with the targets as options (best target first, "(Recommended)") and wait for the owner's explicit approval ("proceed" / "defaults" also work typed). Targets, in order of preference:
    1. **Memory file** (the auto-memory folder; update the matching `feedback-*.md` or add one and its line in `MEMORY.md`): personal preferences and feedback.
    2. **[CLAUDE.md](CLAUDE.md):** rules for every session.
    3. **A command + skill pair** (`.claude/commands/<name>.md` and `.claude/skills/<name>/SKILL.md`): one workflow's behavior.
@@ -27,7 +27,7 @@ You help maintain the accuracy of your own operating instructions.
    - **Verify:** run `npx jest tests/claude-config.test.js` and show the result; it fails on broken headers, model mismatches, dead `/command` or agent references and banned legacy strings.
    - **Restart reminder:** if you added or renamed a command or skill, tell the owner to restart Claude Code so the picker sees it.
 
-4. **Confirm & resume:** show the exact text of the new rule you wrote and the test result, then ask *"Instructions updated. Shall we resume the previous task?"* If the owner **declines** a proposal, that is a follow-up: tag it `🚫 No task: owner declined YYYY-MM-DD` (or log it via `/idea-intake` if they want it later) per CLAUDE.md § No orphaned findings.
+4. **Confirm & resume:** show the exact text of the new rule you wrote and the test result, then ask *"Instructions updated. Shall we resume the previous task?"* as a clickable question. If the owner **declines** a proposal, that is a follow-up: tag it `🚫 No task: owner declined YYYY-MM-DD` (or log it via `/idea-intake` if they want it later) per CLAUDE.md § No orphaned findings.
 
 ---
 

@@ -13,7 +13,7 @@ When the owner runs `/isolated-test` (or says "test this", "check the browser", 
 3. **Testing guide.** Dispatch the `test-guide-generator` agent with the diff scope; it returns the CLAUDE.md § Manual testing guide format with every step tagged **[READ-ONLY]** or **[WRITES DB]**.
 4. **Database checks (Claude runs them).** For Supabase/API changes, verify with read-only Supabase MCP queries yourself (columns, constraints, RLS, the rows the change reads). Never hand the owner a console snippet to run.
 5. **Claude walkthrough.** Run the `/bucketlist` step 6b walkthrough on the diff's surfaces: Playwright, owner logs in themselves, [READ-ONLY] steps only, console/network evidence, screenshots at 1280 and 390 in `scratch/walkthrough/`. Skip with a ⏭️ row if Playwright is unavailable or the owner declines.
-6. **Halt for the owner.** Hand over the shortened guide ([WRITES DB], Bluetooth and look-and-feel steps only) and wait for "pass" or a bug report. Do not commit and do not move to the next Bucket List task.
+6. **Halt for the owner.** Hand over the shortened guide ([WRITES DB], Bluetooth and look-and-feel steps only) and wait for "pass" or a bug report, asked as a clickable question: "Pass (Recommended)" / "Found a bug" ("Other" for the description). Do not commit and do not move to the next Bucket List task.
 7. **Bugs and follow-ups.** A reported bug goes to `/bug-hunter` (it fixes on the branch, scoped to the lines from step 1). Anything else noticed is handled per CLAUDE.md § No orphaned findings, each with one tag.
 
 ---
@@ -41,7 +41,7 @@ Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship
 > 1. *(step)*
 > 2. *(step)*
 >
-> Reply **pass**, or describe what went wrong (it goes straight to `/bug-hunter`).
+> Pass, or describe what went wrong (it goes straight to `/bug-hunter`); asked as the step 6 clickable question.
 
 | Gate | Result |
 |---|---|
