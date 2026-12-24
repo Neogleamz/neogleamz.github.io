@@ -1648,6 +1648,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_pfRetry':
                     if (typeof window.click_pfRetry === 'function') window.click_pfRetry();
                     break;
+                case 'click_pfRangeApply':
+                    if (typeof window.click_pfRangeApply === 'function') window.click_pfRangeApply();
+                    break;
+                case 'click_pfGroup':
+                    if (typeof window.click_pfGroup === 'function') window.click_pfGroup(el);
+                    break;
+                case 'click_pfGroupRow':
+                    if (typeof window.click_pfGroupRow === 'function') window.click_pfGroupRow(el);
+                    break;
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
