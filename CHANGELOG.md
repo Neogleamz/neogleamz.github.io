@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.3] - 2026-12-23
+
+### ✨ Features & Bug Fixes
+- `feat/label-cost-source` (Batch 2 of 5 — partial, not complete) : **Postage Source Protection & Label-Cost Warning** — The Shopify Billing CSV importer now records where each postage figure came from (`postage_source` = `billing_csv` on rows that receive a cost; zeroed sibling rows cleared), skips and reports orders whose postage came from a hand entry or an Etsy statement, and its rollback CSV saves the old and new source. New recurrence warning on the REVENUEZ → STATZ hub card (**Label Costs**: "N missing since <date>") and in PROFIT FORENSICZ Red Flagz ("Newest order with a label cost: <date> · N shipped orders since have none"), with a "Check unavailable" error state. Webhook order-level postage precedence (a `Label:`/`Cost:` tag never overwrites a Billing CSV, manual, Etsy or legacy cost; no double counting; removed lines keep protected costs) is merged as code but **NOT deployed** — it takes effect with the owner-approved webhook v55 deploy. Verified: 601/601 tests (91 new), 0 ESLint, 0 XSS. Shipped in `69fdca8`, merged in `4078699`. Remaining: B4c owner CSV backfill (parked), B4d statement importer, B4e per-order UI, B4h, B4i.
+
 ## [1.6.2] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
