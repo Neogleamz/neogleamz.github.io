@@ -342,10 +342,13 @@ function auditLedger(text, opts = {}) {
 
 /**
  * Advisory heuristic: added ledger/plan lines with a leftover phrase and no tag.
+ * Skips headings and the italic provenance notes under an Epic heading (`*(Logged by …)*`,
+ * `*(Recovered by …)*`): they describe where a task came from, not an untracked leftover.
  * @param {{file:string, text:string}[]} added
  */
 function advisoryLeftovers(added) {
-  return (added || []).filter(a => !/^\s*#/.test(a.text) && LEFTOVER_RE.test(a.text) && !TAG_RE.test(a.text))
+  const isMeta = (t) => /^\s*#/.test(t) || /^\s*\*\(.*\)\*\s*$/.test(t);
+  return (added || []).filter(a => !isMeta(a.text) && LEFTOVER_RE.test(a.text) && !TAG_RE.test(a.text))
     .map(a => ({ file: a.file, text: a.text.trim().slice(0, 100), phrase: a.text.match(LEFTOVER_RE)[0] }));
 }
 

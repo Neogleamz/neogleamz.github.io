@@ -263,6 +263,14 @@ describe('advisoryLeftovers', () => {
     ]);
     expect(out).toEqual([{ file: 'docs/plans/a.md', text: '- Remaining: polish the modal', phrase: 'Remaining:' }]);
   });
+
+  it('skips italic Epic provenance notes but still flags a leftover written in a task line', () => {
+    const out = advisoryLeftovers([
+      { file: 'tools/SK8Lytz_Bucket_List.md', text: '*(Recovered by the lost-items audit — roadmap batch never logged, needs its own task)*' },
+      { file: 'tools/SK8Lytz_Bucket_List.md', text: '- [ ] `fix/x` : **X** - Remaining: the export button' }
+    ]);
+    expect(out.map(o => o.phrase)).toEqual(['Remaining:']);
+  });
 });
 
 describe('CLI', () => {
