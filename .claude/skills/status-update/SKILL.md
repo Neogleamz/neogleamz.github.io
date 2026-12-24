@@ -1,9 +1,9 @@
 ---
-model: haiku
 name: status-update
-description: Generate a SITREP dashboard showing current Git context, active Epic progress, and next tasks. Use when the user says "status update", "what's up", "where are we", "what's happening", or "/status-update".
+description: "Use when the owner asks 'status update', 'what's up', 'where are we' or 'what's happening'. Generates a SITREP dashboard of the current Git context, open tasks and next steps."
+model: haiku
 ---
 
 # status-update (skill)
 
-Execute the workflow defined in [.claude/commands/status-update.md](.claude/commands/status-update.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Execute the workflow defined in [.claude/commands/status-update.md](.claude/commands/status-update.md); that command file is the single source of truth.

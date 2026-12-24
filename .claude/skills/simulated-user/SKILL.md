@@ -1,9 +1,7 @@
 ---
-model: sonnet
 name: simulated-user
-description: Adopt a novice worker persona to evaluate UI friction points and identify usability failures in internal business tools. Use when the user says "test the UX", "pretend you're a new user", "check usability", or "simulate a user".
+description: "Use when the owner wants a usability check of an internal screen or controller view as a novice worker, e.g. 'test the UX', 'pretend you're a new user', 'check usability', 'simulate a user' or 'run a UX pass'. (triggers: /simulated-user, simulate user, run a UX pass, test the UX, pretend you're a new user, check usability)"
+model: sonnet
 ---
 
-# simulated-user (skill)
-
-Execute the workflow defined in [.claude/commands/simulated-user.md](.claude/commands/simulated-user.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Follow [.claude/commands/simulated-user.md](.claude/commands/simulated-user.md); it is the single source of truth for the steps and output format.

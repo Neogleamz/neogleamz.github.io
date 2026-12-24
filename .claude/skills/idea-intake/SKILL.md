@@ -1,9 +1,9 @@
 ---
-model: haiku
 name: idea-intake
-description: Passively log a new idea to the bucket list backlog without interrupting the active workflow. Use when the user says "/idea-intake", "add this idea", "add to bucket list", "log this idea", or "log this task". (formerly idea_intake)
+description: "Use when the owner wants an idea, feature, bug or Inbox item logged to the Bucket List without interrupting current work: says 'add this idea', 'add to bucket list', 'log this idea', 'log this task', 'log the inbox' or runs /idea-intake, or accepts the /whiteboard handoff."
+model: haiku
 ---
 
 # idea-intake (skill)
 
-Execute the workflow defined in [.claude/commands/idea-intake.md](.claude/commands/idea-intake.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Execute [.claude/commands/idea-intake.md](.claude/commands/idea-intake.md) — that command file is the single source of truth for the steps and output format; do not duplicate them here.

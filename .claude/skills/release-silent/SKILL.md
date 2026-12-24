@@ -1,9 +1,7 @@
 ---
-model: haiku
 name: release-silent
-description: Log changes to the changelog without a version bump. Use when the user says "silent release", "/release-silent", or "log to changelog". (formerly silent-release)
+description: "Use when the owner says 'silent release', 'silent sync', 'log to changelog' or /release-silent: logs shipped work to the ledger and CHANGELOG Unreleased block with no version bump or tag."
+model: haiku
 ---
 
-# release-silent (skill)
-
-Execute the workflow defined in [.claude/commands/release-silent.md](.claude/commands/release-silent.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Follow [.claude/commands/release-silent.md](.claude/commands/release-silent.md) exactly; it is the single source of truth for the steps and output format.

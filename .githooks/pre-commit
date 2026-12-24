@@ -1,35 +1,64 @@
 #!/usr/bin/env node
 const { execSync } = require('child_process');
 
-const whitelist = new Set([
-  '.gitignore', '.env.example', '.env.local', '.eslintrc.json', 'eslint.config.mjs',
-  '.hintrc', '.htmlhintrc', '.prettierignore', '.prettierrc', 'jest.config.js',
-  'package.json', 'package-lock.json', 'index.html', 'qa-dashboard.html',
-  'README.md', 'CHANGELOG.md', 'CLAUDE.md', 'START_NEO_ENGINE.bat'
-]);
-
 try {
-  // 1. Check staged files for un-whitelisted root-level creations
+  // Shared pure checks (also used by scripts/claude-hooks/pretool-guard.js). Required inside the
+  // try so a missing/broken helper fails closed via the catch below.
+  const {
+    ROOT_WHITELIST, isRootPath, isForbiddenEnvFile, findSecrets, addedLinesFromDiff,
+    isMixedLedgerCommit, mixedLedgerOffenders
+  } = require('../scripts/precommit-guards');
+
   const stagedFiles = execSync('git diff --cached --name-only', { encoding: 'utf8' })
     .split('\n')
     .map(f => f.trim())
     .filter(Boolean);
 
+  // 1. Check staged files for un-whitelisted root-level creations
   for (const file of stagedFiles) {
-    // If file is in the root directory (has no subdirectories/slashes)
-    if (!file.includes('/') && !file.includes('\\')) {
-      if (!whitelist.has(file)) {
-        console.error(`🚨 COMMIT REJECTED: Loose root-level file detected -> "${file}"`);
-        console.error(`💡 Core Safety Protocol 6 forbids adding non-whitelisted files to the repository root.`);
-        console.error(`🔧 Please relocate this file to an appropriate folder (e.g. diagnostics/, scripts/, or tests/).`);
-        process.exit(1);
-      }
+    if (isRootPath(file) && !ROOT_WHITELIST.has(file)) {
+      console.error(`🚨 COMMIT REJECTED: Loose root-level file detected -> "${file}"`);
+      console.error(`💡 CLAUDE.md § Core safety protocols (Root whitelist) forbids non-whitelisted files in the repository root.`);
+      console.error(`🔧 Please relocate this file to an appropriate folder (e.g. scratch/, diagnostics/, scripts/, or tests/).`);
+      process.exit(1);
     }
+  }
+
+  // 1b. Env files — only .env.example may ever be committed (blocks `git add -f .env.local` too).
+  const envFiles = stagedFiles.filter(isForbiddenEnvFile);
+  if (envFiles.length) {
+    console.error(`🚨 COMMIT REJECTED: environment file staged -> ${envFiles.join(', ')}`);
+    console.error(`🔧 Unstage it (git restore --staged <file>). Only .env.example (placeholders) is committed.`);
+    process.exit(1);
+  }
+
+  // 1c. Secret scan on the added lines of the staged diff. Previews are masked; never echo a key.
+  const added = addedLinesFromDiff(execSync('git diff --cached -U0 --no-color --no-ext-diff', {
+    encoding: 'utf8', maxBuffer: 256 * 1024 * 1024
+  }));
+  const secretHits = findSecrets(added.map(a => a.text));
+  if (secretHits.length) {
+    console.error(`🚨 COMMIT REJECTED: ${secretHits.length} credential-shaped string(s) in staged changes:`);
+    for (const h of secretHits) console.error(`   ${added[h.index].file}: ${h.name} (${h.preview})`);
+    console.error(`🔧 Remove the secret, rotate it if it was real, and keep it in .env (never committed).`);
+    process.exit(1);
+  }
+
+  // 1d. Ledger commits stay separate from code (CLAUDE.md § No orphaned findings rule 6).
+  // Skipped while concluding a conflicted merge: a merge commit legitimately carries both.
+  let inMerge = false;
+  try { execSync('git rev-parse -q --verify MERGE_HEAD', { stdio: 'ignore' }); inMerge = true; } catch { inMerge = false; }
+  if (!inMerge && isMixedLedgerCommit(stagedFiles)) {
+    console.error(`🚨 COMMIT REJECTED: the Bucket List / Master Reference is staged together with code:`);
+    for (const f of mixedLedgerOffenders(stagedFiles)) console.error(`   ${f}`);
+    console.error(`🔧 Commit the ledger on its own as "chore(ledger): ..." and the code separately.`);
+    process.exit(1);
   }
 
   // 2. XSS audit — scans index.html + assets/js/ for forbidden DOM injection patterns.
   // Blocking mode: all known violations in the Bucket List § 🧹 Technical Debt have
   // been resolved (0 violations as of 2026-07-01). Any new violation aborts the commit.
+  // tools/*.html and qa-dashboard.html findings are advisory-only (reported, never block).
   execSync('node scripts/xss-audit.js', { stdio: 'inherit' });
 
   // 2b. Nomenclature audit — advisory only (Phase 2 of docs/architecture/nomenclature-audit-engine.md).
@@ -38,6 +67,20 @@ try {
   // scripts/nomenclature-baseline.json. Flip to blocking (drop --warn) is Phase 4's one-line change,
   // same lifecycle the XSS gate already went through.
   execSync('node scripts/nomenclature-audit.js --warn --changed-only', { stdio: 'inherit' });
+
+  // 2c. Follow-up audit (CLAUDE.md § No orphaned findings) — only when the ledger or a plan is staged.
+  // --staged audits the index version (not the working copy). Blocks malformed {FU:} tokens, open
+  // tokens on closed/archived tasks, dangling "Tracked in/Logged to" slugs and malformed Inbox
+  // bullets; leftover-phrase and untagged-plan-bullet findings are printed as advisory.
+  if (stagedFiles.some(f => f === 'tools/SK8Lytz_Bucket_List.md' || f.startsWith('docs/plans/'))) {
+    execSync('node scripts/followup-audit.js --staged', { stdio: 'inherit' });
+  }
+
+  // 2d. Workflow config test — only when .claude/** or CLAUDE.md is staged (headers, models,
+  // dead /command and agent references, banned legacy strings).
+  if (stagedFiles.some(f => f === 'CLAUDE.md' || f.startsWith('.claude/'))) {
+    execSync('npx jest tests/claude-config.test.js --silent --coverage=false', { stdio: 'inherit' });
+  }
 
   // 3. Automated version bump — scoped to commits that stage a browser-served path
   // (index.html, qa-dashboard.html, assets/**, tools/*.html). Docs/ledger/tests/scripts-only
@@ -59,6 +102,6 @@ try {
   if (err.status === 1 || process.exitCode === 1) {
     process.exit(1);
   }
-  console.error('Automatic version bump failed. Commit aborted.', err.message);
+  console.error('Pre-commit hook failed (gate or automatic version bump). Commit aborted.', err.message);
   process.exit(1);
 }
