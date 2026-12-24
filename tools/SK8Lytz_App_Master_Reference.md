@@ -217,6 +217,7 @@ graph LR
 ### Dynamic Event Delegation
 * **Global Interaction Controller**: Rather than inline DOM handlers (`onclick="..."`) scattered throughout the HTML, the application utilizes a centralized, native `system-event-delegator.js`.
 * **Action Tokens**: All interactive elements MUST be tagged with native data attributes like `data-click`, `data-change`, or `data-input` containing specific string tokens (e.g., `data-click="closeModal"`).
+* **Enter-key tokens (since 2026-12-24)**: `data-keydown` is handled by a `keydown` listener that ignores every key except Enter (and ignores IME composition) before logging. First token: `keydown_enter_triggerForceSync` on `#forceSyncInput` (NEXUZ → SALEZ → Webhooks Manager → ⚡ FORCE SYNC). The naming scanner knows the `keydown` event type.
 * **The Intercept**: The delegator bounds to `document.body` and natively catches all bubbled interactions. It maps the `data-*` tokens directly to legacy functions within standard `switch()` matrices, providing maximum DOM performance and mitigating memory leaks.
 
 ### Sitewide Real-Time Synchronization (Zero-Cache Protocol)
@@ -632,6 +633,7 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
 #### 1. NEXUZ (The Command Center)
 > Pane ids corrected 2026-07-17 — see tools/nomenclature-registry.json for the full
 > legacy-alias record (these ids carry the legacy "Nexl" term by design; see D2).
+> The NEXUZ tab button's token is `click_switchTab_nexl` and its landing id is `nexlHubLanding`, so console and diagnostics lines say "nexl" for NEXUZ.
 - **`paneNexlBrainz` (on-screen header and landing card: BRAINZ, "System Operations: Vault backups and force calc."; formerly described here as "A.I. Terminal")**:
   - Houses the `#agentTerminal` text UI (`.btn-green` `EXECUTE`).
   - **☁️ Backup & Restore card**: **⬇️ EXPORT BACKUP (XLSX)** (`btnExportBackup`, `click_executeExport`) first calls `get_active_schema_tables()`, which is **admin-only** since 2026-12-24 (a non-admin gets the existing "Export Error" path); **FULL SQL BACKUP** (`btnSqlBackup`) uses the local engine.
@@ -749,9 +751,9 @@ To prevent compounding data corruption from Shopify retries, the edge function M
 - **Location**: `neogleamz-engine.js` (L45) — globally accessible wrapper.
 - **Algorithm**: The application architecture strictly maps all dynamic `.innerHTML` string evaluations through `window.safeHTML(...)` to sanitize injection payloads.
 - **Execution Engine**: Utilizes **DOMPurify** internally natively enforcing a specialized structural configuration (`DOMPurify.addHook('uponSanitizeAttribute')`) designed to preserve legacy functional UI events (`onclick`, `onchange`) whilst surgically destroying disguised `javascript:` payload executions.
-- **System Firewall**: The active web architecture globally utilizes a `Content-Security-Policy (CSP)` enforced at the `index.html` runtime via a meta tag (line 10). Current state (2026-12-24, backend-hardening Batch 3):
+- **System Firewall**: The active web architecture globally utilizes a `Content-Security-Policy (CSP)` enforced at the `index.html` runtime via a meta tag (line 9: right after the charset tag and before every script, so it also covers `system-version.js`). Current state (2026-12-24, backend-hardening Batch 4):
   - `object-src 'none'`, `base-uri 'self'` and `form-action 'self'` are set.
-  - `script-src` has **no** `'unsafe-eval'`. A browser sweep confirmed that no pinned library needs it. `'unsafe-inline'` remains until Batches 4-5 move the inline scripts and handlers out.
+  - `script-src` has **no** `'unsafe-eval'`. A browser sweep confirmed that no pinned library needs it. `'unsafe-inline'` remains until Batch 5. Since Batch 4, `index.html` has **no inline `<script>` blocks**: the theme boot (`system-theme-boot.js`, in `<head>`), the core app (`system-app-core.js`: Supabase client, global data arrays, login, tab switching, `loadData`), the TIPZ board (`tipz-module.js`), the tab scroll arrows (`system-nav-scroll.js`) and the EDITZ helpers (`editz-dispatch-module.js`) are classic scripts loaded in the same slots the inline blocks had. Keep them classic (no `type="module"`, `defer` or `async`): the modules rely on the core file's top-level `let`/`const` globals. The exact local load order is pinned in `tests/csp-policy.test.js`. Batch 5 still has to convert 13 `index.html` lines of inline handlers (hover attributes and the snapshot drag handle) before `'unsafe-inline'` can go; the IDE Live Server also injects its own inline script, so test Batch 5 on another server.
   - `connect-src` is limited to `'self'`, the Supabase hosts (https and wss), the local backup engine `http://127.0.0.1:4000` (NEXUZ → BRAINZ → CONNECT ENGINE) and `https://corsproxy.io` (SOCIALZ → ROSTER → Migrate Avatars).
   - [tests/csp-policy.test.js](../tests/csp-policy.test.js) pins the policy and fails if a loaded script host or a literal `fetch(` origin is not allowed. Change the policy and that test together.
   - Never add `upgrade-insecure-requests`, because it would break the local engine's http calls.
@@ -856,7 +858,7 @@ The Rich Text editor toolbar is generated by getRTToolbar() in production-module
 * **Action row (PHOTO/UPLOAD/NEW URL):** display:flex; flex-wrap:wrap; gap:5px; � allows the 3 media action buttons to reflow to a second row at narrow widths.
 
 ### D. Event Delegator Case Label Naming Convention
-* **Global Telemetry:** All 10 event type listeners (`click`, `keyup`, etc.) in the `system-event-delegator.js` are wrapped with a global telemetry interceptor that fires a silent ping to `sysLog('[Telemetry] CLICK: action', false, null, true)` before the `switch` statement executes. Any unhandled exception within the delegator is caught and piped to `sysLog` with a full stack trace, triggering the Master Status to permanently stay `red`.
+* **Global Telemetry:** All 11 event type listeners (`click`, `keyup`, `keydown`, etc.) in the `system-event-delegator.js` are wrapped with a global telemetry interceptor that fires a silent ping to `sysLog('[Telemetry] CLICK: action', false, null, true)` before the `switch` statement executes. Any unhandled exception within the delegator is caught and piped to `sysLog` with a full stack trace, triggering the Master Status to permanently stay `red`.
 To prevent 
 o-duplicate-case ESLint errors in system-event-delegator.js, case label strings must be globally unique. Historical violations and their canonical resolutions:
 * click_window_openPrintSOP_currentPri was ambiguous — the 3D Layerz print handler is now **click_window_openLayerzPrintSOP_currentPri** (calls window.openSopPrintModal('production', cleanName) — not window.openPrintSOP, a prior doc-drift; window.openPrintSOP itself was deleted as dead code in `debt/nomenclature-remediation` Batch 10, and the click_window_openPrintSOP_currentPri case token was deleted in the same batch as a duplicate fallthrough label).
