@@ -1,45 +1,62 @@
 ---
 model: sonnet
-description: Audit, QA-gate, and merge the current feature branch into its base (Release Manager sequence). (triggers: /ship-it, ship it, merge this branch, finalize branch)
-argument-hint: "[base-branch] (optional; otherwise inferred or asked)"
-allowed-tools: Bash(git*), Bash(npm test), Bash(npm run*), Bash(npx eslint*), Read, Edit, Grep, Glob
+description: "Audit, QA-gate and merge the current feature branch into its base, then log the ledger on main, deploy changed edge functions and smoke-check the live site. (triggers: /ship-it, ship it, merge this branch, finalize branch, ship the feature)"
+argument-hint: "[base-branch] (optional; otherwise the ledger Target, else main)"
+allowed-tools: Read, Edit, Write, Grep, Glob, Bash(git status*), Bash(git branch --show-current), Bash(git branch -d *), Bash(git rev-parse*), Bash(git diff*), Bash(git log*), Bash(git fetch origin*), Bash(git merge*), Bash(git checkout main), Bash(git pull origin*), Bash(git add tools/*), Bash(git add docs/plans/*), Bash(git commit*), Bash(git push origin main), Bash(npm test*), Bash(npx eslint*), Bash(node scripts/xss-audit.js*), Bash(node scripts/followup-audit.js*), Bash(npx supabase functions deploy*), Bash(gh run list*), mcp__supabase__list_edge_functions, mcp__supabase__get_edge_function, mcp__supabase__execute_sql, mcp__supabase__list_tables
 ---
 
 # Ship It
 
-Act as the Release Manager and execute this sequence. Base branch (if provided): $1
+Act as the Release Manager. Base branch (if given): $1. Rules live in CLAUDE.md; this file is the sequence. Never use `superpowers:finishing-a-development-branch` or `superpowers:requesting-code-review` instead of this file (CLAUDE.md § Plugins & precedence). Never force-push, never `git branch -D`, never `supabase db push`.
 
-1. **Verify context** — `git branch --show-current`; confirm we're on a feature branch (`feat/*`, `fix/*`, `chore/*`).
-2. **Find base** — use the Epic target from the Bucket List if known; otherwise ask which branch to merge into (e.g. `main`).
-3. **Pre-flight validation swarm (zero-trust gate)** — dispatch the following three **named subagents** in parallel before touching the merge (do not run these checks inline yourself — each carries its own pinned model tier):
-   - **XSS Gate** (`subagent_type: xss-validator` · sonnet): Run `node scripts/xss-audit.js` (no `--warn` — this is blocking mode). If any violations are reported, **HALT** and list them. Forbidden from merging until zero violations exist in changed files.
-   - **Test + Lint Gate** (`subagent_type: test-lint-runner` · haiku): Run `npm test` and `npx eslint .`. **HALT** if either errors.
-   - **Diff Reviewer** (`subagent_type: diff-reviewer` · sonnet): Read the full `git diff <base>...<feature>` and review for: hardcoded secrets, unhandled exceptions, missing `try/catch` on async calls, uncleared DOM listeners, missing `window.executeWithButtonAction` on mutation buttons, any `var` declarations, any inline `onclick=` / `onchange=` attributes.
-   
-   Synthesize all three into a Gate Results Table. If anything fails: list it and **HALT** for permission to fix or abort. This synthesis and HALT decision always happens in the main conversation — only the three checks themselves are delegated.
-4. **Ledger reconciliation** — open [tools/SK8Lytz_Bucket_List.md](tools/SK8Lytz_Bucket_List.md); check off (`[x]`) any tasks these changes fulfilled, even across Epics.
-5. **Database sync gate** — if any `supabase/migrations/*.sql` changed, invoke `/supabase-sync` before merging. (Note: remote migration history is empty — apply DDL via the Supabase SQL Editor, not `db push`.)
-6. **Knowledge audit gate** — if new DB tables / BLE commands / global contexts were introduced, document them in [tools/SK8Lytz_App_Master_Reference.md](tools/SK8Lytz_App_Master_Reference.md).
-7. **Merge & conflict check** — `git checkout <base>`; **`git pull origin <base>`** (hydration gate); `git merge --no-ff <feature> -m "chore(merge): integrate <feature>"`; then `git status` — if conflicts, **HALT**, list them, wait for the user. Do not proceed.
-8. **Push** — if clean, `git push origin <base>`.
-9. **Clean local** — `git branch -d <feature>`.
-10. **SITREP** — render the output format below, then ask for the next priority.
+1. **Verify branch** — `git branch --show-current` must match `feat/*`, `fix/*`, `chore/*`, `refactor/*`, `debt/*` or `epic/*`. Otherwise HALT and explain.
+2. **Find base** — `$1` if given; else the task's `### Target:` in the ledger (Grep the slug, then Read with offset/limit; the ledger is over 200 KB); else `main`. Use a Target only if it names one existing branch other than the current one (`git fetch origin` then `git rev-parse --verify origin/<target>` succeeds); otherwise (e.g. it lists work branches) use `main`.
+   - **2b. Sync base first** — `git fetch origin <base>` then `git merge origin/<base>` into the feature branch, so the gates test what will actually ship. On conflict: HALT, list each conflicted file with one plain-English line on what clashes, wait for the owner.
+3. **Gate swarm** — dispatch these named subagents in parallel (Agent tool, `subagent_type`; no model override). Local `<base>` may be stale, so tell every agent the base ref is `origin/<base>` (fetched in 2b): review scope is `git diff origin/<base>...HEAD` and "changed files" means `git diff --name-only origin/<base>...HEAD`.
+   - `xss-validator` — tell it "blocking mode: `node scripts/xss-audit.js`" (no `--warn`). Zero violations allowed in changed files; hits outside the diff are follow-ups.
+   - `test-lint-runner` — `npm test` and `npx eslint .`; errors block; warnings in changed files are follow-ups.
+   - `diff-reviewer` — full `git diff origin/<base>...HEAD`.
+   - If the diff touches auth, RLS, `supabase/**`, webhooks or payments, also run the built-in `/security-review`; otherwise its row is ⏭️.
 
-## Output format
-Render a **Gate Results Table** (do not summarize as prose):
+   Synthesize in the main conversation. Handle findings with the `superpowers:receiving-code-review` method: verify each against the code; push back (citing the CLAUDE.md rule) on advice that conflicts with the project. Fix in-scope findings now and re-run the affected gate. If a blocker remains, HALT with a plain-English list and the choices **fix / abort / accept**. Everything else (reviewer minors, out-of-diff scanner hits, lint warnings in touched files, accepted blockers, the plan's Out-of-scope / Roadmap / Follow-ups items) goes on the **Follow-ups list**, routed in step 8 per CLAUDE.md § No orphaned findings.
+4. **Database check** — if `supabase/migrations/**` changed, the SQL must already have been applied during `/bucketlist` (CLAUDE.md § Database changes & deploys). Confirm with read-only MCP queries (columns, constraints, RLS enabled on new tables). If anything is not applied: HALT and explain in plain English; never apply it here, never ask the owner to paste SQL, never `db push`. If migrations or `supabase/functions/**` changed, a rollback note must exist (`docs/plans/<slug>_ROLLBACK.sql`: trigger + rollback SQL); if missing, write it and commit it on the feature branch as `chore(plan): rollback note for <slug>`.
+5. **Knowledge audit** — new tables, BLE commands, global contexts or UI elements must be in [tools/SK8Lytz_App_Master_Reference.md](tools/SK8Lytz_App_Master_Reference.md) (incl. the Mermaid blueprint; CLAUDE.md § Topological integrity / Corporate brain sync). If missing, update it and commit it alone on the feature branch as `chore(ledger): sync Master Reference for <feature>`.
+6. **Merge** — record `git rev-parse origin/<base>` as the pre-merge sha. `git checkout <base>`, `git pull origin <base>`, `git merge --no-ff <feature> -m "chore(merge): integrate <feature>"`, `git status`. Conflicts: HALT, list them in plain English, wait.
+7. **Push** — `git push origin <base>`. If rejected, HALT and report the real message; never force.
+8. **Post-merge ledger (on `main`)** — per CLAUDE.md § Ledger hydration gate (main was just pulled) re-read the ledger, then in one `chore(ledger): log <feature> merge` commit + `git push origin main`:
+   - **Whole task done:** run the close gate (CLAUDE.md § No orphaned findings rule 4, incl. `node scripts/followup-audit.js --closing <slug>`), then mark it `[x]` with a done-note naming the merge sha. If the gate fails, leave it open and report why.
+   - **Partial batch** (plan has later passes or the task says batches remain): append `Shipped pass <N> (<summary>) in <sha> on YYYY-MM-DD — unreleased.` to the task note; leave the box as is.
+   - Route every Follow-ups-list item (rule 3) and record the deployed function versions from step 9. When step 9 has a deploy to do, do it before this commit (if its pre-flight fails, still make this commit; see step 9).
+   - If base is not `main`, make the same ledger commit on the base branch instead, after `git fetch origin main` + `git merge origin/main`.
+   - If the push is rejected: `git pull origin main` (on conflict stop and explain), re-check the edited ledger lines, push again; never force.
+9. **Edge-function deploy** (only when base is `main` and `git diff --name-only <pre-merge-sha>..HEAD -- supabase/functions/` is non-empty; a `_shared/` change deploys every function that imports it). Pre-flight per CLAUDE.md § Database changes & deploys: diff local source vs the deployed version (`get_edge_function`), every column the function writes exists, the schema cache knows new columns. Then from `main`: `npx supabase functions deploy <name> --project-ref qefmeivpjyaukbwadgaz`, and verify the new version with `list_edge_functions`. Also confirm its `verify_jwt` matches `[functions.<name>]` in `supabase/config.toml` (`shopify-webhook` must be `false`, else every Shopify order POST gets 401); a mismatch is ❌ and needs an immediate redeploy with the right flag (`--no-verify-jwt` for `false`). No approval needed; the `/bucketlist` "proceed" covered it.
+   - **If a pre-flight check fails:** do not deploy. Still make the step-8 ledger commit first: leave the task open with the note `deploy pending: <reason in plain words>`, route the failed deploy as a follow-up (`📥 Logged to <slug | Inbox>`), push, then HALT with a ❌ Edge deploy row explaining why.
+10. **Live smoke check** (only when base is `main`; Playwright, read-only) — `browser_navigate` to https://neogleamz.github.io; confirm the login screen renders, zero console errors, and `window.NEOGLEAMZ_VERSION` on the page matches `assets/js/system-version.js` on `main`. If stale, wait for Pages (`gh run list --workflow pages-build-deployment -L 1`) and re-check once. Never log in or click. Playwright unavailable → ⏭️ row.
+11. **Clean up** — `git branch -d <feature>`. If it refuses, check `git log main..<feature> -- tools/ docs/plans/` for ledger/plan commits not on `main` (CLAUDE.md § No orphaned findings rule 6), report, and stop; never `-D`.
+12. **Report** — render the output format below.
+
+## MANDATORY OUTPUT FORMAT
+Gate Results Table (never prose; plain-English detail, explain any internal label):
 
 | Gate | Result | Detail |
 |---|---|---|
-| 🌿 Branch verified | ✅/❌ | `feat/xxx` → `main` |
-| 🔒 XSS audit | ✅/❌ | N violations (0 = pass) |
-| 🧪 Tests (`npm test`) | ✅/❌ | N/N pass |
-| 🔎 ESLint | ✅/❌ | 0 errors (N warnings) |
-| 🕵️ Diff review | ✅/❌ | secrets / listeners / patterns |
-| 📋 Ledger | ✅/⏭️ | N task(s) `[x]` |
-| 💾 DB sync | ✅/⏭️ | migrations? |
-| 📚 Knowledge audit | ✅/⏭️ | new protocols? |
-| 🔀 Merge | ✅/❌ | clean / conflicts |
-| 🚀 Push | ✅/⏭️ | `origin/<base>` |
-| 🧹 Cleanup | ✅ | branch deleted |
+| 🌿 Branch | ✅/❌ | `feat/xxx` → `main` |
+| 🔄 Base synced | ✅/❌ | `origin/<base>` merged into the branch before gates |
+| 🔒 XSS | ✅/❌ | N violations in changed files (0 = pass) |
+| 🧪 Tests | ✅/❌ | N/N pass |
+| 📏 ESLint | ✅/❌ | 0 errors (N warnings) |
+| 🕵️ Diff review | ✅/❌ | blockers / minors |
+| 🛡️ Security review | ✅/❌/⏭️ | built-in `/security-review`, or n/a |
+| 🧷 Follow-ups | ✅/⚠️ | N found · N fixed · N logged · N no-task |
+| 🗄️ DB check | ✅/❌/⏭️ | SQL already applied? rollback note? |
+| 📚 Knowledge audit | ✅/⏭️ | Master Reference updated? |
+| 🔀 Merge | ✅/❌ | `<sha>` clean / conflicts |
+| 🚀 Push | ✅/❌ | `origin/<base>` real result |
+| 📋 Ledger | ✅/❌ | N task(s) `[x]` · N pass note(s) · commit `<sha>` |
+| ☁️ Edge deploy | ✅/❌/⏭️ | `<function>` vN → vN+1, or no function changes |
+| 🌐 Live check | ✅/❌/⏭️ | login renders · 0 console errors · version matches |
+| 🧹 Cleanup | ✅/❌ | branch deleted |
 
-Then a short **Boy Scout** note (what debt you cleaned, or why none applied) and a **next-workflow tip** — after shipping to `main`, suggest `/release` (version bump) or `/release-silent` (changelog only).
+Then **### 🧷 Follow-ups**: one bullet per item ending with its tag (`✅ Fixed (<sha>)` · `📌 Tracked in <slug>` · `📥 Logged to <slug | Inbox>` · `🚫 No task: <reason>`), or "0 follow-ups". Traps go in `> [!WARNING]` blocks, each with a tag. Then a short **Boy Scout** note (debt cleaned, or why none applied) and a `> [!TIP]` next step: `/release` (version bump + tag) or `/release-silent` (changelog only), then `/wind-down`.
+
+Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.

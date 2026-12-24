@@ -1,9 +1,7 @@
 ---
-model: sonnet
 name: release
-description: Cut a formal release with version bump and changelog. Use when the user says "release", "/release", "cut a release", or "bump the version". (formerly release-manager)
+description: "Use when the owner says 'release', 'cut a release', 'prepare release', 'draft release', 'bump the version' or /release: version bump, changelog, tag, push and GitHub Release from main."
+model: sonnet
 ---
 
-# release (skill)
-
-Execute the workflow defined in [.claude/commands/release.md](.claude/commands/release.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Follow [.claude/commands/release.md](.claude/commands/release.md) exactly; it is the single source of truth for the steps and output format.

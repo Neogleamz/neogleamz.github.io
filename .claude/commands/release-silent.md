@@ -1,11 +1,13 @@
 ---
 model: haiku
-description: Gracefully updates the Bucket List ledger and internal CHANGELOG.md directly after a /ship-it without triggering formal version bumps or tags. (triggers: /release-silent, silent release, silent sync) (formerly /silent-release, /release_silent)
-allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
+description: "Log shipped work to the ledger and CHANGELOG Unreleased block on main, with no version bump or tag. (triggers: /release-silent, silent release, silent sync, log to changelog)"
+allowed-tools: Read, Grep, Glob
 ---
 
-# Silent Release Workflow
+# Release Silent
 
-When the user invokes `/release-silent` (or instructs you to do a "silent release"), immediately dispatch the entire task to the **`silent-release-agent`** subagent (`model: haiku`) — this workflow is fully deterministic (ledger scan, tag transition, changelog append, ghost commit) and needs no prior conversation context. Do not perform the ledger/changelog edits yourself in the main conversation.
+Thin dispatch shell (CLAUDE.md § Model & Effort Tiering, subagent-shell commands). Do not edit the ledger or changelog yourself.
 
-Relay the subagent's returned confirmation verbatim as your response. Do not summarize, shorten, or reformat it.
+1. **Hand over known follow-ups** — the agent cannot see this conversation. List every follow-up from this conversation that has no tag yet (CLAUDE.md § No orphaned findings), each pre-routed as: target `<open-task slug>` or `Inbox`, severity High|Med|Low, source, item in words (no code), `[Files: …]`. Write "none" if there are none.
+2. **Dispatch** the whole task to the `silent-release-agent` subagent (Agent tool, `subagent_type: silent-release-agent`, no model override), with that list in the prompt.
+3. **Relay** the agent's returned confirmation verbatim. Do not summarize, shorten or reformat it.
