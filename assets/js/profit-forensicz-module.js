@@ -1,7 +1,9 @@
 /**
  * PROFIT FORENSICZ (STATZ profit breakdown) - journal builder + dialog renderer.
  *
- * Plan: docs/plans/feat-statz-profit-forensicz-1.md (sections 4, 6, 7, 8).
+ * Plans: docs/plans/feat-statz-profit-forensicz-1.md (Phase 1, sections 4, 6, 7, 8) and
+ *        docs/plans/feat-profit-forensicz-phase-2-1.md (Phase 2: search filters, date ranges, group-by,
+ *        four new Red Flagz, one scope resolver).
  *
  * SECURITY CONTRACT (plan 7.1):
  *  - No database string is ever placed into an HTML string. The dialog is built from static
@@ -31,9 +33,20 @@
 
     const LENS_KEYS = Object.freeze(['gross', 'net', 'roc', 'unit', 'cogs']);
     const FOCUS_KEYS = Object.freeze(['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'units']);
-    const RANGE_KEYS = Object.freeze(['all', 'ytd', 'd90', 'd30']);
-    const FLAG_KEYS = Object.freeze(['lost', 'noreconcile', 'nolabel', 'feesest']);
-    const SCOPE_KEYS = Object.freeze(['range', 'search', 'flag', 'focus']);
+    const RANGE_KEYS = Object.freeze(['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom']);
+    /** Push order = ledger chip order: the most severe flags first. */
+    const FLAG_KEYS = Object.freeze(['lost', 'noreconcile', 'unknowntype', 'nolabel', 'drift', 'taxcostonly', 'cogsfallback', 'feesest']);
+    const SCOPE_KEYS = Object.freeze(['range', 'search', 'flag', 'focus', 'group']);
+    const GROUP_KEYS = Object.freeze(['none', 'month', 'product', 'channel', 'type', 'state']);
+    const GROUP_SET = new Set(GROUP_KEYS);
+    const GROUP_NAME = Object.freeze({ none: 'No grouping', month: 'Month', product: 'Product', channel: 'Channel', type: 'Type', state: 'State' });
+    /** Informational flags: shown and counted, but they never block the "No data problems" line. */
+    const INFO_FLAGS = new Set(['feesest', 'cogsfallback']);
+    /** Stored net_profit vs engine net: differences above this many cents raise the `drift` flag. */
+    const DRIFT_TOLERANCE_CENTS = 5;
+    const PIVOT_MAX_GROUPS = 200;
+    const GROUP_KEY_MAX = 200;
+    const GROUP_LABEL_MAX = 60;
     const SORT_KEYS = Object.freeze(['date', 'order', 'channel', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'flags']);
     const LENS_SET = new Set(LENS_KEYS);
     const FOCUS_SET = new Set(FOCUS_KEYS);
@@ -132,9 +145,64 @@
     const FLAG_INFO = Object.freeze({
         lost: { title: 'Lost money', sev: 'critical', icon: '!' },
         noreconcile: { title: 'Doesn’t reconcile', sev: 'critical', icon: '!' },
+        unknowntype: { title: 'Order type the engine does not know', sev: 'critical', icon: '!' },
         nolabel: { title: 'Shipped with no label cost', sev: 'warning', icon: '▲' },
+        drift: { title: 'Stored net differs from the engine', sev: 'warning', icon: '▲' },
+        taxcostonly: { title: 'Sales tax on a cost-only order', sev: 'warning', icon: '▲' },
+        cogsfallback: { title: 'Costed at today’s recipe price', sev: 'info', icon: 'i' },
         feesest: { title: 'Fees are estimates', sev: 'info', icon: 'i' }
     });
+    /** Short ledger chip text per flag (at most 3 chips per row, then "+N"). */
+    const FLAG_CHIP = Object.freeze({
+        lost: 'Loss', noreconcile: 'Gap', unknowntype: 'Odd type', nolabel: 'No label', drift: 'Net drift',
+        taxcostonly: 'Tax', cogsfallback: 'Live cost', feesest: 'Est. fee'
+    });
+    const CHIP_MAX = 3;
+
+    /**
+     * Ship-to state lookup (50 states + DC + 5 territories). Buyer-typed province text is normalized
+     * (lowercase, dots removed, whitespace to "-") and looked up in a frozen Map; a miss is 'other'.
+     * The raw text is never stored on the order, displayed or exported.
+     */
+    const US_STATES = Object.freeze([
+        ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'], ['CA', 'California'], ['CO', 'Colorado'],
+        ['CT', 'Connecticut'], ['DE', 'Delaware'], ['FL', 'Florida'], ['GA', 'Georgia'], ['HI', 'Hawaii'], ['ID', 'Idaho'],
+        ['IL', 'Illinois'], ['IN', 'Indiana'], ['IA', 'Iowa'], ['KS', 'Kansas'], ['KY', 'Kentucky'], ['LA', 'Louisiana'],
+        ['ME', 'Maine'], ['MD', 'Maryland'], ['MA', 'Massachusetts'], ['MI', 'Michigan'], ['MN', 'Minnesota'], ['MS', 'Mississippi'],
+        ['MO', 'Missouri'], ['MT', 'Montana'], ['NE', 'Nebraska'], ['NV', 'Nevada'], ['NH', 'New Hampshire'], ['NJ', 'New Jersey'],
+        ['NM', 'New Mexico'], ['NY', 'New York'], ['NC', 'North Carolina'], ['ND', 'North Dakota'], ['OH', 'Ohio'], ['OK', 'Oklahoma'],
+        ['OR', 'Oregon'], ['PA', 'Pennsylvania'], ['RI', 'Rhode Island'], ['SC', 'South Carolina'], ['SD', 'South Dakota'], ['TN', 'Tennessee'],
+        ['TX', 'Texas'], ['UT', 'Utah'], ['VT', 'Vermont'], ['VA', 'Virginia'], ['WA', 'Washington'], ['WV', 'West Virginia'],
+        ['WI', 'Wisconsin'], ['WY', 'Wyoming'], ['DC', 'District of Columbia'], ['PR', 'Puerto Rico'], ['VI', 'U.S. Virgin Islands'],
+        ['GU', 'Guam'], ['AS', 'American Samoa'], ['MP', 'Northern Mariana Islands']
+    ]);
+    function normStateText(raw) {
+        return String(raw === null || raw === undefined ? '' : raw).slice(0, 64).toLowerCase().replace(/\./g, '').trim().replace(/\s+/g, '-');
+    }
+    const STATE_NAME = new Map();
+    const STATE_LOOKUP = new Map();
+    US_STATES.forEach(function (p) {
+        STATE_NAME.set(p[0], p[1]);
+        STATE_LOOKUP.set(p[0].toLowerCase(), p[0]);
+        STATE_LOOKUP.set(normStateText(p[1]), p[0]);
+    });
+    [['washington-dc', 'DC'], ['virgin-islands', 'VI'], ['united-states-virgin-islands', 'VI']].forEach(function (p) { STATE_LOOKUP.set(p[0], p[1]); });
+    /** Normalized shipping_country values that count as the United States (production stores "United States"). */
+    const US_COUNTRY = new Set(['us', 'usa', 'united states', 'united states of america']);
+
+    /** Province text + country text -> canonical 2-letter code, or 'other' (non-US, blank country, typo, hostile). */
+    function stateKeyOf(row) {
+        if (!row) return 'other';
+        const country = String(row.shipping_country === null || row.shipping_country === undefined ? '' : row.shipping_country)
+            .slice(0, 64).toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
+        if (!US_COUNTRY.has(country)) return 'other';
+        const code = STATE_LOOKUP.get(normStateText(row.shipping_province));
+        return code === undefined ? 'other' : code;
+    }
+    function stateLabel(key) {
+        const name = STATE_NAME.get(key);
+        return name === undefined ? 'Other / unknown' : name;
+    }
 
     const LENS_INFO = Object.freeze({
         gross: { label: 'Gross Revenue (ex-tax)', sort: { key: 'gross', dir: 'desc' } },
@@ -150,7 +218,7 @@
     });
     /** focus key -> ledger column key */
     const FOCUS_COL = Object.freeze({ charges: 'charges', refunds: 'refunds', tax: 'tax', gross: 'gross', fees: 'fees', postage: 'postage', cogs: 'cogs', net: 'net', units: 'units' });
-    const RANGE_LABEL = Object.freeze({ all: 'All time', ytd: 'Year to date', d90: 'Last 90 days', d30: 'Last 30 days' });
+    const RANGE_LABEL = Object.freeze({ all: 'All time', ytd: 'Year to date', d90: 'Last 90 days', d30: 'Last 30 days', qtd: 'This quarter', lq: 'Last quarter', custom: 'Custom range' });
     const COL_ORDER = Object.freeze(['date', 'order', 'channel', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'flags']);
     const MONEY_COLS = Object.freeze(['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net']);
 
@@ -232,6 +300,36 @@
         const s = String(t === null || t === undefined || t === '' ? 'Standard' : t);
         return TYPE_ALLOWLIST.has(s) ? s : 'other';
     }
+    /** 'Refunded - Restocked' -> 'refunded-restocked' (allowlisted type keys only, never user text). */
+    function typeSlug(k) {
+        return String(k).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    }
+    /** Search tokens for one type key: the whole slug plus each hyphen word ('refunded-restocked', 'refunded', 'restocked'). */
+    function typeTokensOf(k) {
+        const slug = typeSlug(k);
+        const out = [slug];
+        slug.split('-').forEach(function (w) { if (w && out.indexOf(w) === -1) out.push(w); });
+        return out;
+    }
+    /** Every value `type:` accepts (built once from TYPE_ALLOWLIST + 'other'); anything else is `bad_type`. */
+    const TYPE_VALUE_SET = (function () {
+        const s = new Set(['other']);
+        TYPE_ALLOWLIST.forEach(function (k) { typeTokensOf(k).forEach(function (t) { s.add(t); }); });
+        return s;
+    })();
+    /** Caps a label at GROUP_LABEL_MAX characters plus an ellipsis. */
+    function capLabel(s) {
+        const t = String(s);
+        return t.length > GROUP_LABEL_MAX ? t.slice(0, GROUP_LABEL_MAX) + '…' : t;
+    }
+    /** Finite stored money (number or numeric string), else null (NULL, '', non-numeric). */
+    function storedMoney(v) {
+        if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+        if (typeof v !== 'number' && typeof v !== 'string') return null;
+        if (typeof v === 'string' && v.trim() === '') return null;
+        const n = Number(v);
+        return isFinite(n) ? n : null;
+    }
 
     function emptyCents() {
         const c = {};
@@ -255,7 +353,10 @@
             cents: emptyCents(), engineNetCents: 0,
             basis: { fees: 'None', postage: 'None', cogs: 'None' }, postageSource: '',
             flags: [], lines: [], searchBlob: '',
-            taxCollectedCents: 0, cogsSnapshotCents: 0, cogsFallbackCents: 0, actualInputs: false, refundCount: 0
+            taxCollectedCents: 0, cogsSnapshotCents: 0, cogsFallbackCents: 0, actualInputs: false, refundCount: 0,
+            // Phase 2 (additive; journal version stays 1). Group keys and filter blobs, computed once here.
+            stateKey: 'other', leadKey: '', leadLabel: '', carrierType: 'Standard', typeTokens: [],
+            skuBlob: '', recipeBlob: '', orderLower: '', storedNetCents: null, driftCents: 0
         };
 
         let productSales = 0; let discount = 0; let ship = 0; let tax = 0; let credit = 0;
@@ -266,12 +367,15 @@
         const skus = []; const recipes = [];
         let carrierRow = null;
         const lineEntries = [];
+        let storedNet = 0; let storedAll = rows.length > 0;
 
         for (let li = 0; li < rows.length; li++) {
             const r = rows[li];
             const ep = r.engineParts || EMPTY_PARTS;
             const tKey = typeKeyOf(r.transaction_type);
             types.add(tKey);
+            const sn = storedMoney(r.net_profit);
+            if (sn === null) storedAll = false; else storedNet += toCents(sn);
             if (ep.isCarrier && carrierRow === null) carrierRow = r;
             const qty = Number(r.qty_sold) || 0;
             if (KEPT_UNIT_TYPES.has(r.transaction_type || 'Standard')) order.unitsKept += qty;
@@ -339,9 +443,43 @@
         if (postSources.size === 0) order.postageSource = lineEntries.some(function (e) { return e.postSourceKey === 'not_required'; }) ? 'not_required' : '';
         else order.postageSource = postSources.size === 1 ? Array.from(postSources)[0] : 'mixed';
 
+        // Group keys and filter fields (plan feat-profit-forensicz-phase-2-1.md section 6).
+        order.carrierType = typeKeyOf(head.transaction_type);
+        let stateRow = null;
+        const hasProvince = function (r) { return !!r && r.shipping_province !== null && r.shipping_province !== undefined && String(r.shipping_province).trim() !== ''; };
+        if (hasProvince(carrierRow)) stateRow = carrierRow;
+        for (let k = 0; stateRow === null && k < rows.length; k++) if (hasProvince(rows[k])) stateRow = rows[k];
+        order.stateKey = stateKeyOf(stateRow);
+        // Lead line: largest revenue, then largest COGS, then lowest line index (rows are already in a fixed order).
+        let lead = -1;
+        for (let k = 0; k < order.lines.length; k++) {
+            const a = order.lines[k];
+            if (lead === -1) { lead = k; continue; }
+            const b = order.lines[lead];
+            if (a.revenueCents > b.revenueCents || (a.revenueCents === b.revenueCents && a.cogsCents > b.cogsCents)) lead = k;
+        }
+        if (lead !== -1) {
+            const ln = order.lines[lead];
+            if (ln.recipe !== '') { order.leadKey = ('r:' + ln.recipe).slice(0, GROUP_KEY_MAX); order.leadLabel = capLabel(ln.recipe); }
+            else if (ln.sku !== '') { order.leadKey = ('s:' + ln.sku).slice(0, GROUP_KEY_MAX); order.leadLabel = capLabel(ln.sku); }
+        }
+        const tokens = [];
+        order.typeKeys.forEach(function (k) { typeTokensOf(k).forEach(function (t) { if (tokens.indexOf(t) === -1) tokens.push(t); }); });
+        order.typeTokens = tokens.sort(cmpPlain);
+        order.skuBlob = skus.join('\u0001').toLowerCase();
+        order.recipeBlob = recipes.join('\u0001').toLowerCase();
+        order.orderLower = String(orderId).toLowerCase();
+        order.storedNetCents = storedAll ? storedNet : null;
+        order.driftCents = storedAll ? engineNet - storedNet : 0;
+
+        // Flags are pushed in FLAG_KEYS order (the first ledger chips are the most severe).
         if (engineNet < 0) order.flags.push('lost');
         if (residual !== 0) order.flags.push('noreconcile');
+        if (types.has('other')) order.flags.push('unknowntype');
         if (noLabel) order.flags.push('nolabel');
+        if (storedAll && Math.abs(order.driftCents) > DRIFT_TOLERANCE_CENTS) order.flags.push('drift');
+        if (carrierRow !== null && carrierRow.isCostOnlyItem === true && tax !== 0) order.flags.push('taxcostonly');
+        if (order.basis.cogs === 'Live fallback' || order.basis.cogs === 'Mixed') order.flags.push('cogsfallback');
         if (fee !== 0) order.flags.push('feesest');
         order.actualInputs = order.basis.fees === 'None' && order.basis.postage !== 'Missing' && order.basis.cogs !== 'Live fallback' && order.basis.cogs !== 'Mixed';
 
@@ -377,8 +515,10 @@
         const s = {
             orderCount: 0, rowCount: 0, cents: emptyCents(), unitsKept: 0, taxCollectedCents: 0,
             cogsSnapshotCents: 0, cogsFallbackCents: 0, closesCount: 0, closesTotal: 0, actualInputsCount: 0,
-            refundOrderCount: 0, feeOrderCount: 0, flagCounts: { lost: 0, noreconcile: 0, nolabel: 0, feesest: 0 }
+            refundOrderCount: 0, feeOrderCount: 0, flagCounts: {}
         };
+        // Built from FLAG_KEYS, never a literal: `counts[missingKey]++` would silently become NaN.
+        for (let f = 0; f < FLAG_KEYS.length; f++) s.flagCounts[FLAG_KEYS[f]] = 0;
         const n = idxs ? idxs.length : orders.length;
         for (let i = 0; i < n; i++) {
             const o = orders[idxs ? idxs[i] : i];
@@ -439,20 +579,292 @@
     function normalizeQuery(raw) {
         return String(raw === null || raw === undefined ? '' : raw).toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 80);
     }
-    /** Plain-text search (operators deferred to B2): every space-separated token must appear in the blob. */
+    /** Plain-text search: every plain token must appear in the order's search blob. */
     function matchesQuery(order, tokens) {
         for (let i = 0; i < tokens.length; i++) if (order.searchBlob.indexOf(tokens[i]) === -1) return false;
         return true;
     }
-    /** Orders in range + search, before the Red Flag filter. Returns an array of order indexes. */
-    function filterPre(orders, range, query, now) {
-        const from = rangeFromKey(range, now);
-        const tokens = query ? query.split(' ') : [];
+
+    // ---- Calendar helpers (integer arithmetic only; Date is never given user text) ----
+
+    function daysInMonth(y, m) {
+        if (m === 2) return (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)) ? 29 : 28;
+        return (m === 4 || m === 6 || m === 9 || m === 11) ? 30 : 31;
+    }
+    /** Real calendar date with a year from 2000 to 2100. */
+    function isValidDateParts(y, m, d) {
+        return Number.isInteger(y) && Number.isInteger(m) && Number.isInteger(d) &&
+            y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(y, m);
+    }
+    /** 'YYYY-MM-DD' -> YYYYMMDD integer, or 0 when the text is not a real date in range. */
+    function dateKeyFromText(raw) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw === null || raw === undefined ? '' : raw));
+        if (!m) return 0;
+        const y = Number(m[1]); const mo = Number(m[2]); const d = Number(m[3]);
+        return isValidDateParts(y, mo, d) ? y * 10000 + mo * 100 + d : 0;
+    }
+    /** A YYYYMMDD integer that is a real date in range. */
+    function isValidDateKey(k) {
+        return Number.isInteger(k) && isValidDateParts(Math.floor(k / 10000), Math.floor(k / 100) % 100, k % 100);
+    }
+    function dateKeyText(k) {
+        return String(Math.floor(k / 10000)) + '-' + String(Math.floor(k / 100) % 100).padStart(2, '0') + '-' + String(k % 100).padStart(2, '0');
+    }
+    function isValidCustom(from, to) { return isValidDateKey(from) && isValidDateKey(to) && from <= to; }
+
+    /**
+     * Date window as YYYYMMDD integers; `to = 0` is open-ended, `{0, 0}` is all time. Local-time boundaries.
+     * qtd = first day of the current calendar quarter; lq = the last full calendar quarter (in Q1 it is Q4
+     * of the prior year); custom = the validated `custom.from`/`custom.to` (invalid -> all time).
+     */
+    function rangeBounds(range, now, custom) {
+        const t = now || new Date();
+        const y = t.getFullYear(); const m0 = t.getMonth();
+        if (range === 'ytd' || range === 'd90' || range === 'd30') return { from: rangeFromKey(range, t), to: 0 };
+        if (range === 'qtd') return { from: y * 10000 + (Math.floor(m0 / 3) * 3 + 1) * 100 + 1, to: 0 };
+        if (range === 'lq') {
+            let q = Math.floor(m0 / 3) - 1; let qy = y;
+            if (q < 0) { q = 3; qy = y - 1; }
+            const lastMonth = q * 3 + 3;
+            return { from: qy * 10000 + (q * 3 + 1) * 100 + 1, to: qy * 10000 + lastMonth * 100 + daysInMonth(qy, lastMonth) };
+        }
+        if (range === 'custom' && custom && isValidCustom(custom.from, custom.to)) return { from: custom.from, to: custom.to };
+        return { from: 0, to: 0 };
+    }
+    /** Fixed display text for a range (custom shows "YYYY-MM-DD to YYYY-MM-DD" built from validated integers). */
+    function rangeText(st) {
+        if (st.range === 'custom' && isValidCustom(st.from, st.to)) return dateKeyText(st.from) + ' to ' + dateKeyText(st.to);
+        return RANGE_SET.has(st.range) && st.range !== 'custom' ? RANGE_LABEL[st.range] : RANGE_LABEL.all;
+    }
+
+    // ---- Search filter grammar (plan section 5). Static patterns only; user text only meets indexOf / Map.get / Set.has. ----
+
+    const OPERATOR_MAP = new Map([
+        ['net', 'net'], ['gross', 'gross'], ['charges', 'charges'], ['residual', 'residual'],
+        ['fees', 'fees'], ['postage', 'postage'], ['cogs', 'cogs'], ['refunds', 'refunds'], ['tax', 'tax'],
+        ['units', 'units'], ['type', 'type'], ['ch', 'ch'], ['channel', 'ch'], ['state', 'state'], ['flag', 'flag'],
+        ['month', 'month'], ['quarter', 'quarter'], ['q', 'quarter'], ['date', 'date'], ['sku', 'sku'], ['recipe', 'recipe'], ['order', 'order']
+    ]);
+    /** canonical money filter -> [order.cents field, absolute value?] */
+    const MONEY_FIELD = new Map([
+        ['net', ['net', false]], ['gross', ['gross', false]], ['charges', ['charges', false]], ['residual', ['residual', false]],
+        ['fees', ['fees', true]], ['postage', ['postage', true]], ['cogs', ['cogs', true]], ['refunds', ['refunds', true]], ['tax', ['taxPassthrough', true]]
+    ]);
+    const TEXT_FIELD = new Map([['sku', 'skuBlob'], ['recipe', 'recipeBlob'], ['order', 'orderLower']]);
+    const CHANNEL_VALUE = new Map([['web', 'web'], ['shopify', 'web'], ['ebay', 'ebay'], ['etsy', 'etsy'], ['tiktok', 'tiktok'], ['manual', 'manual'], ['draft', 'draft'], ['other', 'other']]);
+    const QUERY_REASON = Object.freeze({
+        unknown_filter: 'not a known filter',
+        need_value: 'needs a value after the colon (no spaces, for example net:>5)',
+        bad_money: 'use a dollar amount such as 5 or 12.50 (at most 2 decimals)',
+        bad_cost_sign: 'cost filters take positive amounts',
+        bad_range: 'the first value must not be above the second',
+        bad_units: 'use a whole number',
+        bad_date: 'use a real date such as 2026-03-31',
+        bad_month: 'use a month such as 2026-03',
+        bad_quarter: 'use a quarter such as 2026q2',
+        bad_type: 'not a known order type (see the cheat sheet)',
+        bad_channel: 'use web, ebay, etsy, tiktok, manual, draft or other',
+        bad_state: 'use a US state name or 2-letter code',
+        bad_flag: 'not a known Red Flag key',
+        bad_text: 'use 1 to 40 characters',
+        negation: 'excluding with a minus is not supported yet',
+        too_many: 'too many filters (8 is the limit)'
+    });
+    const MAX_CLAUSES = 8;
+    const TEXT_VALUE_MAX = 40;
+
+    /** Strict money: '10.5' -> 1050, '-0' -> 0. Returns null unless the static pattern matches. Bounded to +-1e9 cents. */
+    function moneyCents(s) {
+        if (!/^-?\d{1,7}(\.\d{1,2})?$/.test(s)) return null;
+        const neg = s.charAt(0) === '-';
+        const body = neg ? s.slice(1) : s;
+        const dot = body.indexOf('.');
+        const whole = dot === -1 ? body : body.slice(0, dot);
+        const frac = dot === -1 ? '' : body.slice(dot + 1);
+        const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+        return neg ? 0 - cents : cents;
+    }
+    function unitsValue(s) {
+        if (!/^\d{1,6}$/.test(s)) return null;
+        const n = Number(s);
+        return n <= 100000 ? n : null;
+    }
+    function monthValue(s) {
+        const m = /^(\d{4})-(\d{2})$/.exec(s);
+        if (!m) return null;
+        const y = Number(m[1]); const mo = Number(m[2]);
+        return (y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12) ? y * 100 + mo : null;
+    }
+    function dateValue(s) { const k = dateKeyFromText(s); return k === 0 ? null : k; }
+
+    /**
+     * Shared comparator/range grammar: `a..b`, or [< <= > >= =] then one value. `conv` returns an integer
+     * or null. Strict comparators become inclusive integer bounds. Returns {lo, hi} or {err}.
+     */
+    function parseBounds(v, conv, badKey, opts) {
+        const o = opts || {};
+        const dd = v.indexOf('..');
+        if (dd !== -1) {
+            if (o.noRange) return { err: badKey };
+            const a = v.slice(0, dd); const b = v.slice(dd + 2);
+            if (a === '' || b === '') return { err: badKey };
+            if (o.cost && (a.charAt(0) === '-' || b.charAt(0) === '-')) return { err: 'bad_cost_sign' };
+            const lo = conv(a); const hi = conv(b);
+            if (lo === null || hi === null) return { err: badKey };
+            if (lo > hi) return { err: 'bad_range' };
+            return { lo: lo, hi: hi };
+        }
+        let op = '=';
+        let rest = v;
+        if (v.indexOf('<=') === 0 || v.indexOf('>=') === 0) { op = v.slice(0, 2); rest = v.slice(2); }
+        else if (v.charAt(0) === '<' || v.charAt(0) === '>' || v.charAt(0) === '=') { op = v.charAt(0); rest = v.slice(1); }
+        if (rest === '') return { err: 'need_value' };
+        if (o.noCompare && op !== '=') return { err: badKey };
+        if (o.cost && rest.charAt(0) === '-') return { err: 'bad_cost_sign' };
+        const x = conv(rest);
+        if (x === null) return { err: badKey };
+        if (op === '<') return { lo: -Infinity, hi: x - 1 };
+        if (op === '<=') return { lo: -Infinity, hi: x };
+        if (op === '>') return { lo: x + 1, hi: Infinity };
+        if (op === '>=') return { lo: x, hi: Infinity };
+        return { lo: x, hi: x };
+    }
+
+    /** One clause from a known filter name and its value: {clause} or {err}. */
+    function parseClause(name, v) {
+        if (v === '') return { err: 'need_value' };
+        if (MONEY_FIELD.has(name)) {
+            const mf = MONEY_FIELD.get(name);
+            const b = parseBounds(v, function (s) { return moneyCents(s); }, 'bad_money', { cost: mf[1] });
+            return b.err ? b : { clause: { kind: 'money', field: mf[0], abs: mf[1], lo: b.lo, hi: b.hi } };
+        }
+        if (name === 'units') {
+            const b = parseBounds(v, unitsValue, 'bad_units');
+            return b.err ? b : { clause: { kind: 'units', lo: b.lo, hi: b.hi } };
+        }
+        if (name === 'date') {
+            const b = parseBounds(v, dateValue, 'bad_date');
+            return b.err ? b : { clause: { kind: 'date', lo: b.lo, hi: b.hi } };
+        }
+        if (name === 'month') {
+            const b = parseBounds(v, monthValue, 'bad_month', { noCompare: true });
+            return b.err ? b : { clause: { kind: 'month', lo: b.lo, hi: b.hi } };
+        }
+        if (name === 'quarter') {
+            const m = /^(\d{4})-?q([1-4])$/.exec(v);
+            if (!m || Number(m[1]) < 2000 || Number(m[1]) > 2100) return { err: 'bad_quarter' };
+            const y = Number(m[1]); const qn = Number(m[2]);
+            return { clause: { kind: 'date', lo: y * 10000 + (qn * 3 - 2) * 100 + 1, hi: y * 10000 + (qn * 3) * 100 + daysInMonth(y, qn * 3) } };
+        }
+        if (name === 'type') return TYPE_VALUE_SET.has(v) ? { clause: { kind: 'type', value: v } } : { err: 'bad_type' };
+        if (name === 'ch') return CHANNEL_VALUE.has(v) ? { clause: { kind: 'ch', value: CHANNEL_VALUE.get(v) } } : { err: 'bad_channel' };
+        if (name === 'state') {
+            if (v === 'other') return { clause: { kind: 'state', value: 'other' } };
+            const code = STATE_LOOKUP.get(normStateText(v));
+            return code === undefined ? { err: 'bad_state' } : { clause: { kind: 'state', value: code } };
+        }
+        if (name === 'flag') return FLAG_SET.has(v) ? { clause: { kind: 'flag', value: v } } : { err: 'bad_flag' };
+        if (TEXT_FIELD.has(name)) {
+            if (v.length > TEXT_VALUE_MAX) return { err: 'bad_text' };
+            return { clause: { kind: 'text', field: TEXT_FIELD.get(name), value: v } };
+        }
+        return { err: 'unknown_filter' };
+    }
+
+    let parseMemoQ = null;
+    let parseMemo = null;
+    /**
+     * Splits a normalized query into plain words, filter clauses and pieces that are NOT applied.
+     * Never throws. `overflow` counts clause pieces past the 8-clause limit that are folded into one
+     * `too_many` entry. Memoized on the last query string.
+     * @returns {{plain:string[], clauses:Object[], invalid:{text:string, reasonKey:string}[], overflow:number}}
+     */
+    function parseQuery(q) {
+        const query = typeof q === 'string' ? q : '';
+        if (parseMemo !== null && parseMemoQ === query) return parseMemo;
+        let out;
+        try {
+            out = { plain: [], clauses: [], invalid: [], overflow: 0 };
+            const tokens = query ? query.split(' ') : [];
+            let tooMany = null;
+            for (let i = 0; i < tokens.length; i++) {
+                const tok = tokens[i];
+                if (tok === '') continue;
+                const colon = tok.indexOf(':');
+                if (colon <= 0) { out.plain.push(tok); continue; }
+                const key = tok.slice(0, colon);
+                const value = tok.slice(colon + 1);
+                if (OPERATOR_MAP.has(key)) {
+                    const r = parseClause(OPERATOR_MAP.get(key), value);
+                    if (r.err) { out.invalid.push({ text: tok, reasonKey: r.err }); continue; }
+                    if (out.clauses.length >= MAX_CLAUSES) {
+                        if (tooMany === null) { tooMany = { text: tok, reasonKey: 'too_many' }; out.invalid.push(tooMany); } else out.overflow++;
+                        continue;
+                    }
+                    out.clauses.push(r.clause);
+                } else if (/^[a-z]{1,12}$/.test(key)) {
+                    out.invalid.push({ text: tok, reasonKey: 'unknown_filter' });
+                } else if ((key.charAt(0) === '-' || key.charAt(0) === '!') && /^[a-z]{1,12}$/.test(key.slice(1))) {
+                    out.invalid.push({ text: tok, reasonKey: 'negation' });
+                } else {
+                    out.plain.push(tok);
+                }
+            }
+        } catch (_e) {
+            out = { plain: query ? query.split(' ').filter(function (t) { return t !== ''; }) : [], clauses: [], invalid: [{ text: query.slice(0, 80), reasonKey: 'unknown_filter' }], overflow: 0 };
+        }
+        parseMemoQ = query;
+        parseMemo = out;
+        return out;
+    }
+
+    function matchClause(o, c) {
+        switch (c.kind) {
+            case 'money': {
+                const raw = o.cents[c.field];
+                const v = c.abs ? Math.abs(raw) : raw;
+                return v >= c.lo && v <= c.hi;
+            }
+            case 'units': return o.unitsKept >= c.lo && o.unitsKept <= c.hi;
+            case 'date': return o.dateKey > 0 && o.dateKey >= c.lo && o.dateKey <= c.hi;
+            case 'month': {
+                if (o.dateKey === 0) return false;
+                const mk = Math.floor(o.dateKey / 100);
+                return mk >= c.lo && mk <= c.hi;
+            }
+            case 'type': return o.typeTokens.indexOf(c.value) !== -1;
+            case 'ch': return o.channel === c.value;
+            case 'state': return o.stateKey === c.value;
+            case 'flag': return o.flags.indexOf(c.value) !== -1;
+            case 'text': return String(o[c.field] || '').indexOf(c.value) !== -1;
+            default: return false;
+        }
+    }
+    /** Plain words (AND substring, as in Phase 1) plus every applied clause (AND). */
+    function matchOrder(o, parsed) {
+        if (!parsed) return true;
+        if (parsed.plain.length && !matchesQuery(o, parsed.plain)) return false;
+        for (let i = 0; i < parsed.clauses.length; i++) if (!matchClause(o, parsed.clauses[i])) return false;
+        return true;
+    }
+
+    /**
+     * Orders in range + search, before the Red Flag filter. Returns an array of order indexes.
+     * The 4-argument form keeps working; `opts = { custom: {from, to}, parsed }` is optional.
+     */
+    function filterPre(orders, range, query, now, opts) {
+        const o5 = opts || {};
+        const b = rangeBounds(range, now, o5.custom);
+        const parsed = o5.parsed || parseQuery(query || '');
+        const bounded = b.from > 0 || b.to > 0;
+        const noQuery = parsed.clauses.length === 0 && parsed.plain.length === 0;
         const out = [];
         for (let i = 0; i < orders.length; i++) {
             const o = orders[i];
-            if (from > 0 && (o.dateKey === 0 || o.dateKey < from)) continue;
-            if (tokens.length && !matchesQuery(o, tokens)) continue;
+            if (bounded && o.dateKey === 0) continue;
+            if (b.from > 0 && o.dateKey < b.from) continue;
+            if (b.to > 0 && o.dateKey > b.to) continue;
+            if (!noQuery && !matchOrder(o, parsed)) continue;
             out.push(i);
         }
         return out;
@@ -462,6 +874,100 @@
         const out = [];
         for (let i = 0; i < idxs.length; i++) if (orders[idxs[i]].flags.indexOf(flag) !== -1) out.push(idxs[i]);
         return out;
+    }
+
+    // ---- Group-by (plan section 6) ----
+
+    /** Group key of one order for an allowlisted dimension ('' = undated / unmapped). */
+    function keyOf(o, dim) {
+        switch (dim) {
+            case 'month': return o.month;
+            case 'product': return o.leadKey;
+            case 'channel': return o.channel;
+            case 'type': return o.carrierType;
+            case 'state': return o.stateKey;
+            default: return '';
+        }
+    }
+    /** Fixed or capped display label for a group key (always rendered with textContent). */
+    function groupLabel(dim, key) {
+        if (dim === 'month') return key || 'Undated';
+        if (dim === 'product') return key ? capLabel(key.slice(2)) : 'Unmapped';
+        if (dim === 'channel') return Object.prototype.hasOwnProperty.call(CHANNEL_LABEL, key) ? CHANNEL_LABEL[key] : CHANNEL_LABEL.other;
+        if (dim === 'type') return key === 'other' ? 'Other type' : (TYPE_ALLOWLIST.has(key) ? key : 'Other type');
+        if (dim === 'state') return stateLabel(key);
+        return '';
+    }
+
+    /**
+     * Pivot groups over `idxs` for one dimension: [{key, label, idxs, sums, fold}]. Every order lands in
+     * exactly one group. Month rows are newest first (undated last); the others are gross high to low,
+     * ties by key. Past PIVOT_MAX_GROUPS the rest fold into one non-drillable "All other" row so the
+     * table still totals to the scope. summarizeOrders runs only for the shown groups and the fold.
+     */
+    function groupOrders(orders, idxs, dim) {
+        if (!GROUP_SET.has(dim) || dim === 'none') return [];
+        const list = idxs || orders.map(function (_o, i) { return i; });
+        const map = new Map();
+        for (let i = 0; i < list.length; i++) {
+            const o = orders[list[i]];
+            const k = keyOf(o, dim);
+            let g = map.get(k);
+            if (!g) { g = { key: k, idxs: [], gross: 0 }; map.set(k, g); }
+            g.idxs.push(list[i]);
+            g.gross += o.cents.gross;
+        }
+        const all = Array.from(map.values());
+        if (dim === 'month') {
+            all.sort(function (a, b) {
+                if (a.key === b.key) return 0;
+                if (a.key === '') return 1;
+                if (b.key === '') return -1;
+                return cmpPlain(b.key, a.key);
+            });
+        } else {
+            all.sort(function (a, b) { return (b.gross - a.gross) || cmpPlain(a.key, b.key); });
+        }
+        const shown = all.slice(0, PIVOT_MAX_GROUPS);
+        const out = shown.map(function (g) {
+            return { key: g.key, label: groupLabel(dim, g.key), idxs: g.idxs, sums: summarizeOrders(orders, g.idxs), fold: false };
+        });
+        if (all.length > PIVOT_MAX_GROUPS) {
+            const rest = all.slice(PIVOT_MAX_GROUPS);
+            const foldIdxs = [];
+            rest.forEach(function (g) { for (let i = 0; i < g.idxs.length; i++) foldIdxs.push(g.idxs[i]); });
+            out.push({ key: null, label: 'All other (' + rest.length + ' groups)', idxs: foldIdxs, sums: summarizeOrders(orders, foldIdxs), fold: true });
+        }
+        return out;
+    }
+
+    /** True when `gsel` is a drill that applies to dimension `dim`. */
+    function drillActive(dim, gsel) {
+        return !!gsel && GROUP_SET.has(dim) && dim !== 'none' && gsel.dim === dim && typeof gsel.key === 'string';
+    }
+
+    /**
+     * The one scope owner (dialog and tests run this same code). spec = {range, from, to, parsed|q, flag, dim, gsel}.
+     *  base        = range AND search filters
+     *  groupSource = base AND flag             (what the pivot groups; the drill is not applied)
+     *  scoped      = base AND drill            (Red Flagz counts and subtotals)
+     *  scope       = base AND flag AND drill   (walk, tiles, headline, ledger, totals row, CSV, print)
+     */
+    function resolveScope(orders, spec, now) {
+        const s = spec || {};
+        const parsed = s.parsed || parseQuery(typeof s.q === 'string' ? s.q : '');
+        const base = filterPre(orders, s.range, null, now, { custom: { from: s.from, to: s.to }, parsed: parsed });
+        const flag = FLAG_SET.has(s.flag) ? s.flag : null;
+        const drill = drillActive(s.dim, s.gsel);
+        const groupSource = filterFlag(orders, base, flag);
+        let scoped = base;
+        let scope = groupSource;
+        if (drill) {
+            const dim = s.dim; const key = s.gsel.key;
+            scoped = base.filter(function (i) { return keyOf(orders[i], dim) === key; });
+            scope = groupSource.filter(function (i) { return keyOf(orders[i], dim) === key; });
+        }
+        return { base: base, groupSource: groupSource, scoped: scoped, scope: scope, drill: drill, parsed: parsed };
     }
 
     const SORT_COST_COLS = new Set(['refunds', 'tax', 'fees', 'postage', 'cogs']);
@@ -548,9 +1054,10 @@
         }
         return lines.join('\r\n');
     }
-    function csvFileName(now) {
+    /** Fixed-form file name; `filtered` adds the fixed '-filtered' suffix (L-1). No user text ever enters it. */
+    function csvFileName(now, filtered) {
         const d = now || new Date();
-        const name = 'profit-forensicz-' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + '.csv';
+        const name = 'profit-forensicz-' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + (filtered === true ? '-filtered' : '') + '.csv';
         return name.replace(/[^A-Za-z0-9._-]/g, '');
     }
 
@@ -720,7 +1227,7 @@
     let dlg = null;
     let refs = null;
     let journal = null;
-    let view = null;              // { pre, scope, ledger, sums, preFlagSums }
+    let view = null;              // computeView(): { pre, groupSource, scoped, scope, drill, parsed, ledger, sums, preSums, flagSub, groups, now }
     let state = null;
     let lifeAbort = null;
     let renderAbort = null;
@@ -755,11 +1262,15 @@
         map.tplRow = window.document.getElementById('pfTplLedgerRow');
         map.tplLine = window.document.getElementById('pfTplXrayLine');
         map.tplEntry = window.document.getElementById('pfTplXrayEntry');
+        map.tplPivotRow = window.document.getElementById('pfTplPivotRow'); // optional: a missing pivot never blocks the dialog
         return map;
     }
 
     function freshState(lens, sort) {
-        return { lens: lens, range: 'all', q: '', flag: null, focus: null, sort: { key: sort.key, dir: sort.dir }, drawerOrderId: null };
+        return {
+            lens: lens, range: 'all', q: '', flag: null, focus: null, sort: { key: sort.key, dir: sort.dir }, drawerOrderId: null,
+            from: 0, to: 0, group: 'none', gsel: null, customOpen: false
+        };
     }
 
     function parseIdx(raw) {
@@ -790,22 +1301,51 @@
     // Scope computation
     // ---------------------------------------------------------------------------------
 
+    /** Per-flag money subtotals over `idxs` (fixed formulas; nolabel uses the aging sentence instead). */
+    function flagSubtotals(orders, idxs) {
+        const sub = { lost: 0, noreconcile: 0, drift: 0, taxcostonly: 0, cogsfallback: 0, feesest: 0 };
+        for (let i = 0; i < idxs.length; i++) {
+            const o = orders[idxs[i]];
+            const f = o.flags;
+            if (!f.length) continue;
+            if (f.indexOf('lost') !== -1) sub.lost += o.cents.net;
+            if (f.indexOf('noreconcile') !== -1) sub.noreconcile += o.cents.residual;
+            if (f.indexOf('drift') !== -1) sub.drift += Math.abs(o.driftCents);
+            if (f.indexOf('taxcostonly') !== -1) sub.taxcostonly += o.taxCollectedCents;
+            if (f.indexOf('cogsfallback') !== -1) sub.cogsfallback += o.cogsFallbackCents;
+            if (f.indexOf('feesest') !== -1) sub.feesest += -o.cents.fees;
+        }
+        return sub;
+    }
+
     function computeView() {
         const orders = journal.orders;
-        const pre = filterPre(orders, state.range, state.q);
-        const scope = filterFlag(orders, pre, state.flag);
-        const sums = summarizeOrders(orders, scope);
-        const preSums = summarizeOrders(orders, pre);
-        let flagSub = { lost: 0, noreconcile: 0, feesest: 0 };
-        for (let i = 0; i < pre.length; i++) {
-            const o = orders[pre[i]];
-            if (o.flags.indexOf('lost') !== -1) flagSub.lost += o.cents.net;
-            if (o.flags.indexOf('noreconcile') !== -1) flagSub.noreconcile += o.cents.residual;
-            if (o.flags.indexOf('feesest') !== -1) flagSub.feesest += -o.cents.fees;
-        }
-        const sorted = sortScope(orders, scope, state.sort, getCollator());
-        view = { pre: pre, scope: scope, ledger: sorted, sums: sums, preSums: preSums, flagSub: flagSub };
+        // Read the clock once per render (L-5): every range in this render uses the same "now".
+        const now = new Date();
+        // Defensive normalization: a custom range without valid dates means all time.
+        if (state.range === 'custom' && !isValidCustom(state.from, state.to)) { state.range = 'all'; state.from = 0; state.to = 0; }
+        if (!GROUP_SET.has(state.group)) state.group = 'none';
+        if (state.gsel && !drillActive(state.group, state.gsel)) state.gsel = null;
+        const parsed = parseQuery(state.q);
+        const r = resolveScope(orders, { range: state.range, from: state.from, to: state.to, parsed: parsed, flag: state.flag, dim: state.group, gsel: state.gsel }, now);
+        const sums = summarizeOrders(orders, r.scope);
+        const preSums = summarizeOrders(orders, r.scoped); // Red Flagz counts: range + filters + drill, ignoring the flag (D-2)
+        const sorted = sortScope(orders, r.scope, state.sort, getCollator());
+        view = {
+            pre: r.base, groupSource: r.groupSource, scoped: r.scoped, scope: r.scope, drill: r.drill, parsed: parsed,
+            ledger: sorted, sums: sums, preSums: preSums, flagSub: flagSubtotals(orders, r.scoped), groups: [], now: now
+        };
         return view;
+    }
+
+    /** Drops a drill whose group no longer exists in the grouped scope (after a refresh, Sandbox return or filter change). */
+    function reresolveDrill() {
+        if (!view.drill) return false;
+        const dim = state.group; const key = state.gsel.key; const orders = journal.orders;
+        for (let i = 0; i < view.groupSource.length; i++) if (keyOf(orders[view.groupSource[i]], dim) === key) return false;
+        state.gsel = null;
+        computeView();
+        return true;
     }
 
     // ---------------------------------------------------------------------------------
@@ -870,12 +1410,13 @@
             li.appendChild(b);
             box.appendChild(li);
         };
-        if (state.range !== 'all') make('range', 'Range', RANGE_LABEL[state.range]);
-        if (state.q) make('search', 'Search', state.q);
+        if (state.range !== 'all') make('range', 'Range', rangeText(state));
+        if (state.q) make('search', view.parsed && view.parsed.invalid.length ? 'Search (part not applied)' : 'Search', state.q);
         if (state.flag) make('flag', 'Flag', FLAG_INFO[state.flag].title);
+        if (view.drill) make('group', 'Group: ' + GROUP_NAME[state.group], state.gsel.label);
         if (state.focus) make('focus', 'Sorted by', FOCUS_NAME[state.focus]);
         refs['clear-all'].hidden = box.children.length === 0;
-        refs.count.textContent = view.scope.length + ' of ' + journal.orders.length + ' orders · ' + RANGE_LABEL[state.range];
+        refs.count.textContent = view.scope.length + ' of ' + journal.orders.length + ' orders · ' + rangeText(state);
         refs.shell.querySelectorAll('[data-pf-range]').forEach(function (b) {
             b.setAttribute('aria-pressed', b.getAttribute('data-pf-range') === state.range ? 'true' : 'false');
         });
@@ -1033,13 +1574,18 @@
 
     function renderFlags() {
         const ps = view.preSums;
+        const unknownN = ps.flagCounts.unknowntype;
         const sub = {
             lost: fmtCents(view.flagSub.lost) + ' net across these orders',
             noreconcile: 'Engine and journal differ by ' + fmtSigned(view.flagSub.noreconcile),
+            unknowntype: unknownN === 1 ? '1 order uses a type the engine does not know' : unknownN + ' orders use a type the engine does not know',
             nolabel: (function () {
                 // Aging is all-time (ignores this dialog's filters); fall back to the original sentence.
                 try { return nolabelSubtext(labelCostAging(journal)); } catch (_e) { return NOLABEL_SENTENCE; }
             })(),
+            drift: 'Stored net differs from the engine by ' + fmtCents(view.flagSub.drift) + ' in total. CEO and SIMULATORZ read the stored value',
+            taxcostonly: fmtCents(view.flagSub.taxcostonly) + ' of sales tax sits on a gift, warranty or other cost-only order',
+            cogsfallback: fmtCents(view.flagSub.cogsfallback) + ' costed at today’s recipe price, so past profit can move',
             feesest: fmtCents(view.flagSub.feesest) + ' estimated, not read from payouts'
         };
         let any = false;
@@ -1047,13 +1593,134 @@
             const key = b.getAttribute('data-pf-flag');
             if (!FLAG_SET.has(key)) return;
             const n = ps.flagCounts[key];
-            if (n > 0 && key !== 'feesest') any = true;
+            if (n > 0 && !INFO_FLAGS.has(key)) any = true;
             b.setAttribute('aria-pressed', state.flag === key ? 'true' : 'false');
             b.setAttribute('data-pf-zero', n === 0 ? 'true' : 'false');
             b.querySelector('.pf-rsub').textContent = n === 0 ? 'None in this scope' : sub[key];
             b.querySelector('.pf-rcount').textContent = String(n);
         });
+        // "No data problems" counts every non-informational flag, whether or not its row is in the markup.
+        FLAG_KEYS.forEach(function (k) { if (!INFO_FLAGS.has(k) && ps.flagCounts[k] > 0) any = true; });
         refs.allclear.hidden = any || !journal.orders.length;
+    }
+
+    // ---- search filter hint, custom range panel (B2.2). Fixed text and the user's own tokens, via textContent only. ----
+
+    /** Fixed-text warning for pieces of the search that are NOT applied (null when everything applied). */
+    function queryHintText(parsed) {
+        if (!parsed || !parsed.invalid.length) return null;
+        const total = parsed.invalid.length + parsed.overflow;
+        const shown = parsed.invalid.slice(0, 3).map(function (inv) {
+            const reason = Object.prototype.hasOwnProperty.call(QUERY_REASON, inv.reasonKey) ? QUERY_REASON[inv.reasonKey] : QUERY_REASON.unknown_filter;
+            return inv.text + ' (' + reason + ')';
+        });
+        const more = total - shown.length;
+        return 'Not applied: ' + shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '') +
+            '. Other filters still apply. Export and Print are paused until this is fixed.';
+    }
+
+    function renderScopeControls() {
+        const hintText = queryHintText(view.parsed);
+        const hint = refs.qhint;
+        if (hint) {
+            hint.hidden = hintText === null;
+            hint.textContent = hintText === null ? '' : hintText;
+        }
+        if (hintText === null) refs.search.removeAttribute('aria-invalid'); else refs.search.setAttribute('aria-invalid', 'true');
+        const panel = refs['range-panel'];
+        if (panel) panel.hidden = !state.customOpen;
+        const customBtn = refs.shell.querySelector('[data-pf-range="custom"]');
+        if (customBtn) customBtn.setAttribute('aria-expanded', state.customOpen ? 'true' : 'false');
+    }
+
+    function setRangeMsg(text) {
+        const m = refs && refs['range-msg'];
+        if (!m) return;
+        m.hidden = !text;
+        m.textContent = text || '';
+    }
+
+    /** Resets the custom-range panel (hidden, empty inputs, no message). Values are only written here and on open. */
+    function resetRangePanel() {
+        if (!refs) return;
+        if (state) state.customOpen = false;
+        if (refs['range-from']) refs['range-from'].value = '';
+        if (refs['range-to']) refs['range-to'].value = '';
+        setRangeMsg('');
+        if (refs['range-panel']) refs['range-panel'].hidden = true;
+    }
+
+    // ---- GROUP BY pivot (B2.2). Fail-soft: its own try/catch, never touches the ledger's refs. ----
+
+    const PIVOT_MONEY = Object.freeze(['charges', 'refunds', 'taxPassthrough', 'gross', 'fees', 'postage', 'cogs', 'net']);
+    const PIVOT_TOTAL_KEYS = Object.freeze(['orders', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net']);
+
+    function pivotCells(s) {
+        const c = s.cents;
+        return [String(s.orderCount), String(s.unitsKept)].concat(PIVOT_MONEY.map(function (k) { return fmtCents(c[k]); }));
+    }
+
+    function setPivotMessage(text) {
+        const msg = refs && refs['pivot-msg'];
+        const wrap = refs && refs['pivot-wrap'];
+        if (msg) { msg.hidden = !text; msg.textContent = text || ''; }
+        if (wrap) wrap.hidden = true;
+    }
+
+    /** Loading state of the pivot (no journal yet). */
+    function paintPivotWaiting() {
+        if (refs && refs['pivot-msg']) setPivotMessage('Waiting for the sales ledger...');
+    }
+
+    function renderPivot() {
+        if (!refs['pivot-msg'] || !refs['pivot-wrap'] || !refs['pivot-rows'] || !refs.tplPivotRow) return;
+        refs.shell.querySelectorAll('[data-pf-group]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b.getAttribute('data-pf-group') === state.group ? 'true' : 'false');
+        });
+        view.groups = [];
+        if (state.group === 'none') { setPivotMessage('Pick a grouping to see where money is made or lost.'); return; }
+        try {
+            const groups = groupOrders(journal.orders, view.groupSource, state.group);
+            view.groups = groups;
+            if (!groups.length) { setPivotMessage('No groups in this scope'); return; }
+            const body = refs['pivot-rows'];
+            const frag = window.document.createDocumentFragment();
+            groups.forEach(function (g, i) {
+                const tr = refs.tplPivotRow.content.firstElementChild.cloneNode(true);
+                const head = tr.firstElementChild;
+                const btn = head.querySelector('.pf-pbtn');
+                if (g.fold) {
+                    head.replaceChildren();
+                    head.textContent = g.label;
+                    tr.setAttribute('data-pf-fold', 'true');
+                } else {
+                    btn.textContent = g.label;
+                    btn.setAttribute('data-pf-gidx', String(i));
+                    const on = view.drill && state.gsel.key === g.key;
+                    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+                    if (on) tr.setAttribute('data-pf-selected', 'true');
+                }
+                const vals = pivotCells(g.sums);
+                const tds = tr.querySelectorAll('td');
+                for (let k = 0; k < tds.length && k < vals.length; k++) tds[k].textContent = vals[k];
+                if (g.sums.cents.net < 0 && tds[vals.length - 1]) tds[vals.length - 1].setAttribute('data-pf-neg', 'true');
+                frag.appendChild(tr);
+            });
+            body.replaceChildren(frag);
+            const totals = pivotCells(summarizeOrders(journal.orders, view.groupSource));
+            refs['pivot-table'].querySelectorAll('[data-pf-ptotal]').forEach(function (cell) {
+                const k = PIVOT_TOTAL_KEYS.indexOf(cell.getAttribute('data-pf-ptotal'));
+                if (k !== -1) cell.textContent = totals[k];
+            });
+            refs['pivot-msg'].hidden = true;
+            refs['pivot-msg'].textContent = '';
+            refs['pivot-wrap'].hidden = false;
+        } catch (e) {
+            view.groups = [];
+            refs['pivot-rows'].replaceChildren();
+            setPivotMessage('Group-by is unavailable. The bridge and ledger are still correct.');
+            log('group-by failed: ' + (e && e.message ? e.message : 'unknown error'), true);
+        }
     }
 
     // ---- ledger ----
@@ -1075,11 +1742,20 @@
         }
         if (o.cents.net < 0) cells[11].setAttribute('data-pf-neg', 'true');
         const fc = cells[12];
+        let shown = 0;
         o.flags.forEach(function (f) {
-            const chip = el('span', 'pf-chip', FLAG_INFO[f].icon + ' ' + (f === 'lost' ? 'Loss' : (f === 'noreconcile' ? 'Gap' : (f === 'nolabel' ? 'No label' : 'Est. fee'))));
+            if (shown >= CHIP_MAX || !Object.prototype.hasOwnProperty.call(FLAG_CHIP, f)) return;
+            const chip = el('span', 'pf-chip', FLAG_INFO[f].icon + ' ' + FLAG_CHIP[f]);
             chip.setAttribute('data-pf-sev', FLAG_INFO[f].sev);
             fc.appendChild(chip);
+            shown++;
         });
+        if (o.flags.length > shown) {
+            const more = el('span', 'pf-chip', '+' + (o.flags.length - shown));
+            more.setAttribute('data-pf-sev', 'info');
+            more.title = (o.flags.length - shown) + ' more Red Flagz on this order. Open its X-Ray to see them all.';
+            fc.appendChild(more);
+        }
         if (state.focus) {
             const col = FOCUS_COL[state.focus];
             const v = col === 'units' ? o.unitsKept : (col === 'tax' ? o.cents.taxPassthrough : o.cents[col]);
@@ -1361,13 +2037,17 @@
         if (!refs || !journal) return;
         if (refs.status.getAttribute('data-pf-kind') === 'info') setStatus(null);
         computeView();
+        const drillDropped = reresolveDrill();
         renderHeadline();
+        renderScopeControls();
         renderCrumbs();
         renderLenses();
         renderReceipt();
         renderWalk();
         renderFlags();
+        renderPivot();
         renderLedger();
+        if (drillDropped) setStatus('info', 'The group you had selected is no longer in this scope, so it was cleared.', false);
         if (state.drawerOrderId !== null && !journal.orderIndex.has(state.drawerOrderId)) {
             state.drawerOrderId = null;
             setStatus('info', 'The order you had open is no longer in the ledger, so the X-Ray was closed.', false);
@@ -1417,6 +2097,7 @@
             }
             refs.rows.replaceChildren();
             refs.rows.appendChild(emptyRow(buildErrorMessage ? 'Ledger unavailable' : 'No orders yet', false));
+            if (buildErrorMessage) { if (refs['pivot-msg']) setPivotMessage('Group-by is unavailable until the profit journal loads.'); } else paintPivotWaiting();
             return;
         }
         setStatus(null);
@@ -1451,7 +2132,17 @@
         const r = resumeState;
         if (LENS_SET.has(r.lens)) state.lens = r.lens;
         if (RANGE_SET.has(r.range)) state.range = r.range;
-        state.q = normalizeQuery(r.q);
+        // Phase 2 fields, each re-validated: custom dates by calendar check, group by allowlist, drill by shape.
+        if (state.range === 'custom') {
+            if (isValidCustom(r.from, r.to)) { state.from = r.from; state.to = r.to; } else { state.range = 'all'; }
+        }
+        state.group = GROUP_SET.has(r.group) ? r.group : 'none';
+        const g = r.gsel;
+        state.gsel = (g && typeof g === 'object' && g.dim === state.group && state.group !== 'none' &&
+            typeof g.key === 'string' && g.key.length <= GROUP_KEY_MAX)
+            ? { dim: g.dim, key: g.key, label: capLabel(typeof g.label === 'string' ? g.label : '') }
+            : null;
+        state.q = normalizeQuery(typeof r.q === 'string' ? r.q : '');
         refs.search.value = state.q;
         state.flag = FLAG_SET.has(r.flag) ? r.flag : null;
         state.focus = FOCUS_SET.has(r.focus) ? r.focus : null;
@@ -1477,8 +2168,27 @@
     // Keyboard, cancel and close handling (bound once per open)
     // ---------------------------------------------------------------------------------
 
+    /**
+     * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the pivot drill,
+     * then the search/filter text, then close the dialog.
+     */
     function stepBack() {
         if (state.drawerOrderId !== null) { closeDrawer(true); return; }
+        if (state.customOpen) {
+            state.customOpen = false;
+            setRangeMsg('');
+            if (view) renderScopeControls(); else if (refs['range-panel']) refs['range-panel'].hidden = true;
+            const c = refs.shell.querySelector('[data-pf-range="custom"]');
+            if (c) c.focus();
+            return;
+        }
+        if (state.gsel) {
+            state.gsel = null;
+            if (ready()) renderAll();
+            const g = refs.shell.querySelector('[data-pf-group="' + (GROUP_SET.has(state.group) ? state.group : 'none') + '"]');
+            if (g) g.focus();
+            return;
+        }
         if (refs.search.value) {
             window.clearTimeout(searchTimer);
             refs.search.value = '';
@@ -1490,7 +2200,7 @@
         closeDialog();
     }
 
-    function hasStepBack() { return state.drawerOrderId !== null || !!refs.search.value; }
+    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.gsel || !!refs.search.value; }
 
     function moveActiveRow(delta) {
         const rows = Array.from(refs.rows.querySelectorAll('tr.pf-row'));
@@ -1522,6 +2232,12 @@
         if (e.key === 'Enter' && plain && refs['xr-label-amount'] && e.target === refs['xr-label-amount']) {
             e.preventDefault();
             if (refs['xr-label-save']) refs['xr-label-save'].click();
+            return;
+        }
+        // Enter in either custom date box presses "Apply range" (same delegator path as a click).
+        if (e.key === 'Enter' && plain && e.target && (e.target === refs['range-from'] || e.target === refs['range-to'])) {
+            e.preventDefault();
+            if (refs['range-apply']) refs['range-apply'].click();
             return;
         }
         if (e.key === '/' && !typing && plain) { e.preventDefault(); refs.search.focus(); return; }
@@ -1606,6 +2322,10 @@
         labelShownOrderId = null;
         if (resuming) { resumeState = o.resume; resumeState.pending = true; }
         refs.search.value = '';
+        refs.search.removeAttribute('aria-invalid');
+        if (refs.qhint) { refs.qhint.hidden = true; refs.qhint.textContent = ''; }
+        resetRangePanel();
+        paintPivotWaiting();
         journal = null; view = null;
 
         dlg.returnValue = '';
@@ -1679,7 +2399,43 @@
         if (!ready()) return;
         const key = el_ && el_.getAttribute ? el_.getAttribute('data-pf-range') : null;
         if (!RANGE_SET.has(key)) return;
+        if (key === 'custom') {
+            // "Custom" only opens or closes the panel; the scope changes only on a valid "Apply range".
+            state.customOpen = !state.customOpen;
+            setRangeMsg('');
+            if (state.customOpen) {
+                const on = state.range === 'custom' && isValidCustom(state.from, state.to);
+                if (refs['range-from']) refs['range-from'].value = on ? dateKeyText(state.from) : '';
+                if (refs['range-to']) refs['range-to'].value = on ? dateKeyText(state.to) : '';
+            }
+            renderScopeControls();
+            if (state.customOpen && refs['range-from']) refs['range-from'].focus();
+            return;
+        }
         state.range = key;
+        state.from = 0; state.to = 0;
+        state.customOpen = false;
+        setRangeMsg('');
+        renderAll();
+    };
+    const RANGE_MSG = Object.freeze({
+        blank: 'Pick both a start date and an end date.',
+        invalid: 'Use real dates between 2000-01-01 and 2100-12-31.',
+        reversed: 'The start date must not be after the end date.'
+    });
+    /** "Apply range" (L-4): any blank, impossible or reversed date changes nothing and shows a fixed message. */
+    window.click_pfRangeApply = function () {
+        if (!ready()) return;
+        const fromEl = refs['range-from']; const toEl = refs['range-to'];
+        if (!fromEl || !toEl) return;
+        const rawFrom = typeof fromEl.value === 'string' ? fromEl.value.trim() : '';
+        const rawTo = typeof toEl.value === 'string' ? toEl.value.trim() : '';
+        if (rawFrom === '' || rawTo === '') { setRangeMsg(RANGE_MSG.blank); return; }
+        const f = dateKeyFromText(rawFrom); const t = dateKeyFromText(rawTo);
+        if (f === 0 || t === 0) { setRangeMsg(RANGE_MSG.invalid); return; }
+        if (f > t) { setRangeMsg(RANGE_MSG.reversed); return; }
+        state.range = 'custom'; state.from = f; state.to = t;
+        setRangeMsg('');
         renderAll();
     };
     window.click_pfFlag = function (el_) {
@@ -1693,20 +2449,44 @@
         if (!ready()) return;
         const key = el_ && el_.getAttribute ? el_.getAttribute('data-pf-scope') : null;
         if (!SCOPE_SET.has(key)) return;
-        if (key === 'range') state.range = 'all';
+        if (key === 'range') { state.range = 'all'; state.from = 0; state.to = 0; resetRangePanel(); }
         else if (key === 'search') { window.clearTimeout(searchTimer); state.q = ''; refs.search.value = ''; }
         else if (key === 'flag') state.flag = null;
+        else if (key === 'group') state.gsel = null;
         else { state.focus = null; state.sort = { key: LENS_INFO[state.lens].sort.key, dir: LENS_INFO[state.lens].sort.dir }; }
         renderAll();
     };
+    /** Clears range (incl. custom dates), filters, flag, drill and focus; keeps the group-by choice (a view mode, like the lens). */
     window.click_pfClearAll = function () {
         if (!ready()) return;
         window.clearTimeout(searchTimer);
-        state.range = 'all'; state.q = ''; state.flag = null; state.focus = null;
+        state.range = 'all'; state.from = 0; state.to = 0; state.q = ''; state.flag = null; state.focus = null; state.gsel = null;
         state.sort = { key: LENS_INFO[state.lens].sort.key, dir: LENS_INFO[state.lens].sort.dir };
         refs.search.value = '';
+        resetRangePanel();
         renderAll();
         refs.search.focus();
+    };
+    window.click_pfGroup = function (el_) {
+        if (!ready()) return;
+        const key = el_ && el_.getAttribute ? el_.getAttribute('data-pf-group') : null;
+        if (!GROUP_SET.has(key)) return;
+        if (key !== state.group) { state.group = key; state.gsel = null; }
+        renderAll();
+    };
+    /** Pivot row drill: toggles the drill for that group. Only an integer index rides on the button. */
+    window.click_pfGroupRow = function (el_) {
+        if (!ready() || !view || !Array.isArray(view.groups)) return;
+        const idx = parseIdx(el_ && el_.getAttribute ? el_.getAttribute('data-pf-gidx') : '');
+        if (idx < 0 || idx >= view.groups.length) return;
+        const g = view.groups[idx];
+        if (!g || g.fold || typeof g.key !== 'string' || state.group === 'none') return;
+        const same = !!state.gsel && state.gsel.dim === state.group && state.gsel.key === g.key;
+        state.gsel = same ? null : { dim: state.group, key: g.key, label: g.label };
+        renderAll();
+        // Groups come from the grouped scope, which ignores the drill, so the same index is the same group.
+        const b = refs['pivot-rows'] ? refs['pivot-rows'].querySelector('[data-pf-gidx="' + idx + '"]') : null;
+        if (b) b.focus({ preventScroll: true });
     };
     window.click_pfSort = function (el_) {
         if (!ready()) return;
@@ -1936,13 +2716,16 @@
 
     window.click_pfOpenSandbox = function () {
         if (!ready()) return;
+        flushSearch();
         const o = selectedOrder();
         if (!o) return;
         if (typeof window.openSandboxForOrder !== 'function') { setStatus('error', 'The Sandbox is not available on this page.', false); return; }
         const orderId = o.orderId;
         resumeState = {
             orderId: orderId, lens: state.lens, range: state.range, q: state.q, flag: state.flag, focus: state.focus,
-            sort: { key: state.sort.key, dir: state.sort.dir }, scrollTop: refs.twrap.scrollTop, pending: false, restoreFocus: false
+            sort: { key: state.sort.key, dir: state.sort.dir }, scrollTop: refs.twrap.scrollTop, pending: false, restoreFocus: false,
+            from: state.from, to: state.to, group: state.group,
+            gsel: state.gsel ? { dim: state.gsel.dim, key: state.gsel.key, label: state.gsel.label } : null
         };
         clearSandboxListener();
         sandboxListener = function () {
@@ -1995,6 +2778,33 @@
             if (ready()) renderAll();
         }, 150);
     };
+    /** Applies typed-but-pending search text now (a click inside the 150 ms debounce must use the new scope). */
+    function flushSearch() {
+        if (!refs || !refs.search || !state) return;
+        window.clearTimeout(searchTimer);
+        const q = normalizeQuery(refs.search.value);
+        if (q !== state.q) {
+            state.q = q;
+            if (ready()) renderAll();
+        }
+    }
+    /**
+     * D-5: Export and Print pause while a search filter is invalid (an unapplied piece could make an
+     * accountant think the file is filtered). Flushes a pending search first.
+     */
+    function outputAllowed() {
+        flushSearch();
+        if (view && view.parsed && view.parsed.invalid.length > 0) {
+            setStatus('info', 'Fix or remove the highlighted search filter first.', false);
+            refs.search.focus();
+            return false;
+        }
+        return true;
+    }
+    /** True when the listed orders are anything other than plain, unfiltered All time (group-by or focus alone do not count). */
+    function isFilteredScope() {
+        return state.range !== 'all' || state.q !== '' || !!state.flag || !!(view && view.drill);
+    }
 
     // ---------------------------------------------------------------------------------
     // Export CSV (behind PF_EXPORT_ENABLED) and Print P&L
@@ -2006,7 +2816,7 @@
         const url = window.URL.createObjectURL(blob);
         const a = window.document.createElement('a');
         a.href = url;
-        a.download = csvFileName();
+        a.download = csvFileName(new Date(), isFilteredScope());
         window.document.body.appendChild(a);
         a.click();
         a.remove();
@@ -2015,6 +2825,7 @@
 
     window.click_pfExportCsv = async function () {
         if (!PF_EXPORT_ENABLED || !ready()) return;
+        if (!outputAllowed()) return;
         const run = async function () {
             try { downloadCsv(); } catch (e) { setStatus('error', 'Export failed: ' + (e && e.message ? e.message : 'unknown error'), false); throw e; }
         };
@@ -2037,9 +2848,10 @@
         const root = el('div');
         const s = view.sums; const c = s.cents;
         root.appendChild(el('h1', null, 'PROFIT FORENSICZ - P&L'));
-        let scopeText = RANGE_LABEL[state.range] + ' · ' + view.scope.length + ' of ' + journal.orders.length + ' orders';
+        let scopeText = rangeText(state) + ' · ' + view.scope.length + ' of ' + journal.orders.length + ' orders';
         if (state.q) scopeText += ' · search "' + state.q + '"';
         if (state.flag) scopeText += ' · flag: ' + FLAG_INFO[state.flag].title;
+        if (view.drill) scopeText += ' · Group: ' + GROUP_NAME[state.group] + ' ' + state.gsel.label;
         root.appendChild(el('p', null, scopeText));
         root.appendChild(el('p', null, 'Generated ' + new Date().toLocaleString() + '. Fees are estimates; the ledger totals row equals the bridge.'));
 
@@ -2058,6 +2870,27 @@
         FLAG_KEYS.forEach(function (k) { const tr = el('tr'); tr.appendChild(td(FLAG_INFO[k].title, false)); tr.appendChild(td(String(s.flagCounts[k]), true)); fb.appendChild(tr); });
         ft.appendChild(fb);
         root.appendChild(ft);
+
+        if (state.group !== 'none' && GROUP_SET.has(state.group) && Array.isArray(view.groups) && view.groups.length) {
+            root.appendChild(el('h2', null, 'Group by ' + GROUP_NAME[state.group]));
+            const pt = el('table'); const ph = el('thead'); const phr = el('tr');
+            phr.appendChild(th('Group', false));
+            ['Orders', 'Units', 'Charges', 'Refunds', 'Tax', 'Gross', 'Fees', 'Postage', 'COGS', 'Net'].forEach(function (t) { phr.appendChild(th(t, true)); });
+            ph.appendChild(phr); pt.appendChild(ph);
+            const pb = el('tbody');
+            view.groups.forEach(function (g) {
+                const tr = el('tr');
+                tr.appendChild(td(g.label, false));
+                pivotCells(g.sums).forEach(function (v) { tr.appendChild(td(v, true)); });
+                pb.appendChild(tr);
+            });
+            pt.appendChild(pb);
+            const pf = el('tfoot'); const pfr = el('tr');
+            pfr.appendChild(td('All groups', false));
+            pivotCells(summarizeOrders(journal.orders, view.groupSource)).forEach(function (v) { pfr.appendChild(td(v, true)); });
+            pf.appendChild(pfr); pt.appendChild(pf);
+            root.appendChild(pt);
+        }
 
         root.appendChild(el('h2', null, 'Order Ledger'));
         const lt = el('table'); const lh = el('thead'); const hr = el('tr');
@@ -2082,6 +2915,7 @@
 
     window.click_pfPrintPnl = function () {
         if (!ready()) return;
+        if (!outputAllowed()) return;
         try {
             // Serialization of a detached container escapes every text node; the sanitizer is a second layer.
             const bodyHtml = buildPrintBody().innerHTML;
@@ -2148,6 +2982,16 @@
         labelCostAging: labelCostAging,
         nolabelSubtext: nolabelSubtext,
         paintLabelCostAging: paintLabelCostAging,
+        // Phase 2 test seams (pure functions and frozen allowlists only).
+        parseQuery: parseQuery,
+        matchOrder: matchOrder,
+        rangeBounds: rangeBounds,
+        resolveScope: resolveScope,
+        groupOrders: groupOrders,
+        stateKeyOf: stateKeyOf,
+        isValidDateParts: isValidDateParts,
+        FLAG_KEYS: FLAG_KEYS,
+        GROUP_KEYS: GROUP_KEYS,
         lastBuildMs: function () { return lastBuildMs; }
     };
 })();

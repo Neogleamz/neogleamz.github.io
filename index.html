@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script src="assets/js/system-version.js?v=v.2026.12.23.2059"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.23.2145"></script>
     <meta charset="UTF-8">
     <!-- CSP via <meta> tag: report-uri/report-to directives are silently ignored here
          per W3C CSP spec §7.1 — they only function in HTTP response headers.
@@ -19,7 +19,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.2059"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.2145"></script>
 
     <script>
         const savedTheme = localStorage.getItem("theme") || "light";
@@ -3785,6 +3785,37 @@
             #profitForensiczModal .pf-crumb b { font-family: var(--pf-font-data); }
             #profitForensiczModal .pf-crumb-x { margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--pf-accent); font-weight: 500; color: var(--text-muted); }
             #profitForensiczModal #pfClearAllBtn { min-height: 48px; }
+            #profitForensiczModal #pfSearch[aria-invalid="true"] { border-color: var(--pf-warn); box-shadow: inset 0 0 0 1px var(--pf-warn); }
+            #profitForensiczModal .pf-qhint { flex-basis: 100%; margin: 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--pf-warn); background: var(--pf-warn-bg); color: var(--pf-warn); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+            #profitForensiczModal .pf-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; flex-basis: 100%; padding: 12px; border: 1px solid var(--border-input); border-radius: 10px; background: var(--bg-container); }
+            #profitForensiczModal .pf-custom label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-main); }
+            #profitForensiczModal .pf-custom input[type="date"] { min-height: 48px; padding: 0 12px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-input); color: var(--text-heading); font-family: var(--pf-font-data); font-size: 13px; }
+            #profitForensiczModal .pf-custom button { min-height: 48px; padding: 0 16px; border-radius: 6px; cursor: pointer; }
+            #profitForensiczModal .pf-rmsg { flex-basis: 100%; margin: 0; font-size: 12.5px; font-weight: 600; color: var(--pf-warn); }
+            #profitForensiczModal .pf-ophelp { flex-basis: 100%; font-size: 12.5px; color: var(--text-main); }
+            #profitForensiczModal .pf-ophelp summary { display: flex; align-items: center; width: fit-content; min-height: 48px; padding: 0 14px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-input); color: var(--text-heading); font-weight: 600; cursor: pointer; }
+            #profitForensiczModal .pf-ophelp-body { display: flex; flex-direction: column; gap: 6px; max-width: 110ch; padding: 10px 4px 0; }
+            #profitForensiczModal .pf-ophelp-body p { margin: 0; }
+            #profitForensiczModal .pf-ophelp-body ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+            #profitForensiczModal .pf-ophelp code { font-family: var(--pf-font-data); font-size: 12px; color: var(--text-heading); }
+
+            #profitForensiczModal .pf-groups { display: inline-flex; flex-wrap: wrap; align-self: flex-start; border: 1px solid var(--border-input); border-radius: 6px; overflow: hidden; background: var(--bg-input); }
+            #profitForensiczModal .pf-groups button { min-height: 48px; padding: 0 14px; border: 0; border-right: 1px solid var(--border-input); border-radius: 0; background: none; font-size: 13px; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+            #profitForensiczModal .pf-groups button:last-child { border-right: 0; }
+            #profitForensiczModal .pf-groups button[aria-pressed="true"] { background: var(--pf-accent-soft); color: var(--pf-accent-ink); box-shadow: inset 0 0 0 1px var(--pf-accent); }
+            #profitForensiczModal .pf-pmsg { margin: 0; font-size: 13px; color: var(--text-muted); }
+            #profitForensiczModal .pf-pwrap { overflow: auto; max-height: min(50vh, 520px); border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-container); }
+            #profitForensiczModal .pf-ptable { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+            #profitForensiczModal .pf-ptable th, #profitForensiczModal .pf-ptable td { padding: 6px 10px; border-bottom: 1px solid var(--pf-gridline) !important; background: none; color: var(--text-main); text-align: left; white-space: nowrap; text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 400; cursor: default; }
+            #profitForensiczModal .pf-ptable thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-panel); color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+            #profitForensiczModal .pf-ptable .pf-num { text-align: right; font-family: var(--pf-font-data); font-variant-numeric: tabular-nums; }
+            #profitForensiczModal .pf-ptable tbody th { padding: 2px 4px; min-width: 160px; white-space: normal; }
+            #profitForensiczModal .pf-pbtn { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 48px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-heading); text-align: left; font-size: 13px; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+            #profitForensiczModal .pf-pbtn:hover { background: var(--pf-row-hover); }
+            #profitForensiczModal .pf-pbtn[aria-pressed="true"] { border-color: var(--pf-accent); background: var(--pf-row-active); color: var(--pf-accent-ink); }
+            #profitForensiczModal .pf-ptable tr[data-pf-fold="true"] th { padding: 8px 14px; color: var(--text-muted); font-style: italic; }
+            #profitForensiczModal .pf-ptable td[data-pf-neg="true"] { color: var(--pf-bad); font-weight: 700; }
+            #profitForensiczModal .pf-ptable tfoot th, #profitForensiczModal .pf-ptable tfoot td { position: sticky; bottom: 0; z-index: 2; background: var(--bg-panel); border-top: 1px solid var(--border-color); border-bottom: 0 !important; padding: 10px; font-weight: 700; color: var(--text-heading); }
 
             #profitForensiczModal .pf-lenses { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
             #profitForensiczModal .pf-lens { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; min-height: 104px; padding: 14px 16px; text-align: left; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel); cursor: pointer; }
@@ -3972,10 +4003,42 @@
                         <button type="button" data-click="click_pfRange" data-pf-range="ytd" aria-pressed="false">YTD</button>
                         <button type="button" data-click="click_pfRange" data-pf-range="d90" aria-pressed="false">90 days</button>
                         <button type="button" data-click="click_pfRange" data-pf-range="d30" aria-pressed="false">30 days</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="qtd" aria-pressed="false">This quarter</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="lq" aria-pressed="false">Last quarter</button>
+                        <button type="button" data-click="click_pfRange" data-pf-range="custom" aria-pressed="false" aria-expanded="false" aria-controls="pfRangePanel">Custom</button>
+                    </div>
+                    <div class="pf-custom" id="pfRangePanel" data-pf-ref="range-panel" role="group" aria-label="Custom date range" hidden>
+                        <label>From
+                            <input type="date" id="pfRangeFrom" data-pf-ref="range-from" min="2000-01-01" max="2100-12-31">
+                        </label>
+                        <label>To
+                            <input type="date" id="pfRangeTo" data-pf-ref="range-to" min="2000-01-01" max="2100-12-31">
+                        </label>
+                        <button type="button" id="pfRangeApplyBtn" class="btn-blue" data-pf-ref="range-apply" data-click="click_pfRangeApply">Apply range</button>
+                        <p class="pf-rmsg" role="status" data-pf-ref="range-msg" hidden></p>
                     </div>
                     <label class="pf-sr" for="pfSearch">Search orders</label>
-                    <input id="pfSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Search order, SKU, recipe, channel...  (press / to jump here)" data-input="input_pfSearch">
+                    <input id="pfSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Search or filter, for example ebay or net:&lt;0 (press / to jump here)" aria-describedby="pfQueryHint" data-input="input_pfSearch">
                     <span class="pf-count" data-pf-ref="count" aria-live="polite"></span>
+                    <p class="pf-qhint" id="pfQueryHint" role="status" data-pf-ref="qhint" hidden></p>
+                    <details class="pf-ophelp">
+                        <summary>Search filters</summary>
+                        <div class="pf-ophelp-body">
+                            <p>Plain words still search order, SKU, recipe, channel and type. Add filters as <code>name:value</code> with no spaces. Everything you type must match, and repeating a filter narrows further.</p>
+                            <ul>
+                                <li><code>net</code>, <code>gross</code>, <code>charges</code>, <code>residual</code>: money, for example <code>net:&lt;0</code> (lost money), <code>net:&gt;=10.50</code>, <code>gross:20..100</code>.</li>
+                                <li><code>fees</code>, <code>postage</code>, <code>cogs</code>, <code>refunds</code>, <code>tax</code>: costs as positive amounts, for example <code>fees:&gt;5</code> means fees over $5.</li>
+                                <li><code>units</code>: whole numbers, for example <code>units:&gt;=2</code> or <code>units:1..3</code>.</li>
+                                <li><code>type</code>: an order type, for example <code>type:gift</code>, <code>type:exchange</code>, <code>type:refunded-restocked</code>, <code>type:other</code>. It finds orders with that type on any line; the Type group uses each order&rsquo;s main line, so the two can differ.</li>
+                                <li><code>ch</code> or <code>channel</code>: <code>web</code> (or <code>shopify</code>), <code>ebay</code>, <code>etsy</code>, <code>tiktok</code>, <code>manual</code>, <code>draft</code>, <code>other</code>.</li>
+                                <li><code>state</code>: ship-to US state by 2-letter code or name with hyphens, for example <code>state:tx</code>, <code>state:new-york</code>, or <code>state:other</code> (outside the US or unknown).</li>
+                                <li><code>flag</code>: a Red Flag key: <code>lost</code>, <code>noreconcile</code>, <code>unknowntype</code>, <code>nolabel</code>, <code>drift</code>, <code>taxcostonly</code>, <code>cogsfallback</code>, <code>feesest</code>.</li>
+                                <li><code>month</code>: <code>month:2026-06</code> or <code>month:2026-01..2026-03</code>. <code>quarter</code> or <code>q</code>: <code>q:2026q2</code>. <code>date</code>: <code>date:2026-03-31</code>, <code>date:&gt;=2026-03-01</code> or <code>date:2026-01-01..2026-03-31</code>. Undated orders never match.</li>
+                                <li><code>sku</code>, <code>recipe</code>, <code>order</code>: text contained in that field, 1 to 40 characters.</li>
+                            </ul>
+                            <p>A filter that is misspelled or has a bad value is not applied, a note says why, and Export CSV and Print P&amp;L pause until you fix or remove it. Excluding with a minus is not supported yet. At most 8 filters apply. Careful with spaces: <code>net:&gt; 5</code> is read as <code>net:&gt;</code> (missing its value) plus the word <code>5</code>.</p>
+                        </div>
+                    </details>
                     <ol class="pf-crumbs" data-pf-ref="crumbs" aria-label="Active scope filters"></ol>
                     <button id="pfClearAllBtn" type="button" class="btn-ghost-base" data-pf-ref="clear-all" data-click="click_pfClearAll" hidden>Clear all</button>
                 </section>
@@ -4036,12 +4099,69 @@
                         <ul class="pf-flag-list">
                             <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="lost" data-pf-sev="critical" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">!</span><span class="pf-rtext"><b>Lost money</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
                             <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="noreconcile" data-pf-sev="critical" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">!</span><span class="pf-rtext"><b>Doesn&rsquo;t reconcile</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="unknowntype" data-pf-sev="critical" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">!</span><span class="pf-rtext"><b>Order type the engine does not know</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
                             <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="nolabel" data-pf-sev="warning" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">&#9650;</span><span class="pf-rtext"><b>Shipped with no label cost</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="drift" data-pf-sev="warning" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">&#9650;</span><span class="pf-rtext"><b>Stored net differs from the engine</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="taxcostonly" data-pf-sev="warning" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">&#9650;</span><span class="pf-rtext"><b>Sales tax on a cost-only order</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
+                            <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="cogsfallback" data-pf-sev="info" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">i</span><span class="pf-rtext"><b>Costed at today&rsquo;s recipe price</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
                             <li><button type="button" class="pf-rrow" data-click="click_pfFlag" data-pf-flag="feesest" data-pf-sev="info" aria-pressed="false"><span class="pf-ricon" aria-hidden="true">i</span><span class="pf-rtext"><b>Fees are estimates</b><span class="pf-rsub"></span></span><span class="pf-rcount"></span></button></li>
                         </ul>
                         <p class="pf-allclear" data-pf-ref="allclear" hidden>&#10003; No data problems in this scope.</p>
                     </section>
                 </div>
+
+                <section class="pf-panel pf-pivot" aria-label="Group by">
+                    <div class="pf-panel-head">
+                        <div>
+                            <h3 class="pf-panel-title">GROUP BY</h3>
+                            <p class="pf-panel-sub">Split the current scope into groups to see where money is made or lost. Click a group to scope the whole dialog to it; click it again to go back.</p>
+                        </div>
+                    </div>
+                    <div class="pf-groups" role="group" aria-label="Group by">
+                        <button type="button" data-click="click_pfGroup" data-pf-group="none" aria-pressed="true">No grouping</button>
+                        <button type="button" data-click="click_pfGroup" data-pf-group="month" aria-pressed="false">Month</button>
+                        <button type="button" data-click="click_pfGroup" data-pf-group="product" aria-pressed="false">Product</button>
+                        <button type="button" data-click="click_pfGroup" data-pf-group="channel" aria-pressed="false">Channel</button>
+                        <button type="button" data-click="click_pfGroup" data-pf-group="type" aria-pressed="false">Type</button>
+                        <button type="button" data-click="click_pfGroup" data-pf-group="state" aria-pressed="false">State</button>
+                    </div>
+                    <p class="pf-pmsg" role="status" data-pf-ref="pivot-msg">Pick a grouping to see where money is made or lost.</p>
+                    <div class="pf-pwrap" data-pf-ref="pivot-wrap" hidden>
+                        <table class="pf-ptable" data-pf-ref="pivot-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Group</th>
+                                    <th scope="col" class="pf-num">Orders</th>
+                                    <th scope="col" class="pf-num">Units</th>
+                                    <th scope="col" class="pf-num">Charges</th>
+                                    <th scope="col" class="pf-num">Refunds</th>
+                                    <th scope="col" class="pf-num">Tax</th>
+                                    <th scope="col" class="pf-num">Gross</th>
+                                    <th scope="col" class="pf-num">Fees</th>
+                                    <th scope="col" class="pf-num">Postage</th>
+                                    <th scope="col" class="pf-num">COGS</th>
+                                    <th scope="col" class="pf-num">Net</th>
+                                </tr>
+                            </thead>
+                            <tbody data-pf-ref="pivot-rows"></tbody>
+                            <tfoot>
+                                <tr>
+                                    <th scope="row">All groups</th>
+                                    <td class="pf-num" data-pf-ptotal="orders"></td>
+                                    <td class="pf-num" data-pf-ptotal="units"></td>
+                                    <td class="pf-num" data-pf-ptotal="charges"></td>
+                                    <td class="pf-num" data-pf-ptotal="refunds"></td>
+                                    <td class="pf-num" data-pf-ptotal="tax"></td>
+                                    <td class="pf-num" data-pf-ptotal="gross"></td>
+                                    <td class="pf-num" data-pf-ptotal="fees"></td>
+                                    <td class="pf-num" data-pf-ptotal="postage"></td>
+                                    <td class="pf-num" data-pf-ptotal="cogs"></td>
+                                    <td class="pf-num" data-pf-ptotal="net"></td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                </section>
 
                 <section class="pf-panel pf-ledger" aria-label="Order Ledger">
                     <div class="pf-panel-head">
@@ -4160,6 +4280,9 @@
         </template>
         <template id="pfTplXrayEntry">
             <li class="pf-xe"><span class="sign"></span><span class="label"></span><span class="pf-badge"></span><span class="amount"></span></li>
+        </template>
+        <template id="pfTplPivotRow">
+            <tr class="pf-prow"><th scope="row"><button type="button" class="pf-pbtn" data-click="click_pfGroupRow" data-pf-gidx="0" aria-pressed="false"></button></th><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td><td class="pf-num"></td></tr>
         </template>
         <!-- PF:END -->
 
@@ -6642,22 +6765,22 @@
         }
     };
 </script>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.23.2059"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.23.2059"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.23.2145"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.23.2145"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -7448,9 +7571,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.2059"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.2145"></script>
     <script src="assets/js/label-designer.js?v=1"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.23.2059"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.23.2145"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">

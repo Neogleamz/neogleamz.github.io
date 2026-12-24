@@ -481,7 +481,9 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         expect(PF_BLOCK).not.toMatch(/\son(click|change|input|keydown|keyup|load|error)\s*=/i);
         expect(PF_BLOCK).not.toMatch(/javascript:/i);
         const templates = PF_BLOCK.match(/<template[\s\S]*?<\/template>/g) || [];
-        expect(templates).toHaveLength(3);
+        expect(templates).toHaveLength(4); // ledger row, X-Ray line, X-Ray entry, pivot row (Phase 2)
+        // Phase 2 adds no Close button: the dialog Close and Close X-Ray stay the only red buttons.
+        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(2);
         templates.forEach((t) => {
             const inner = t.replace(/^<template[^>]*>/, '');
             expect(inner).not.toMatch(/\sid\s*=/);
@@ -494,7 +496,8 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
     test('every data-click / data-input token in the PF markup and module has a delegator case and a window handler', () => {
         const tokens = new Set([...(PF_BLOCK.match(/data-(?:click|input)="([a-zA-Z_]+)"/g) || []).map((m) => m.split('"')[1])]);
         (MODULE_SRC.match(/'(click_pf[A-Za-z]+)'/g) || []).forEach((m) => tokens.add(m.replace(/'/g, '')));
-        expect(tokens.size).toBeGreaterThanOrEqual(19);
+        expect(tokens.size).toBeGreaterThanOrEqual(22);
+        ['click_pfRangeApply', 'click_pfGroup', 'click_pfGroupRow'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 2
         expect(tokens.has('click_pfSaveLabelCost')).toBe(true); // B4e Label cost box
         expect(tokens.has('click_pfMarkNoLabel')).toBe(true);
         tokens.forEach((t) => {
@@ -502,8 +505,8 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
             expect(typeof window[t]).toBe('function');
         });
         const cases = (DELEGATOR_SRC.match(/case '(?:click|input)_pf[A-Za-z]+':/g) || []);
-        expect(cases).toHaveLength(20); // 19 click + 1 input
-        expect(new Set(cases).size).toBe(20);
+        expect(cases).toHaveLength(23); // 22 click + 1 input
+        expect(new Set(cases).size).toBe(23);
     });
 });
 
@@ -1175,6 +1178,25 @@ describe('Performance (asserted at 3x the plan budget; measured values are repor
         expect(msSearch).toBeLessThanOrEqual(450);
     });
 
+    test('Phase 2: 20,000 orders, filtered resolveScope <= 450 ms (budget 150) and groupOrders <= 300 ms (budget 100)', () => {
+        const j = PF.buildProfitJournal(processRows(synthetic(20000)));
+        const now = new Date(2026, 6, 1);
+        let t0 = Date.now();
+        const r = PF.resolveScope(j.orders, { range: 'ytd', q: 'net:>0 fees:>1 ch:web sku:sku-1 month:2026-01..2026-06', flag: 'feesest', dim: 'product', gsel: null }, now);
+        const msScope = Date.now() - t0;
+        expect(r.scope.length).toBeGreaterThan(0);
+        let msGroup = 0;
+        ['month', 'product', 'channel', 'type', 'state'].forEach((dim) => {
+            t0 = Date.now();
+            const g = PF.groupOrders(j.orders, null, dim);
+            msGroup = Math.max(msGroup, Date.now() - t0);
+            expect(g.reduce((a, x) => a + x.sums.orderCount, 0)).toBe(20000);
+        });
+        console.log(`[PF perf] filtered resolveScope 20,000 orders: ${msScope} ms | slowest groupOrders 20,000 orders: ${msGroup} ms`);
+        expect(msScope).toBeLessThanOrEqual(450);
+        expect(msGroup).toBeLessThanOrEqual(300);
+    });
+
     test('render of 1,000 rows in one pass (reported) and 200-row paging above the threshold with an observer', () => {
         jest.useFakeTimers({ doNotFake: ['Date', 'hrtime', 'performance'] });
         const raw1k = synthetic(1000);
@@ -1444,5 +1466,1244 @@ describe('Label-cost aging: recurrence guard (B4f)', () => {
         expect(() => PF.paintLabelCostAging(J(LAPSED()), '')).not.toThrow();
         expect(() => PF.paintLabelCostAging(null, 'boom')).not.toThrow();
         parent.appendChild(row);
+    });
+});
+
+// =====================================================================================
+// PROFIT FORENSICZ Phase 2 (plan docs/plans/feat-profit-forensicz-phase-2-1.md)
+// =====================================================================================
+
+/** DOM money text -> integer cents ("+$1,234.50" / "−$3.00" / "$0.00"). Integer arithmetic only (L-7). */
+function centsOf(text) {
+    const s = String(text).replace(/[$,+\s]/g, '').replace('−', '-');
+    const neg = s.charAt(0) === '-';
+    const body = neg ? s.slice(1) : s;
+    const [whole, frac = ''] = body.split('.');
+    const c = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+    return neg ? 0 - c : c;
+}
+const CENT_KEYS_T = ['charges', 'refunds', 'taxPassthrough', 'gross', 'fees', 'postage', 'cogs', 'net', 'residual'];
+const P2_NOW = new Date(2026, 2, 25); // 2026-03-25 local
+/** Engine rows with a stored net_profit set by `fn(row)` (null leaves it NULL). */
+function withStored(processed, fn) { processed.forEach((r) => { r.net_profit = fn(r); }); return processed; }
+const J = (rows) => PF.buildProfitJournal(processRows(rows));
+
+describe('Phase 2 B2.1: four new Red Flagz and journal fields', () => {
+    test('centsOf parses DOM money text to integer cents', () => {
+        expect(centsOf('$1,234.50')).toBe(123450);
+        expect(centsOf('+$0.07')).toBe(7);
+        expect(centsOf('−$3.00')).toBe(-300);
+        expect(centsOf('$0.00')).toBe(0);
+    });
+
+    test('FLAG_KEYS order, flagCounts has exactly the 8 keys, and a count equals the number of flagged orders', () => {
+        expect([...PF.FLAG_KEYS]).toEqual(['lost', 'noreconcile', 'unknowntype', 'nolabel', 'drift', 'taxcostonly', 'cogsfallback', 'feesest']);
+        expect(Object.isFrozen(PF.FLAG_KEYS)).toBe(true);
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        expect(Object.keys(j.summary.flagCounts).sort()).toEqual([...PF.FLAG_KEYS].sort());
+        PF.FLAG_KEYS.forEach((f) => expect(j.summary.flagCounts[f]).toBe(j.orders.filter((o) => o.flags.includes(f)).length));
+        // Push order follows FLAG_KEYS on every order.
+        j.orders.forEach((o) => expect(o.flags).toEqual(PF.FLAG_KEYS.filter((f) => o.flags.includes(f))));
+    });
+
+    test('drift: stored equals engine, off by 5 (no flag), off by 6 (flag); NULL, partial and non-numeric never flag', () => {
+        const one = (fn) => PF.buildProfitJournal(withStored(processRows(rawRows(['FX-1'])), fn)).orders[0];
+        const eq = one((r) => r.net);
+        expect(eq.storedNetCents).toBe(6821);
+        expect(eq.driftCents).toBe(0);
+        expect(eq.flags).not.toContain('drift');
+        expect(one((r) => (Math.round(r.net * 100) + 5) / 100).flags).not.toContain('drift');
+        expect(one((r) => (Math.round(r.net * 100) - 5) / 100).flags).not.toContain('drift');
+        const off6 = one((r) => (Math.round(r.net * 100) - 6) / 100);
+        expect(off6.flags).toContain('drift');
+        expect(off6.driftCents).toBe(6);
+        expect(one((r) => String((Math.round(r.net * 100) + 600) / 100)).flags).toContain('drift'); // numeric string from the DB
+        [null, undefined, '', 'abc', '  ', true, {}].forEach((v) => {
+            const o = one(() => v);
+            expect(o.flags).not.toContain('drift');
+            expect(o.storedNetCents).toBeNull();
+        });
+        // Partial: one of two rows has no stored value -> never flags.
+        const fx3 = processRows(rawRows(['FX-3']));
+        fx3[0].net_profit = 999;
+        expect(PF.buildProfitJournal(fx3).orders[0].flags).not.toContain('drift');
+        // Multi-row: the order-level sum is compared.
+        const fx5 = withStored(processRows(rawRows(['FX-5'])), (r) => r.net);
+        expect(PF.buildProfitJournal(fx5).orders[0].flags).not.toContain('drift');
+        fx5[1].net_profit = fx5[1].net + 1;
+        expect(PF.buildProfitJournal(fx5).orders[0].flags).toContain('drift');
+    });
+
+    test('unknowntype: a non-blank type outside the allowlist (whitespace counts); NULL and empty mean Standard', () => {
+        const typed = (t) => J([line({ order_id: '#T', transaction_type: t, actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(typed('Mystery').flags).toContain('unknowntype');
+        expect(typed('  ').flags).toContain('unknowntype');
+        expect(typed(null).flags).not.toContain('unknowntype');
+        expect(typed('').flags).not.toContain('unknowntype');
+        expect(typed('Gift').flags).not.toContain('unknowntype');
+        expect(typed('Mystery').carrierType).toBe('other');
+    });
+
+    test('cogsfallback: snapshot no, live fallback yes, mixed yes (informational)', () => {
+        expect(J(rawRows(['FX-1'])).orders[0].flags).not.toContain('cogsfallback');
+        const fb = J(rawRows(['FX-2a'])).orders[0];
+        expect(fb.basis.cogs).toBe('Live fallback');
+        expect(fb.flags).toContain('cogsfallback');
+        const mixed = J([
+            line({ order_id: '#MX', line_item_id: '1', actual_sale_price: 50, total: 50, cogs_at_sale: 10 }),
+            line({ order_id: '#MX', line_item_id: '2', internal_recipe_name: 'B', actual_sale_price: 40, total: 40, cogs_at_sale: null })
+        ]).orders[0];
+        expect(mixed.basis.cogs).toBe('Mixed');
+        expect(mixed.flags).toContain('cogsfallback');
+    });
+
+    test('taxcostonly: a Gift carrier with tax flags; a Standard carrier with tax does not', () => {
+        const gift = J([line({ order_id: '#G', transaction_type: 'Gift', actual_sale_price: 25, discount_amount: 25, taxes: 2, total: 2, cogs_at_sale: 5 })]).orders[0];
+        expect(gift.taxCollectedCents).toBeGreaterThan(0);
+        expect(gift.flags).toContain('taxcostonly');
+        const std = J([line({ order_id: '#S', actual_sale_price: 25, taxes: 2, total: 27, cogs_at_sale: 5 })]).orders[0];
+        expect(std.taxCollectedCents).toBeGreaterThan(0);
+        expect(std.flags).not.toContain('taxcostonly');
+        const giftNoTax = J([line({ order_id: '#G0', transaction_type: 'Gift', actual_sale_price: 25, discount_amount: 25, total: 0 })]).orders[0];
+        expect(giftNoTax.flags).not.toContain('taxcostonly');
+    });
+
+    test('state table: codes, names, case, D.C., washington-dc, hostile text, country guard (production stores "United States")', () => {
+        const k = (province, country) => PF.stateKeyOf({ shipping_province: province, shipping_country: country });
+        expect(k('TX', 'United States')).toBe('TX');
+        expect(k('Texas', 'United States')).toBe('TX');
+        expect(k('tExAs', 'UNITED STATES')).toBe('TX');
+        expect(k('New York', 'United States')).toBe('NY');
+        expect(k('  new   york ', 'united states')).toBe('NY');
+        expect(k('D.C.', 'United States')).toBe('DC');
+        expect(k('Washington DC', 'United States')).toBe('DC');
+        expect(k('District of Columbia', 'US')).toBe('DC');
+        expect(k('Puerto Rico', 'USA')).toBe('PR');
+        expect(k('TX', 'U.S.A.')).toBe('TX');
+        expect(k('TX', 'United States of America')).toBe('TX');
+        expect(k('WA', 'Australia')).toBe('other'); // never Western Australia -> Washington
+        expect(k('TX', null)).toBe('other');         // NULL country (9 production orders) -> Other / unknown
+        expect(k('TX', '')).toBe('other');
+        expect(k('Texass', 'United States')).toBe('other');
+        expect(k('<img src=x onerror=alert(1)>', 'United States')).toBe('other');
+        expect(k('__proto__', 'United States')).toBe('other');
+        expect(k('constructor', 'United States')).toBe('other');
+        expect(k(null, 'United States')).toBe('other');
+        expect(PF.stateKeyOf(null)).toBe('other');
+    });
+
+    test('order stateKey reads the carrier row first, else the first row with a province; raw province never stored', () => {
+        const blankCarrier = J([
+            line({ order_id: '#SB', line_item_id: '1', actual_sale_price: 50, shipping: 5, total: 55, shipping_province: '', shipping_country: 'United States' }),
+            line({ order_id: '#SB', line_item_id: '2', actual_sale_price: 10, total: 0, shipping_province: 'Texas', shipping_country: 'United States' })
+        ]).orders[0];
+        expect(blankCarrier.stateKey).toBe('TX');
+        const both = J([
+            line({ order_id: '#ST', line_item_id: '1', actual_sale_price: 50, shipping: 5, total: 55, shipping_province: 'Ohio', shipping_country: 'United States' }),
+            line({ order_id: '#ST', line_item_id: '2', actual_sale_price: 10, total: 0, shipping_province: 'Ohio', shipping_country: 'United States' })
+        ]).orders[0];
+        expect(both.stateKey).toBe('OH');
+        const marker = 'ZZPROVINCEMARKERZZ';
+        const hostile = J([line({ order_id: '#H', actual_sale_price: 10, total: 10, shipping_province: marker, shipping_country: 'United States' })]);
+        expect(hostile.orders[0].stateKey).toBe('other');
+        expect(JSON.stringify(hostile.orders)).not.toContain(marker);
+        expect(hostile.orders[0].searchBlob).not.toContain('zzprovince');
+    });
+
+    test('lead product: largest revenue, then largest COGS, then lowest line index; capped label; hostile names are plain keys', () => {
+        const cogsTie = J([
+            line({ order_id: '#L', line_item_id: '1', internal_recipe_name: 'A', actual_sale_price: 50, total: 100, cogs_at_sale: 10 }),
+            line({ order_id: '#L', line_item_id: '2', internal_recipe_name: 'B', actual_sale_price: 50, total: 0, cogs_at_sale: 20 })
+        ]).orders[0];
+        expect(cogsTie.lines[0].revenueCents).toBe(cogsTie.lines[1].revenueCents);
+        expect(cogsTie.leadKey).toBe('r:B');
+        const fullTie = J([
+            line({ order_id: '#F', line_item_id: '1', internal_recipe_name: 'Z', actual_sale_price: 50, total: 100, cogs_at_sale: 10 }),
+            line({ order_id: '#F', line_item_id: '2', internal_recipe_name: 'A', actual_sale_price: 50, total: 0, cogs_at_sale: 10 })
+        ]).orders[0];
+        expect(fullTie.leadKey).toBe('r:Z');
+        const skuOnly = J([line({ order_id: '#K', internal_recipe_name: null, storefront_sku: 'SKU-Q', actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(skuOnly.leadKey).toBe('s:SKU-Q');
+        const unmapped = J([line({ order_id: '#U', internal_recipe_name: null, storefront_sku: null, actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(unmapped.leadKey).toBe('');
+        const proto = J([line({ order_id: '#P', internal_recipe_name: '__proto__', actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(proto.leadKey).toBe('r:__proto__');
+        const long = J([line({ order_id: '#LONG', internal_recipe_name: 'x'.repeat(5000), actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(long.leadLabel).toBe('x'.repeat(60) + '…');
+        expect(long.leadKey.length).toBeLessThanOrEqual(200);
+        expect(({}).polluted).toBeUndefined();
+    });
+
+    test('type tokens: whole slug and each hyphen word; journal still permutation-invariant with the new fields', () => {
+        const o = J([line({ order_id: '#RR', transaction_type: 'Refunded - Restocked', actual_sale_price: 10, total: 10 })]).orders[0];
+        expect(o.typeTokens).toEqual(expect.arrayContaining(['refunded-restocked', 'refunded', 'restocked']));
+        const rows = rawRows(GLOBAL_IDS).map((r, i) => ({ ...r, shipping_province: ['Texas', 'NY', null, 'Ohio'][i % 4], shipping_country: i % 5 ? 'United States' : null }));
+        const base = withStored(processRows(rows), (r) => r.net + 0.07);
+        const ref = journalFingerprint(PF.buildProfitJournal(base));
+        const rand = mulberry32(11);
+        for (let i = 0; i < 10; i++) expect(journalFingerprint(PF.buildProfitJournal(shuffle(rand, base)))).toBe(ref);
+    });
+});
+
+describe('Phase 2 B2.1: search filter parser and matcher', () => {
+    let j;
+    beforeAll(() => { j = J(rawRows(GLOBAL_IDS.concat(['FX-11']))); });
+    const P = (q) => PF.parseQuery(PF.normalizeQuery(q));
+    const ids = (q) => PF.filterPre(j.orders, 'all', PF.normalizeQuery(q), P2_NOW).map((i) => j.orders[i].orderId).sort();
+    const where = (fn) => j.orders.filter(fn).map((o) => o.orderId).sort();
+
+    test.each([
+        ['net:<0', 'money'], ['net:>=10.5', 'money'], ['net:-5..5', 'money'], ['gross:20..100', 'money'], ['charges:>0', 'money'], ['residual:=0', 'money'],
+        ['fees:>5', 'money'], ['postage:<=7', 'money'], ['cogs:>=20', 'money'], ['refunds:>0', 'money'], ['tax:>0', 'money'],
+        ['units:>=2', 'units'], ['units:1..3', 'units'], ['type:gift', 'type'], ['type:refunded-restocked', 'type'], ['type:other', 'type'],
+        ['ch:ebay', 'ch'], ['channel:ebay', 'ch'], ['ch:shopify', 'ch'], ['state:tx', 'state'], ['state:texas', 'state'], ['state:new-york', 'state'], ['state:other', 'state'],
+        ['flag:drift', 'flag'], ['month:2026-03', 'month'], ['month:2026-01..2026-02', 'month'], ['quarter:2026q1', 'date'], ['q:2026-q1', 'date'],
+        ['date:2026-03-15', 'date'], ['date:>=2026-03-01', 'date'], ['date:2026-01-01..2026-02-28', 'date'], ['date:2028-02-29', 'date'],
+        ['sku:sku-a', 'text'], ['recipe:c', 'text'], ['order:#fx-1', 'text']
+    ])('valid: %s -> one %s clause, nothing invalid', (q, kind) => {
+        const p = P(q);
+        expect(p.invalid).toEqual([]);
+        expect(p.clauses).toHaveLength(1);
+        expect(p.clauses[0].kind).toBe(kind);
+    });
+
+    test.each([
+        ['net:abc', 'bad_money'], ['net:1e3', 'bad_money'], ['net:0x10', 'bad_money'], ['net:1.234', 'bad_money'], ['net:99999999999', 'bad_money'],
+        ['net:<', 'need_value'], ['net:', 'need_value'], ['net:5..-5', 'bad_range'], ['net:..5', 'bad_money'], ['fees:-5', 'bad_cost_sign'], ['fees:<-1', 'bad_cost_sign'],
+        ['units:1.5', 'bad_units'], ['units:1000001', 'bad_units'], ['units:3..1', 'bad_range'], ['date:2026-02-30', 'bad_date'], ['date:1999-12-31', 'bad_date'],
+        ['date:2026-03-31..2026-03-01', 'bad_range'], ['month:2026-13', 'bad_month'], ['month:>2026-01', 'bad_month'], ['quarter:2026q5', 'bad_quarter'], ['q:26q1', 'bad_quarter'],
+        ['type:giftt', 'bad_type'], ['ch:amazon', 'bad_channel'], ['state:zz', 'bad_state'], ['flag:x', 'bad_flag'], ['sku:' + 'y'.repeat(41), 'bad_text'],
+        ['foo:1', 'unknown_filter'], ['constructor:x', 'unknown_filter'], ['tostring:x', 'unknown_filter'], ['-type:gift', 'negation'], ['!ch:web', 'negation']
+    ])('invalid: %s -> %s, not applied', (q, reason) => {
+        const p = P(q);
+        expect(p.clauses).toHaveLength(0);
+        expect(p.invalid).toEqual([{ text: PF.normalizeQuery(q), reasonKey: reason }]);
+    });
+
+    test('plain words keep the Phase 1 behavior; odd shapes stay plain text (__proto__:x, :x, a1:b); letters-only keys are warned', () => {
+        expect(P('ebay sku-a').plain).toEqual(['ebay', 'sku-a']);
+        expect(P('http://evil').invalid).toEqual([{ text: 'http://evil', reasonKey: 'unknown_filter' }]); // D-1: 1-12 letters before the colon
+        ['__proto__:x', ':x', '=hyperlink("http://evil")', 'a1:b', 'abcdefghijklm:1'].forEach((t) => {
+            const p = P(t);
+            expect(p.plain).toEqual([t.toLowerCase()]);
+            expect(p.invalid).toEqual([]);
+        });
+        expect(ids('ebay')).toEqual(['#FX-8']);
+        expect(({}).polluted).toBeUndefined();
+    });
+
+    test('matcher: each filter selects exactly the orders its rule describes (GLOBAL journal)', () => {
+        expect(ids('net:<0')).toEqual(where((o) => o.cents.net < 0));
+        expect(ids('net:>=50')).toEqual(where((o) => o.cents.net >= 5000));
+        expect(ids('net:-5..5')).toEqual(where((o) => o.cents.net >= -500 && o.cents.net <= 500));
+        expect(ids('fees:>3')).toEqual(where((o) => Math.abs(o.cents.fees) > 300));
+        expect(ids('postage:>=6')).toEqual(where((o) => Math.abs(o.cents.postage) >= 600));
+        expect(ids('tax:>0')).toEqual(where((o) => o.cents.taxPassthrough !== 0));
+        expect(ids('units:>=2')).toEqual(where((o) => o.unitsKept >= 2));
+        expect(ids('type:gift')).toEqual(where((o) => o.typeKeys.includes('Gift')));
+        expect(ids('type:exchange')).toEqual(where((o) => o.typeKeys.some((t) => t.toLowerCase().includes('exchange'))));
+        expect(ids('ch:ebay')).toEqual(['#FX-8']);
+        expect(ids('ch:shopify')).toEqual(ids('ch:web'));
+        expect(ids('channel:ebay')).toEqual(ids('ch:ebay'));
+        expect(ids('q:2026q1')).toEqual(ids('quarter:2026-q1'));
+        expect(ids('month:2026-02')).toEqual(where((o) => o.month === '2026-02'));
+        expect(ids('month:2026-01..2026-02')).toEqual(where((o) => o.month === '2026-01' || o.month === '2026-02'));
+        expect(ids('date:>=2026-03-15')).toEqual(where((o) => o.dateKey >= 20260315));
+        expect(ids('date:<2026-02-01')).toEqual(where((o) => o.dateKey > 0 && o.dateKey < 20260201));
+        expect(ids('flag:nolabel')).toEqual(where((o) => o.flags.includes('nolabel')));
+        expect(ids('recipe:c')).toEqual(where((o) => o.lines.some((l) => l.recipe.toLowerCase().includes('c'))));
+        expect(ids('order:fx-1')).toEqual(where((o) => o.orderId.toLowerCase().includes('fx-1')));
+        expect(ids('state:other')).toHaveLength(11); // fixtures carry no ship-to state
+        expect(ids('state:tx')).toEqual([]);
+    });
+
+    test('repeated filters AND (ch:web ch:ebay matches nothing); 9th clause is too_many; J4 invalid pieces never change the scope', () => {
+        expect(ids('ch:web ch:ebay')).toEqual([]);
+        const nine = 'net:>-100000 net:>-100000 net:>-100000 net:>-100000 net:>-100000 net:>-100000 net:>-100000 net:>-100000 ch:ebay ch:web';
+        const p = PF.parseQuery(nine);
+        expect(p.clauses).toHaveLength(8);
+        expect(p.invalid).toEqual([{ text: 'ch:ebay', reasonKey: 'too_many' }]);
+        expect(p.overflow).toBe(1);
+        ['foo:1', 'net:abc', 'fees:-5', '-type:gift', 'month:2026-13'].forEach((bad) => {
+            expect(ids('ebay ' + bad)).toEqual(ids('ebay'));
+            expect(ids(bad)).toEqual(ids(''));
+        });
+    });
+
+    test('money is strict integer cents within +-1e9 (static pattern, string splitting)', () => {
+        const c = (v) => P('net:' + v).clauses[0];
+        expect(c('10.5')).toMatchObject({ lo: 1050, hi: 1050 });
+        expect(c('-0')).toMatchObject({ lo: 0, hi: 0 });
+        expect(c('<0')).toMatchObject({ hi: -1 });
+        expect(c('>=10.5')).toMatchObject({ lo: 1050 });
+        expect(c('9999999.99').lo).toBe(999999999);
+        expect(c('-9999999.99').lo).toBe(-999999999);
+        expect(Math.abs(c('9999999.99').lo)).toBeLessThanOrEqual(1e9);
+        expect(Object.is(c('-0').lo, -0)).toBe(false);
+    });
+
+    test('seeded fuzz: 300 strings never throw, every token is accounted for, at most 8 clauses', () => {
+        const rand = mulberry32(424242);
+        const alphabet = ['(', ')', '[', ']', '\\', '*', '+', '?', '{', '}', '|', '^', '$', '.', ':', '<', '>', '=', '-', '#', 'a', '1', ' '];
+        const frags = ['net:', 'fees:', 'type:', 'state:', 'date:', 'month:', 'q:', 'sku:', 'ch:', '..', '<=', '>=', '2026-03-01', '2026q2', '__proto__', 'constructor:', '-'];
+        for (let n = 0; n < 300; n++) {
+            let s = '';
+            const len = 1 + Math.floor(rand() * 40);
+            for (let i = 0; i < len; i++) s += rand() < 0.3 ? frags[Math.floor(rand() * frags.length)] : alphabet[Math.floor(rand() * alphabet.length)];
+            const q = PF.normalizeQuery(s);
+            let p;
+            expect(() => { p = PF.parseQuery(q); }).not.toThrow();
+            const tokens = q ? q.split(' ').filter((t) => t !== '') : [];
+            expect(p.plain.length + p.clauses.length + p.invalid.length + p.overflow).toBe(tokens.length);
+            expect(p.clauses.length).toBeLessThanOrEqual(8);
+            expect(() => PF.filterPre(j.orders, 'all', q, P2_NOW)).not.toThrow();
+        }
+    });
+
+    test('an 80-character worst case parses fast (budget 5 ms, asserted at 15) and the same string returns the memoized object', () => {
+        const worst = PF.normalizeQuery('net:-1..1 fees:<=99 date:2026-01-01..2026-12-31 month:2026-01..2026-12 state:new-york q:2026q1');
+        PF.parseQuery('reset the memo');
+        const t0 = Number(process.hrtime.bigint()) / 1e6;
+        const a = PF.parseQuery(worst);
+        const ms = Number(process.hrtime.bigint()) / 1e6 - t0;
+        console.log(`[PF perf] parse 80-char query: ${ms.toFixed(3)} ms`);
+        expect(ms).toBeLessThan(15);
+        expect(PF.parseQuery(worst)).toBe(a);
+        expect(a.clauses.length).toBeGreaterThan(0);
+    });
+});
+
+describe('Phase 2 B2.1: quarter and custom date ranges (injected now)', () => {
+    const B = (range, now, custom) => PF.rangeBounds(range, now, custom);
+    test('qtd and lq in each quarter, Q1 gives the prior-year Q4, leap years, first and last day of a quarter', () => {
+        expect(B('qtd', new Date(2026, 1, 10))).toEqual({ from: 20260101, to: 0 });
+        expect(B('qtd', new Date(2026, 4, 1))).toEqual({ from: 20260401, to: 0 });
+        expect(B('qtd', new Date(2026, 8, 30))).toEqual({ from: 20260701, to: 0 });
+        expect(B('qtd', new Date(2026, 11, 31))).toEqual({ from: 20261001, to: 0 });
+        expect(B('lq', new Date(2026, 0, 1))).toEqual({ from: 20251001, to: 20251231 });
+        expect(B('lq', new Date(2026, 3, 1))).toEqual({ from: 20260101, to: 20260331 });
+        expect(B('lq', new Date(2026, 6, 15))).toEqual({ from: 20260401, to: 20260630 });
+        expect(B('lq', new Date(2026, 9, 31))).toEqual({ from: 20260701, to: 20260930 });
+        expect(B('lq', new Date(2028, 3, 2))).toEqual({ from: 20280101, to: 20280331 });
+        expect(PF.isValidDateParts(2028, 2, 29)).toBe(true);
+        expect(PF.isValidDateParts(2026, 2, 29)).toBe(false);
+        expect(PF.isValidDateParts(2100, 2, 29)).toBe(false);
+        expect(PF.isValidDateParts(1999, 12, 31)).toBe(false);
+        expect(PF.isValidDateParts(2101, 1, 1)).toBe(false);
+    });
+
+    test('custom range is inclusive of both ends; invalid custom means all time; undated orders are excluded from every bounded range', () => {
+        const rows = [
+            line({ order_id: '#D1', actual_sale_price: 10, total: 10, sale_date: '2026-02-01' }),
+            line({ order_id: '#D2', actual_sale_price: 10, total: 10, sale_date: '2026-02-28' }),
+            line({ order_id: '#D3', actual_sale_price: 10, total: 10, sale_date: '2026-03-01' }),
+            line({ order_id: '#D0', actual_sale_price: 10, total: 10, sale_date: null })
+        ];
+        const j = J(rows);
+        const got = (range, custom) => PF.filterPre(j.orders, range, '', P2_NOW, { custom }).map((i) => j.orders[i].orderId).sort();
+        expect(got('custom', { from: 20260201, to: 20260228 })).toEqual(['#D1', '#D2']);
+        expect(got('custom', { from: 20260228, to: 20260301 })).toEqual(['#D2', '#D3']);
+        expect(got('custom', { from: 20260301, to: 20260201 })).toEqual(['#D0', '#D1', '#D2', '#D3']); // reversed -> all time
+        expect(got('custom', { from: 20260230, to: 20260301 })).toEqual(['#D0', '#D1', '#D2', '#D3']); // impossible date -> all time
+        expect(got('qtd')).toEqual(['#D1', '#D2', '#D3']);
+        expect(got('lq')).toEqual([]);
+        ['ytd', 'd90', 'd30', 'qtd', 'lq'].forEach((r) => expect(got(r)).not.toContain('#D0'));
+        expect(got('all')).toContain('#D0');
+    });
+
+    test('ytd / d90 / d30 give the same orders through rangeBounds as the Phase 1 lower bounds', () => {
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        ['ytd', 'd90', 'd30'].forEach((r) => {
+            const b = B(r, P2_NOW);
+            expect(b.to).toBe(0);
+            const manual = j.orders.filter((o) => o.dateKey > 0 && o.dateKey >= b.from).map((o) => o.idx);
+            expect(PF.filterPre(j.orders, r, '', P2_NOW)).toEqual(manual);
+        });
+        expect(B('d30', P2_NOW).from).toBe(20260223);
+    });
+});
+
+// ---- group-by engine, scope resolver, property test ----
+function randomRowsP2(rand, n) {
+    const provinces = ['Texas', 'TX', 'New York', 'Ohio', 'D.C.', 'Ontario', '<b>x</b>', '', null];
+    const countries = ['United States', 'US', 'Canada', null];
+    const prov = provinces[Math.floor(rand() * provinces.length)];
+    const ctry = countries[Math.floor(rand() * countries.length)];
+    return randomRows(rand, n).map((r) => ({
+        ...r,
+        transaction_type: rand() < 0.04 ? 'Mystery' : r.transaction_type,
+        internal_recipe_name: rand() < 0.05 ? '__proto__' : r.internal_recipe_name,
+        shipping_province: prov, shipping_country: ctry
+    }));
+}
+function journalP2(seed, count) {
+    const rand = mulberry32(seed);
+    const raw = [];
+    for (let n = 0; n < count; n++) raw.push(...randomRowsP2(rand, n));
+    const processed = processRows(raw);
+    // Stored net_profit: most orders agree with the engine, some drift, some NULL.
+    const byOrder = new Map();
+    processed.forEach((r) => { if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, rand()); });
+    processed.forEach((r) => {
+        const u = byOrder.get(r.order_id);
+        r.net_profit = u < 0.6 ? r.net : (u < 0.8 ? r.net + 1.25 : null);
+    });
+    return PF.buildProfitJournal(processed);
+}
+function sumsOf(j, idxs) {
+    const s = { cents: {}, unitsKept: 0, orderCount: idxs.length };
+    CENT_KEYS_T.forEach((k) => { s.cents[k] = idxs.reduce((a, i) => a + j.orders[i].cents[k], 0); });
+    s.unitsKept = idxs.reduce((a, i) => a + j.orders[i].unitsKept, 0);
+    return s;
+}
+const entrySumByOrder = (j) => { const m = new Map(); j.entries.forEach((e) => m.set(e.orderIdx, (m.get(e.orderIdx) || 0) + e.cents)); return m; };
+
+/** J1..J5 for one spec, using only the production resolveScope / summarizeOrders / groupOrders. */
+function assertInvariants(j, spec, entryMap, now) {
+    const r = PF.resolveScope(j.orders, spec, now);
+    const sums = PF.summarizeOrders(j.orders, r.scope);
+    // J1: walk sums == per-order sums == journal entries, and the walk identities hold.
+    const manual = sumsOf(j, r.scope);
+    CENT_KEYS_T.forEach((k) => expect(sums.cents[k]).toBe(manual.cents[k]));
+    expect(sums.cents.gross).toBe(sums.cents.charges + sums.cents.refunds + sums.cents.taxPassthrough);
+    expect(sums.cents.net).toBe(sums.cents.gross + sums.cents.fees + sums.cents.postage + sums.cents.cogs + sums.cents.residual);
+    expect(sums.cents.net).toBe(r.scope.reduce((a, i) => a + (entryMap.get(i) || 0), 0));
+    // Scope algebra: scope = scoped AND flag.
+    const flag = PF.FLAG_KEYS.includes(spec.flag) ? spec.flag : null;
+    expect(r.scope).toEqual(r.scoped.filter((i) => !flag || j.orders[i].flags.includes(flag)));
+    // J2: pivot rows (+ fold) sum to the grouped scope; every order is in exactly one group.
+    if (spec.dim && spec.dim !== 'none') {
+        const groups = PF.groupOrders(j.orders, r.groupSource, spec.dim);
+        const gs = PF.summarizeOrders(j.orders, r.groupSource);
+        CENT_KEYS_T.forEach((k) => expect(groups.reduce((a, g) => a + g.sums.cents[k], 0)).toBe(gs.cents[k]));
+        expect(groups.reduce((a, g) => a + g.sums.unitsKept, 0)).toBe(gs.unitsKept);
+        expect(groups.reduce((a, g) => a + g.sums.orderCount, 0)).toBe(gs.orderCount);
+        expect(groups.flatMap((g) => g.idxs).sort((a, b) => a - b)).toEqual([...r.groupSource].sort((a, b) => a - b));
+        // J3: no drill -> pivot total == walk; drill -> walk == the selected group row.
+        if (!r.drill) {
+            CENT_KEYS_T.forEach((k) => expect(gs.cents[k]).toBe(sums.cents[k]));
+        } else {
+            const row = groups.find((g) => !g.fold && g.key === spec.gsel.key);
+            if (row) CENT_KEYS_T.forEach((k) => expect(row.sums.cents[k]).toBe(sums.cents[k]));
+            else expect(r.scope).toHaveLength(0); // a vanished group key selects nothing (the dialog drops it with a message)
+        }
+    }
+    // J5: Red Flagz counts equal the scoped orders carrying each flag.
+    const scopedSums = PF.summarizeOrders(j.orders, r.scoped);
+    PF.FLAG_KEYS.forEach((f) => expect(scopedSums.flagCounts[f]).toBe(r.scoped.filter((i) => j.orders[i].flags.includes(f)).length));
+    return r;
+}
+
+describe('Phase 2 B2.1: group-by engine and scope resolver (J1-J5)', () => {
+    let j; let entryMap;
+    beforeAll(() => { j = journalP2(20261224, 300); entryMap = entrySumByOrder(j); });
+
+    test('the property journal exercises every new flag and dimension', () => {
+        expect(j.orders).toHaveLength(300);
+        ['unknowntype', 'drift', 'cogsfallback'].forEach((f) => expect(j.summary.flagCounts[f]).toBeGreaterThan(0));
+        expect(new Set(j.orders.map((o) => o.stateKey)).size).toBeGreaterThan(2);
+        expect(j.orders.some((o) => o.month === '')).toBe(true);
+    });
+
+    test.each(['month', 'product', 'channel', 'type', 'state'])('J2 + J3 for dimension %s (undated, __proto__ product, hostile province, exchange chains)', (dim) => {
+        assertInvariants(j, { range: 'all', q: '', dim }, entryMap, P2_NOW);
+        const groups = PF.groupOrders(j.orders, null, dim);
+        groups.forEach((g) => { expect(typeof g.label).toBe('string'); expect(g.label.length).toBeLessThanOrEqual(61); });
+        if (dim === 'month') {
+            const keys = groups.map((g) => g.key);
+            expect(keys[keys.length - 1]).toBe(''); // undated last
+            expect(groups[groups.length - 1].label).toBe('Undated');
+            const dated = keys.filter((k) => k !== '');
+            expect(dated).toEqual([...dated].sort().reverse()); // newest first
+        } else {
+            for (let i = 1; i < groups.length; i++) expect(groups[i - 1].sums.cents.gross).toBeGreaterThanOrEqual(groups[i].sums.cents.gross);
+        }
+        if (dim === 'state') expect(groups.map((g) => g.label)).toContain('Other / unknown');
+        if (dim === 'product') expect(groups.some((g) => g.key === 'r:__proto__' && g.label === '__proto__')).toBe(true);
+        // Each drillable group: walk == that row.
+        groups.filter((g) => !g.fold).slice(0, 6).forEach((g) => assertInvariants(j, { range: 'all', q: '', dim, gsel: { dim, key: g.key, label: g.label } }, entryMap, P2_NOW));
+    });
+
+    test('type group uses the main line: an exchange chain lands in exactly one group', () => {
+        const jj = J(rawRows(['FX-4', 'FX-5', 'FX-1']));
+        const groups = PF.groupOrders(jj.orders, null, 'type');
+        expect(groups.reduce((a, g) => a + g.idxs.length, 0)).toBe(3);
+        const ex = jj.orders.find((o) => o.orderId === '#FX-5');
+        expect(groups.filter((g) => g.idxs.includes(ex.idx))).toHaveLength(1);
+        expect(ex.typeKeys.length).toBeGreaterThan(1);
+    });
+
+    test('250 distinct products: 200 rows + one fold row that is not drillable; totals still tie out', () => {
+        const rows = [];
+        for (let i = 0; i < 250; i++) rows.push(line({ order_id: '#PR' + i, internal_recipe_name: 'Recipe ' + String(i).padStart(3, '0'), actual_sale_price: 10 + i, total: 10 + i, cogs_at_sale: 1 }));
+        const jj = J(rows);
+        const groups = PF.groupOrders(jj.orders, null, 'product');
+        expect(groups).toHaveLength(201);
+        const fold = groups[200];
+        expect(fold.fold).toBe(true);
+        expect(fold.key).toBeNull();
+        expect(fold.label).toBe('All other (50 groups)');
+        expect(groups.slice(0, 200).every((g) => !g.fold)).toBe(true);
+        CENT_KEYS_T.forEach((k) => expect(groups.reduce((a, g) => a + g.sums.cents[k], 0)).toBe(jj.summary.cents[k]));
+        expect(groups.reduce((a, g) => a + g.sums.orderCount, 0)).toBe(250);
+        // A drill can never target the fold (null key): resolveScope ignores it.
+        const r = PF.resolveScope(jj.orders, { range: 'all', dim: 'product', gsel: { dim: 'product', key: null } }, P2_NOW);
+        expect(r.drill).toBe(false);
+        expect(r.scope).toHaveLength(250);
+    });
+
+    test('property: 200 seeded random specs (range, valid + invalid filters, flag, dimension, drill) satisfy J1-J5', () => {
+        const rand = mulberry32(777);
+        const pick = (a) => a[Math.floor(rand() * a.length)];
+        const ranges = ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom'];
+        const valid = ['net:<0', 'net:>=10', 'fees:>2', 'postage:>0', 'units:>=2', 'type:gift', 'type:exchange', 'type:other', 'ch:ebay', 'ch:web', 'state:tx', 'state:other',
+            'state:new-york', 'flag:lost', 'flag:drift', 'month:2026-03', 'q:2026q1', 'date:>=2026-02-14', 'sku:s1', 'recipe:a', 's2', 'web', 'cogs:5..30'];
+        const invalid = ['foo:1', 'net:abc', 'fees:-5', 'month:2026-13', 'type:giftt', '-ch:web', 'constructor:x', 'net:<'];
+        const customs = [[20260101, 20260331], [20260214, 20260214], [20260301, 20260322], [20250101, 20251231]];
+        let drilled = 0; let nonEmpty = 0;
+        for (let n = 0; n < 200; n++) {
+            const range = pick(ranges);
+            const c = pick(customs);
+            const words = [];
+            const nValid = Math.floor(rand() * 3);
+            for (let k = 0; k < nValid; k++) words.push(pick(valid));
+            const q = PF.normalizeQuery(words.join(' '));
+            const bad = rand() < 0.5 ? pick(invalid) : '';
+            const qBad = PF.normalizeQuery((q + ' ' + bad).trim());
+            const flag = rand() < 0.4 ? pick(PF.FLAG_KEYS) : null;
+            const dim = pick(PF.GROUP_KEYS);
+            let gsel = null;
+            if (dim !== 'none' && rand() < 0.5) {
+                const pre = PF.resolveScope(j.orders, { range, from: c[0], to: c[1], q, flag, dim }, P2_NOW);
+                const groups = PF.groupOrders(j.orders, pre.groupSource, dim).filter((g) => !g.fold);
+                gsel = groups.length && rand() < 0.85 ? { dim, key: pick(groups).key, label: 'x' } : { dim, key: 'no-such-group', label: 'x' };
+            }
+            const spec = { range, from: c[0], to: c[1], q, flag, dim, gsel };
+            const r = assertInvariants(j, spec, entryMap, P2_NOW);
+            if (r.drill) drilled++;
+            if (r.scope.length) nonEmpty++;
+            // J4: the invalid piece never changes any scope.
+            const rb = PF.resolveScope(j.orders, { ...spec, q: qBad }, P2_NOW);
+            expect(rb.scope).toEqual(r.scope);
+            expect(rb.scoped).toEqual(r.scoped);
+            expect(rb.groupSource).toEqual(r.groupSource);
+        }
+        expect(drilled).toBeGreaterThan(20);
+        expect(nonEmpty).toBeGreaterThan(40);
+    });
+
+    describe('24 named scopes (readable table)', () => {
+        let jj; let em;
+        beforeAll(() => { jj = journalP2(20261224, 300); em = entrySumByOrder(jj); });
+        const NAMED = [
+            ['all time', { range: 'all' }], ['ytd', { range: 'ytd' }], ['d90', { range: 'd90' }], ['d30', { range: 'd30' }], ['this quarter', { range: 'qtd' }],
+            ['last quarter (empty)', { range: 'lq' }], ['custom Feb', { range: 'custom', from: 20260201, to: 20260228 }],
+            ['net:<0', { q: 'net:<0' }], ['fees:>2 ch:web', { q: 'fees:>2 ch:web' }], ['state:tx', { q: 'state:tx' }], ['type:gift', { q: 'type:gift' }],
+            ['month + units', { q: 'month:2026-03 units:>=2' }], ['date range', { q: 'date:2026-01-01..2026-02-28' }],
+            ...['lost', 'noreconcile', 'unknowntype', 'nolabel', 'drift', 'taxcostonly', 'cogsfallback', 'feesest'].map((f) => ['flag ' + f, { flag: f }]),
+            ['filter + flag + range', { range: 'qtd', q: 'net:>0 ch:web', flag: 'feesest' }],
+            ['drill state TX', { dim: 'state', gsel: { dim: 'state', key: 'TX', label: 'Texas' } }],
+            ['empty result', { q: 'order:no-such-order' }]
+        ];
+        test('there are 24 named scopes', () => expect(NAMED).toHaveLength(24));
+        test.each(NAMED)('%s', (name, spec) => {
+            const r = assertInvariants(jj, { range: 'all', q: '', dim: 'none', ...spec }, em, P2_NOW);
+            if (name === 'empty result' || name === 'last quarter (empty)') expect(r.scope).toHaveLength(0);
+            if (name === 'state:tx') expect(r.scope.every((i) => jj.orders[i].stateKey === 'TX')).toBe(true);
+            if (name === 'drill state TX') {
+                expect(r.drill).toBe(true);
+                expect(r.scope.length).toBeGreaterThan(0);
+                expect(r.scope.every((i) => jj.orders[i].stateKey === 'TX')).toBe(true);
+            }
+        });
+    });
+});
+
+// ---------- Phase 2 B2.2: dialog controls, pivot, eight Red Flagz, export and print ----------
+/** GLOBAL fixtures + ship-to states, one unknown type, one taxed gift, one drifted stored net. */
+function p2Rows() {
+    const rows = rawRows(GLOBAL_IDS.concat(['FX-11']));
+    const provinces = new Map([['#FX-1', 'Texas'], ['#FX-2a', 'TX'], ['#FX-3', 'New York'], ['#FX-7', 'Ohio'], ['#FX-8', 'texas']]);
+    rows.forEach((r) => {
+        if (provinces.has(r.order_id)) { r.shipping_province = provinces.get(r.order_id); r.shipping_country = 'United States'; }
+        if (r.order_id === '#FX-1') r.net_profit = 50; // engine says 68.21 -> drift 18.21
+    });
+    rows.push(line({ order_id: '#FX-MYS', transaction_type: 'Mystery', actual_sale_price: 30, total: 30, cogs_at_sale: 5, actual_shipping_cost: 4, sale_date: '2026-03-02' }));
+    rows.push(line({ order_id: '#FX-GT', transaction_type: 'Gift', actual_sale_price: 25, discount_amount: 25, taxes: 2, total: 2, cogs_at_sale: 5, actual_shipping_cost: 4, sale_date: '2026-03-03' }));
+    return rows;
+}
+const QREASON_TEXT = {
+    unknown_filter: 'not a known filter', need_value: 'needs a value after the colon (no spaces, for example net:>5)',
+    bad_money: 'use a dollar amount such as 5 or 12.50 (at most 2 decimals)', bad_cost_sign: 'cost filters take positive amounts',
+    bad_range: 'the first value must not be above the second', bad_units: 'use a whole number', bad_date: 'use a real date such as 2026-03-31',
+    bad_month: 'use a month such as 2026-03', bad_quarter: 'use a quarter such as 2026q2', bad_type: 'not a known order type (see the cheat sheet)',
+    bad_channel: 'use web, ebay, etsy, tiktok, manual, draft or other', bad_state: 'use a US state name or 2-letter code',
+    bad_flag: 'not a known Red Flag key', bad_text: 'use 1 to 40 characters', negation: 'excluding with a minus is not supported yet',
+    too_many: 'too many filters (8 is the limit)'
+};
+
+describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', () => {
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const q = (sel) => dlgEl().querySelector(sel);
+    const qa = (sel) => Array.from(dlgEl().querySelectorAll(sel));
+    const ref = (name) => q(`[data-pf-ref="${name}"]`);
+    const rowsShown = () => qa('tbody[data-pf-ref="rows"] tr.pf-row');
+    const typeSearch = (value) => {
+        const input = document.getElementById('pfSearch');
+        input.value = value;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        jest.advanceTimersByTime(160);
+    };
+    const keydown = (target, key) => {
+        const ev = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        target.dispatchEvent(ev);
+        return ev;
+    };
+    const WALK_KEYS = ['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net'];
+    const walkCents = (k) => centsOf(q(`.pf-wrow[data-pf-focus="${k}"] .pf-wamt`).textContent);
+    const totalCents = (k) => centsOf(q(`[data-pf-total="${k}"]`).textContent);
+    const ptotalCents = (k) => centsOf(q(`[data-pf-ptotal="${k}"]`).textContent);
+    /** J1 in the DOM: the ledger totals row equals the walk on every cent key (integer cents, L-7). */
+    const expectTotalsEqualWalk = () => {
+        if (!rowsShown().length) return;
+        WALK_KEYS.forEach((k) => expect(totalCents(k)).toBe(walkCents(k)));
+    };
+    const open = () => window.openProfitForensicz({ lens: 'net', trigger: document.body });
+    const pivotRows = () => qa('tbody[data-pf-ref="pivot-rows"] tr.pf-prow');
+    const pivotButtons = () => qa('tbody[data-pf-ref="pivot-rows"] .pf-pbtn');
+    const groupBtn = (dim) => q(`[data-pf-group="${dim}"]`);
+    const crumbText = () => ref('crumbs').textContent;
+    const PIVOT_COLS = ['orders', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net'];
+    const rowCells = (tr) => {
+        const tds = Array.from(tr.querySelectorAll('td'));
+        const out = {};
+        PIVOT_COLS.forEach((c, i) => { out[c] = i < 2 ? Number(tds[i].textContent) : centsOf(tds[i].textContent); });
+        return out;
+    };
+    function loadP2() {
+        window.salesDB = p2Rows();
+        window.__renderSalesTableForTest();
+    }
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(2026, 2, 25, 12, 0, 0));
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        loadP2();
+    });
+    afterEach(() => {
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+    });
+
+    test('markup: three new range buttons, the custom panel, hint, cheat sheet, pivot panel, 8 flag rows; every data-pf-ref is unique', () => {
+        const markup = PF_BLOCK.slice(PF_BLOCK.indexOf('</style>')); // CSS attribute selectors are not elements
+        const refsAll = (markup.match(/data-pf-ref="([^"]+)"/g) || []).map((m) => m.split('"')[1]);
+        expect(new Set(refsAll).size).toBe(refsAll.length);
+        ['range-panel', 'range-from', 'range-to', 'range-apply', 'range-msg', 'qhint', 'pivot-msg', 'pivot-wrap', 'pivot-table', 'pivot-rows'].forEach((r) => expect(refsAll).toContain(r));
+        ['qtd', 'lq', 'custom'].forEach((r) => expect(PF_BLOCK).toContain(`data-pf-range="${r}"`));
+        ['none', 'month', 'product', 'channel', 'type', 'state'].forEach((g) => expect(PF_BLOCK).toContain(`data-pf-group="${g}"`));
+        const flags = (PF_BLOCK.match(/class="pf-rrow" data-click="click_pfFlag" data-pf-flag="([a-z]+)"/g) || []).map((m) => m.split('data-pf-flag="')[1].replace('"', ''));
+        expect(flags).toEqual(['lost', 'noreconcile', 'unknowntype', 'nolabel', 'drift', 'taxcostonly', 'cogsfallback', 'feesest']);
+        ['pfRangeFrom', 'pfRangeTo', 'pfRangeApplyBtn', 'pfTplPivotRow'].forEach((id) => expect(PF_BLOCK.match(new RegExp(`id="${id}"`, 'g'))).toHaveLength(1));
+        expect(document.getElementById('pfRangeApplyBtn').textContent).toBe('Apply range');
+        expect(q('.pf-ophelp summary').textContent).toBe('Search filters');
+        expect(document.getElementById('pfSearch').getAttribute('placeholder')).toBe('Search or filter, for example ebay or net:<0 (press / to jump here)');
+        expect(PF_BLOCK).not.toMatch(/<a[\s>]/);
+        expect(INDEX_HTML).toMatch(/#profitForensiczModal \.pf-pbtn \{[^}]*min-height: 48px/);
+        expect(INDEX_HTML).toMatch(/#profitForensiczModal \.pf-groups button \{[^}]*min-height: 48px/);
+    });
+
+    test('custom range: Custom alone never changes the scope; Apply valid / reversed / blank / out-of-range / impossible / garbage; Enter applies; a preset hides the panel', () => {
+        open();
+        const all = rowsShown().length;
+        const count0 = ref('count').textContent;
+        q('[data-pf-range="custom"]').click();
+        expect(ref('range-panel').hidden).toBe(false);
+        expect(q('[data-pf-range="custom"]').getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(document.getElementById('pfRangeFrom'));
+        expect(rowsShown()).toHaveLength(all);
+        expect(ref('count').textContent).toBe(count0);
+
+        const from = document.getElementById('pfRangeFrom');
+        const to = document.getElementById('pfRangeTo');
+        const apply = () => document.getElementById('pfRangeApplyBtn').click();
+        from.value = '2026-02-01'; to.value = '2026-02-28';
+        apply();
+        const feb = window.getProfitJournal().orders.filter((o) => o.month === '2026-02').length;
+        expect(rowsShown()).toHaveLength(feb);
+        expect(crumbText()).toContain('2026-02-01 to 2026-02-28');
+        expect(ref('count').textContent).toContain('2026-02-01 to 2026-02-28');
+        expect(q('[data-pf-range="custom"]').getAttribute('aria-pressed')).toBe('true');
+        expect(ref('range-panel').hidden).toBe(false);
+        expect(ref('range-msg').hidden).toBe(true);
+        expectTotalsEqualWalk();
+
+        const unchanged = (value1, value2, msg) => {
+            from.value = value1; to.value = value2;
+            apply();
+            expect(ref('range-msg').hidden).toBe(false);
+            if (msg) expect(ref('range-msg').textContent).toBe(msg);
+            expect(rowsShown()).toHaveLength(feb);
+            expect(crumbText()).toContain('2026-02-01 to 2026-02-28');
+        };
+        unchanged('2026-03-01', '2026-02-01', 'The start date must not be after the end date.');
+        unchanged('', '2026-02-01', 'Pick both a start date and an end date.');
+        unchanged('1999-12-31', '2026-02-01', 'Use real dates between 2000-01-01 and 2100-12-31.');
+        unchanged('2026-01-01', '2101-01-01', 'Use real dates between 2000-01-01 and 2100-12-31.');
+        unchanged('2026-02-30', '2026-03-01', null); // jsdom may blank an impossible date: either message is fine, the scope must not move
+        // Garbage that a browser would never produce: stub the value getter.
+        Object.defineProperty(from, 'value', { configurable: true, get: () => '2026-1-1<b>' });
+        to.value = '2026-03-01';
+        apply();
+        expect(ref('range-msg').textContent).toBe('Use real dates between 2000-01-01 and 2100-12-31.');
+        expect(rowsShown()).toHaveLength(feb);
+        delete from.value;
+
+        // Enter in a date box presses Apply.
+        from.value = '2026-01-01'; to.value = '2026-01-31';
+        keydown(from, 'Enter');
+        expect(rowsShown()).toHaveLength(window.getProfitJournal().orders.filter((o) => o.month === '2026-01').length);
+        expect(ref('range-msg').hidden).toBe(true);
+
+        q('[data-pf-range="d30"]').click();
+        expect(ref('range-panel').hidden).toBe(true);
+        expect(q('[data-pf-range="d30"]').getAttribute('aria-pressed')).toBe('true');
+        expect(q('[data-pf-range="custom"]').getAttribute('aria-expanded')).toBe('false');
+        expectTotalsEqualWalk();
+        // This quarter / Last quarter (now = 2026-03-25).
+        q('[data-pf-range="qtd"]').click();
+        expect(ref('count').textContent).toContain('This quarter');
+        expect(rowsShown()).toHaveLength(window.getProfitJournal().orders.filter((o) => o.dateKey >= 20260101).length);
+        q('[data-pf-range="lq"]').click();
+        expect(rowsShown()).toHaveLength(0);
+        // Remove the range chip: back to All time, panel closed, inputs cleared.
+        ref('crumbs').querySelector('[data-pf-scope="range"]').click();
+        expect(rowsShown()).toHaveLength(all);
+        expect(from.value).toBe('');
+    });
+
+    test('search filter hint: fixed reason text for every reason, the bad piece is not applied, the search box is marked', () => {
+        open();
+        const all = rowsShown().length;
+        const nine = 'ch:web ch:web ch:web ch:web ch:web ch:web ch:web ch:web ch:web'; // 9 clauses inside the 80-character cap
+        const samples = [
+            ['foo:1', 'unknown_filter'], ['net:', 'need_value'], ['net:abc', 'bad_money'], ['fees:-5', 'bad_cost_sign'], ['net:5..1', 'bad_range'],
+            ['units:1.5', 'bad_units'], ['date:2026-02-30', 'bad_date'], ['month:2026-13', 'bad_month'], ['q:2026q5', 'bad_quarter'], ['type:giftt', 'bad_type'],
+            ['ch:amazon', 'bad_channel'], ['state:zz', 'bad_state'], ['flag:x', 'bad_flag'], ['sku:' + 'k'.repeat(41), 'bad_text'], ['-type:gift', 'negation']
+        ];
+        samples.forEach(([s, reason]) => {
+            typeSearch(s);
+            expect(ref('qhint').hidden).toBe(false);
+            expect(ref('qhint').textContent).toBe(`Not applied: ${s} (${QREASON_TEXT[reason]}). Other filters still apply. Export and Print are paused until this is fixed.`);
+            expect(rowsShown()).toHaveLength(all);
+            expect(document.getElementById('pfSearch').getAttribute('aria-invalid')).toBe('true');
+            expect(crumbText()).toContain('Search (part not applied)');
+        });
+        typeSearch(nine);
+        expect(ref('qhint').textContent).toBe('Not applied: ch:web (' + QREASON_TEXT.too_many + '). Other filters still apply. Export and Print are paused until this is fixed.');
+        typeSearch('foo:1 bar:2 baz:3 qux:4 zap:5');
+        expect(ref('qhint').textContent).toMatch(/; and 2 more\. Other filters still apply/);
+        typeSearch('ebay foo:1');
+        expect(rowsShown()).toHaveLength(1); // ebay still applies
+        expectTotalsEqualWalk();
+        typeSearch('ebay');
+        expect(ref('qhint').hidden).toBe(true);
+        expect(document.getElementById('pfSearch').hasAttribute('aria-invalid')).toBe(false);
+        // Hostile filter text: shown as text only, never as markup or in an attribute.
+        typeSearch('img:<img/src=x/onerror=alert(1)>');
+        expect(ref('qhint').textContent).toContain('img:<img/src=x/onerror=alert(1)>');
+        expect(dlgEl().querySelectorAll('img, script').length).toBe(0);
+        qa('*').forEach((n) => Array.from(n.attributes).forEach((a) => expect(a.value).not.toContain('onerror')));
+    });
+
+    test('Escape ladder: X-Ray, then custom panel, then drill, then search text, then close (one step per press)', () => {
+        open();
+        groupBtn('state').click();
+        pivotButtons()[0].click();
+        expect(crumbText()).toContain('Group: State');
+        q('[data-pf-range="custom"]').click();
+        typeSearch('fx');
+        rowsShown()[0].querySelector('td').click();
+        const shell = ref('shell');
+        expect(ref('xray').hidden).toBe(false);
+
+        keydown(shell, 'Escape');
+        expect(ref('xray').hidden).toBe(true);
+        expect(ref('range-panel').hidden).toBe(false);
+        keydown(shell, 'Escape');
+        expect(ref('range-panel').hidden).toBe(true);
+        expect(document.activeElement).toBe(q('[data-pf-range="custom"]'));
+        expect(crumbText()).toContain('Group: State');
+        keydown(shell, 'Escape');
+        expect(crumbText()).not.toContain('Group:');
+        expect(document.activeElement).toBe(groupBtn('state'));
+        expect(groupBtn('state').getAttribute('aria-pressed')).toBe('true'); // the grouping stays, only the drill is cleared
+        expect(document.getElementById('pfSearch').value).toBe('fx');
+        keydown(shell, 'Escape');
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        keydown(shell, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+    });
+
+    test('pivot states: idle, loading (no journal), empty, and error (the ledger and walk still render)', () => {
+        open();
+        expect(ref('pivot-msg').textContent).toBe('Pick a grouping to see where money is made or lost.');
+        expect(ref('pivot-wrap').hidden).toBe(true);
+        groupBtn('month').click();
+        typeSearch('order:no-such-order');
+        expect(ref('pivot-msg').textContent).toBe('No groups in this scope');
+        expect(ref('pivot-wrap').hidden).toBe(true);
+        dlgEl().close();
+
+        const saved = window.processedSalesDB;
+        window.processedSalesDB = undefined;
+        open();
+        expect(ref('pivot-msg').textContent).toBe('Waiting for the sales ledger...');
+        dlgEl().close();
+        window.processedSalesDB = saved;
+
+        open();
+        const j = window.getProfitJournal();
+        Object.defineProperty(j.orders[0], 'leadKey', { configurable: true, get() { throw new Error('pivot boom'); } });
+        window.sysLog.mockClear();
+        groupBtn('product').click();
+        expect(ref('pivot-msg').textContent).toBe('Group-by is unavailable. The bridge and ledger are still correct.');
+        expect(ref('pivot-wrap').hidden).toBe(true);
+        expect(rowsShown()).toHaveLength(j.orders.length);
+        expectTotalsEqualWalk();
+        expect(window.sysLog).toHaveBeenCalledWith(expect.stringContaining('group-by failed: pivot boom'), true, null, true);
+        delete j.orders[0].leadKey;
+    });
+
+    test.each(['month', 'product', 'channel', 'type', 'state'])('pivot %s: the All groups row equals the walk, rows add up to it, indexes are integers only', (dim) => {
+        open();
+        groupBtn(dim).click();
+        expect(groupBtn(dim).getAttribute('aria-pressed')).toBe('true');
+        expect(ref('pivot-wrap').hidden).toBe(false);
+        WALK_KEYS.forEach((k) => expect(ptotalCents(k)).toBe(walkCents(k)));
+        const rows = pivotRows().map(rowCells);
+        PIVOT_COLS.forEach((c) => expect(rows.reduce((a, r) => a + r[c], 0)).toBe(c === 'orders' || c === 'units' ? Number(q(`[data-pf-ptotal="${c}"]`).textContent) : ptotalCents(c)));
+        expect(rows.reduce((a, r) => a + r.orders, 0)).toBe(rowsShown().length);
+        qa('[data-pf-gidx]').forEach((b) => expect(b.getAttribute('data-pf-gidx')).toMatch(/^\d+$/));
+        if (dim === 'state') {
+            const labels = pivotButtons().map((b) => b.textContent);
+            expect(labels).toEqual(expect.arrayContaining(['Texas', 'New York', 'Ohio', 'Other / unknown']));
+            const tx = pivotButtons().find((b) => b.textContent === 'Texas');
+            expect(rowCells(tx.closest('tr')).orders).toBe(3); // 'Texas', 'TX' and 'texas'
+        }
+        if (dim === 'type') expect(pivotButtons().map((b) => b.textContent)).toContain('Other type');
+        expectTotalsEqualWalk();
+    });
+
+    test('drill: walk and ledger equal the row; Group chip; same row toggles; Remove restores; a new dimension clears the drill', () => {
+        open();
+        const all = rowsShown().length;
+        groupBtn('channel').click();
+        const btns = pivotButtons();
+        const web = btns.find((b) => b.textContent === 'Web');
+        const webIdx = web.getAttribute('data-pf-gidx');
+        const cells = rowCells(web.closest('tr'));
+        web.click();
+        const sel = q(`[data-pf-gidx="${webIdx}"]`);
+        expect(sel.getAttribute('aria-pressed')).toBe('true');
+        expect(document.activeElement).toBe(sel);
+        expect(crumbText()).toContain('Group: Channel');
+        expect(crumbText()).toContain('Web');
+        expect(rowsShown()).toHaveLength(cells.orders);
+        ['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net'].forEach((k) => expect(walkCents(k)).toBe(cells[k]));
+        expectTotalsEqualWalk();
+        // The pivot keeps every group (it ignores the drill) so the user can switch.
+        expect(pivotButtons().length).toBe(btns.length);
+        sel.click();
+        expect(crumbText()).not.toContain('Group:');
+        expect(rowsShown()).toHaveLength(all);
+        q(`[data-pf-gidx="${webIdx}"]`).click();
+        ref('crumbs').querySelector('[data-pf-scope="group"]').click();
+        expect(rowsShown()).toHaveLength(all);
+        q(`[data-pf-gidx="${webIdx}"]`).click();
+        groupBtn('month').click();
+        expect(crumbText()).not.toContain('Group:');
+        expect(rowsShown()).toHaveLength(all);
+        // Clear all keeps the group-by choice but clears the drill.
+        pivotButtons()[0].click();
+        expect(crumbText()).toContain('Group: Month');
+        q('[data-click="click_pfClearAll"]').click();
+        expect(groupBtn('month').getAttribute('aria-pressed')).toBe('true');
+        expect(crumbText()).not.toContain('Group:');
+        // Tampered indexes are ignored.
+        const fake = (v) => ({ getAttribute: () => v });
+        expect(() => ['-1', '999', '1.5', 'NaN', '__proto__'].forEach((v) => window.click_pfGroupRow(fake(v)))).not.toThrow();
+        expect(() => window.click_pfGroup(fake('constructor'))).not.toThrow();
+        expect(groupBtn('month').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    test('refresh (processed-sales) keeps a still-valid drill and drops a vanished one with an info message', () => {
+        open();
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'eBay').click();
+        expect(rowsShown()).toHaveLength(1);
+        window.salesDB = p2Rows();
+        window.__renderSalesTableForTest();
+        expect(crumbText()).toContain('eBay');
+        expect(rowsShown()).toHaveLength(1);
+        window.salesDB = p2Rows().filter((r) => r.order_id !== '#FX-8');
+        window.__renderSalesTableForTest();
+        expect(crumbText()).not.toContain('Group:');
+        expect(ref('status').hidden).toBe(false);
+        expect(ref('status-text').textContent).toBe('The group you had selected is no longer in this scope, so it was cleared.');
+        expect(rowsShown()).toHaveLength(window.getProfitJournal().orders.length);
+        expectTotalsEqualWalk();
+    });
+
+    test('Sandbox round trip keeps range, custom dates, group and drill; a hostile resume object is ignored without throwing', () => {
+        window.openSandboxForOrder = jest.fn();
+        open();
+        q('[data-pf-range="custom"]').click();
+        document.getElementById('pfRangeFrom').value = '2026-01-01';
+        document.getElementById('pfRangeTo').value = '2026-03-31';
+        document.getElementById('pfRangeApplyBtn').click();
+        groupBtn('state').click();
+        pivotButtons().find((b) => b.textContent === 'Texas').click();
+        const n = rowsShown().length;
+        rowsShown()[0].querySelector('td').click();
+        q('[data-click="click_pfOpenSandbox"]').click();
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+        window.dispatchEvent(new window.CustomEvent('neogleamz:sandbox-closed'));
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        expect(crumbText()).toContain('2026-01-01 to 2026-03-31');
+        expect(crumbText()).toContain('Group: State');
+        expect(crumbText()).toContain('Texas');
+        expect(groupBtn('state').getAttribute('aria-pressed')).toBe('true');
+        expect(rowsShown()).toHaveLength(n);
+        expect(ref('xray').hidden).toBe(false);
+        dlgEl().close();
+        delete window.openSandboxForOrder;
+
+        const hostile = { orderId: '__proto__', lens: 'net', range: 'custom', from: 20260230, to: 'x', group: '__proto__', gsel: { dim: '__proto__', key: 'y'.repeat(500) }, q: 42, sort: null, focus: 'constructor', flag: 'toString' };
+        expect(() => window.openProfitForensicz({ resume: hostile })).not.toThrow();
+        expect(ref('count').textContent).toContain('All time');
+        expect(groupBtn('none').getAttribute('aria-pressed')).toBe('true');
+        expect(crumbText()).toBe('');
+        dlgEl().close();
+        const bigKey = { orderId: null, lens: 'net', range: 'all', group: 'state', gsel: { dim: 'state', key: 'z'.repeat(201), label: 'x' } };
+        window.openProfitForensicz({ resume: bigKey });
+        expect(groupBtn('state').getAttribute('aria-pressed')).toBe('true');
+        expect(crumbText()).not.toContain('Group:');
+    });
+
+    test('eight Red Flagz: counts, fixed subtitles, "None in this scope", each click scopes the ledger and totals equal the walk', () => {
+        open();
+        const j = window.getProfitJournal();
+        const count = (f) => j.orders.filter((o) => o.flags.includes(f)).length;
+        const sub = (k) => q(`.pf-rrow[data-pf-flag="${k}"] .pf-rsub`).textContent;
+        const cnt = (k) => Number(q(`.pf-rrow[data-pf-flag="${k}"] .pf-rcount`).textContent);
+        PF.FLAG_KEYS.forEach((f) => expect(cnt(f)).toBe(count(f)));
+        expect(count('unknowntype')).toBe(1);
+        expect(count('drift')).toBe(1);
+        expect(count('taxcostonly')).toBe(1);
+        expect(count('cogsfallback')).toBeGreaterThan(0);
+        expect(sub('unknowntype')).toBe('1 order uses a type the engine does not know');
+        expect(sub('drift')).toBe('Stored net differs from the engine by $18.21 in total. CEO and SIMULATORZ read the stored value');
+        const gt = j.orders.find((o) => o.orderId === '#FX-GT');
+        expect(sub('taxcostonly')).toBe(PF.fmtCents(gt.taxCollectedCents) + ' of sales tax sits on a gift, warranty or other cost-only order');
+        const fb = j.orders.filter((o) => o.flags.includes('cogsfallback')).reduce((a, o) => a + o.cogsFallbackCents, 0);
+        expect(sub('cogsfallback')).toBe(PF.fmtCents(fb) + ' costed at today’s recipe price, so past profit can move');
+        PF.FLAG_KEYS.forEach((f) => {
+            if (!count(f)) { expect(sub(f)).toBe('None in this scope'); return; }
+            q(`.pf-rrow[data-pf-flag="${f}"]`).click();
+            expect(rowsShown()).toHaveLength(count(f));
+            expectTotalsEqualWalk();
+            // Counts ignore the flag itself (D-2): the chosen row still shows its full count.
+            expect(cnt(f)).toBe(count(f));
+            q(`.pf-rrow[data-pf-flag="${f}"]`).click();
+        });
+        // Ledger chips: at most 3, then "+N".
+        rowsShown().forEach((tr) => expect(tr.querySelectorAll('.pf-chip').length).toBeLessThanOrEqual(4));
+        const fx1 = rowsShown().find((tr) => tr.querySelector('th').textContent === '#FX-1');
+        expect(Array.from(fx1.querySelectorAll('.pf-chip')).map((c) => c.textContent)).toEqual(expect.arrayContaining(['▲ Net drift']));
+        expect(ref('allclear').hidden).toBe(true);
+    });
+
+    test('all-clear shows when only the informational flags (fees estimates, live cost) are present', () => {
+        window.salesDB = rawRows(['FX-2a']);
+        window.__renderSalesTableForTest();
+        open();
+        const o = window.getProfitJournal().orders[0];
+        expect(o.flags).toEqual(['cogsfallback', 'feesest']);
+        expect(ref('allclear').hidden).toBe(false);
+    });
+
+    test('preferences keep exactly {v, lens, sort}; stored hostile group / from keys are ignored', () => {
+        open();
+        q('[data-pf-lens="gross"]').click();
+        groupBtn('state').click();
+        pivotButtons()[0].click();
+        q('[data-pf-range="custom"]').click();
+        document.getElementById('pfRangeFrom').value = '2026-01-01';
+        document.getElementById('pfRangeTo').value = '2026-02-01';
+        document.getElementById('pfRangeApplyBtn').click();
+        typeSearch('net:>0');
+        q('[data-pf-sort="units"]').click();
+        const stored = JSON.parse(window.localStorage.getItem('sk8lytz_forensicz_v1'));
+        expect(Object.keys(stored).sort()).toEqual(['lens', 'sort', 'v']);
+        dlgEl().close();
+        window.localStorage.setItem('sk8lytz_forensicz_v1', JSON.stringify({ v: 1, lens: 'net', sort: { key: 'net', dir: 'asc' }, group: 'state', from: 20260101, range: 'ytd', gsel: { dim: 'state', key: 'TX' } }));
+        open();
+        expect(groupBtn('none').getAttribute('aria-pressed')).toBe('true');
+        expect(ref('count').textContent).toContain('All time');
+        expect(crumbText()).toBe('');
+    });
+
+    test('Print P&L: scope line with range, filter, flag and group, plus the group table; hostile labels escaped', () => {
+        const createDOMPurify = require('dompurify');
+        window.DOMPurify = createDOMPurify(window);
+        window.processedSalesDB = processRows([
+            line({ order_id: '#H1', internal_recipe_name: '<img src=x onerror=alert(1)>', actual_sale_price: 40, total: 40, cogs_at_sale: 5, shipping_province: '<script>alert(2)</script>', shipping_country: 'United States' }),
+            line({ order_id: '#H2', internal_recipe_name: 'Plain', actual_sale_price: 20, total: 20, cogs_at_sale: 5 })
+        ]);
+        open();
+        groupBtn('product').click();
+        pivotButtons().find((b) => b.textContent === '<img src=x onerror=alert(1)>').click();
+        const written = [];
+        const fakeWin = { document: { write: (s) => written.push(s), close: jest.fn(), title: '' }, print: jest.fn() };
+        const realOpen = window.open;
+        window.open = jest.fn(() => fakeWin);
+        window.click_pfPrintPnl();
+        expect(written).toHaveLength(1);
+        expect(written[0]).toContain('Group by Product');
+        expect(written[0]).toContain('Group: Product &lt;img src=x onerror=alert(1)&gt;');
+        expect(written[0]).toContain('All groups');
+        expect(written[0]).not.toMatch(/<img|<script/i);
+        expect(written[0]).not.toContain('alert(2)'); // the province is never printed
+        window.open = realOpen;
+        delete window.DOMPurify;
+    });
+
+    test('hostile product, province and a 5000-character recipe render as text only, in no attribute; labels are capped', () => {
+        const long = 'L'.repeat(5000);
+        window.processedSalesDB = processRows([
+            line({ order_id: '#H1', internal_recipe_name: '<img src=x onerror=alert(1)>', actual_sale_price: 40, total: 40, shipping_province: '"><script>alert(1)</script>', shipping_country: 'United States' }),
+            line({ order_id: '#H2', internal_recipe_name: long, actual_sale_price: 30, total: 30 }),
+            line({ order_id: '#H3', internal_recipe_name: '__proto__', actual_sale_price: 20, total: 20 })
+        ]);
+        open();
+        groupBtn('product').click();
+        const labels = pivotButtons().map((b) => b.textContent);
+        expect(labels).toEqual(expect.arrayContaining(['<img src=x onerror=alert(1)>', 'L'.repeat(60) + '…', '__proto__']));
+        pivotButtons().find((b) => b.textContent === '__proto__').click();
+        expect(rowsShown()).toHaveLength(1);
+        groupBtn('state').click();
+        expect(pivotButtons().map((b) => b.textContent)).toEqual(['Other / unknown']);
+        expect(dlgEl().querySelectorAll('img, script, iframe, a, svg, object, embed, form').length).toBe(0);
+        qa('*').forEach((n) => Array.from(n.attributes).forEach((a) => {
+            expect(a.value).not.toContain('onerror');
+            expect(a.value).not.toContain('<script');
+            expect(a.value).not.toContain('LLLLLLLLLL');
+        }));
+        expect(({}).polluted).toBeUndefined();
+    });
+
+    describe('Export CSV under a scope (L-1, D-5)', () => {
+        let realBlob; let realCreate; let realRevoke; let realExec; let realAnchorClick; let blobs; let anchors;
+        beforeEach(() => {
+            realBlob = window.Blob;
+            window.Blob = function RecordingBlob(parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+            realCreate = window.URL.createObjectURL;
+            realRevoke = window.URL.revokeObjectURL;
+            realExec = window.executeWithButtonAction;
+            realAnchorClick = window.HTMLAnchorElement.prototype.click;
+            blobs = []; anchors = [];
+            window.URL.createObjectURL = jest.fn((b) => { blobs.push(b); return 'blob:pf-test'; });
+            window.URL.revokeObjectURL = jest.fn();
+            window.HTMLAnchorElement.prototype.click = function () { anchors.push({ download: this.download }); };
+            window.executeWithButtonAction = jest.fn(async (_id, _l, _d, cb) => cb());
+        });
+        afterEach(() => {
+            jest.runOnlyPendingTimers();
+            window.Blob = realBlob;
+            window.URL.createObjectURL = realCreate;
+            window.URL.revokeObjectURL = realRevoke;
+            window.HTMLAnchorElement.prototype.click = realAnchorClick;
+            if (realExec === undefined) delete window.executeWithButtonAction; else window.executeWithButtonAction = realExec;
+        });
+        const csvLines = (i) => blobs[i].parts.join('').slice(1).split('\r\n');
+        const splitRow = (row) => {
+            const cells = []; let cur = ''; let inQ = false;
+            for (let i = 0; i < row.length; i++) {
+                const ch = row[i];
+                if (inQ) { if (ch === '"' && row[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') inQ = false; else cur += ch; } else if (ch === '"') inQ = true; else if (ch === ',') { cells.push(cur); cur = ''; } else cur += ch;
+            }
+            cells.push(cur);
+            return cells;
+        };
+
+        test('plain All time keeps the plain file name; a group-by choice alone does not count as filtered', async () => {
+            open();
+            await window.click_pfExportCsv();
+            expect(anchors[0].download).toBe('profit-forensicz-2026-03-25.csv');
+            expect(anchors[0].download).toMatch(/^profit-forensicz-\d{4}-\d{2}-\d{2}\.csv$/);
+            groupBtn('state').click();
+            await window.click_pfExportCsv();
+            expect(anchors[1].download).toBe('profit-forensicz-2026-03-25.csv');
+        });
+
+        test('filter + range + flag + drill exports exactly the ledger rows, 19 columns, allowlisted flags, -filtered name, no state or lead product text', async () => {
+            open();
+            q('[data-pf-range="qtd"]').click();
+            typeSearch('net:>-1000');
+            q('.pf-rrow[data-pf-flag="feesest"]').click();
+            groupBtn('state').click();
+            pivotButtons().find((b) => b.textContent === 'Texas').click();
+            const n = rowsShown().length;
+            expect(n).toBeGreaterThan(0);
+            expect(ref('count').textContent).toMatch(new RegExp('^' + n + ' of '));
+            await window.click_pfExportCsv();
+            const lines = csvLines(0);
+            expect(lines[0]).toBe(PF.CSV_HEADER.map((h) => '"' + h + '"').join(','));
+            expect(lines).toHaveLength(n + 1);
+            lines.forEach((l) => expect(splitRow(l)).toHaveLength(19));
+            lines.slice(1).forEach((l) => {
+                const flags = splitRow(l)[17];
+                flags.split(' | ').filter(Boolean).forEach((f) => expect(PF.FLAG_KEYS).toContain(f));
+            });
+            expect(anchors[0].download).toBe('profit-forensicz-2026-03-25-filtered.csv');
+            const text = blobs[0].parts.join('');
+            expect(text).not.toMatch(/Texas|New York|Ohio|shipping_|province|_hash/i);
+            expect(text).not.toContain('r:'); // no group key / lead product key
+        });
+
+        test('Export and Print pause while a filter is invalid (focus goes to the search box) and run once it is fixed', async () => {
+            open();
+            typeSearch('ebay foo:1');
+            const realOpen = window.open;
+            window.open = jest.fn(() => null);
+            await window.click_pfExportCsv();
+            expect(blobs).toHaveLength(0);
+            expect(window.executeWithButtonAction).not.toHaveBeenCalled();
+            expect(ref('status-text').textContent).toBe('Fix or remove the highlighted search filter first.');
+            expect(document.activeElement).toBe(document.getElementById('pfSearch'));
+            window.click_pfPrintPnl();
+            expect(window.open).not.toHaveBeenCalled();
+            window.open = realOpen;
+            typeSearch('ebay');
+            await window.click_pfExportCsv();
+            expect(csvLines(0)).toHaveLength(2);
+            expect(anchors[0].download).toBe('profit-forensicz-2026-03-25-filtered.csv');
+        });
+
+        test('a click inside the 150 ms search debounce exports the NEW scope (flush first)', async () => {
+            open();
+            const input = document.getElementById('pfSearch');
+            input.value = 'fx-1';
+            input.dispatchEvent(new window.Event('input', { bubbles: true }));
+            await window.click_pfExportCsv(); // no timer advance: the text is still pending
+            const expected = window.getProfitJournal().orders.filter((o) => o.orderId.toLowerCase().includes('fx-1')).length;
+            expect(csvLines(0)).toHaveLength(expected + 1);
+            expect(crumbText()).toContain('fx-1');
+            // An invalid piece typed inside the debounce also pauses.
+            input.value = 'fx-1 bogus:1';
+            input.dispatchEvent(new window.Event('input', { bubbles: true }));
+            await window.click_pfExportCsv();
+            expect(blobs).toHaveLength(1);
+        });
+    });
+});
+
+// ---------- Phase 2: label-cost save in flight while the scope changes (plan section 10, L-2) ----------
+describe('Phase 2: Label cost save in flight while range, filter, group and drill change', () => {
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const ref = (name) => dlgEl().querySelector(`[data-pf-ref="${name}"]`);
+    const settle = async () => { for (let i = 0; i < 15; i++) await new Promise((r) => setTimeout(r, 0)); };
+    let saved;
+    beforeEach(() => {
+        saved = { exec: window.executeWithButtonAction, refresh: window.refreshSalesLedger, render: window.renderSalesTable, confirm: window.confirm, actual: window.renderActualNetList, hub: window.updateHubStats };
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+    });
+    afterEach(() => {
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        delete window.supabaseClient;
+        window.executeWithButtonAction = saved.exec; window.refreshSalesLedger = saved.refresh; window.renderSalesTable = saved.render;
+        window.confirm = saved.confirm; window.renderActualNetList = saved.actual; window.updateHubStats = saved.hub;
+    });
+
+    test('typed amount, message, disabled state and the open X-Ray survive; Prev/Next disable out of scope; the result lands on the right order', async () => {
+        window.salesDB = [
+            line({ order_id: '#LA', actual_sale_price: 60, total: 60, actual_shipping_cost: 0, cogs_at_sale: 15, sale_date: '2026-03-10', shipping_province: 'Texas', shipping_country: 'United States' }),
+            line({ order_id: '#LB', actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-12', shipping_province: 'Ohio', shipping_country: 'United States' }),
+            line({ order_id: '#LC', Source: 'eBay', actual_sale_price: 40, total: 40, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-14' })
+        ];
+        window.__renderSalesTableForTest();
+        let release;
+        const gate = new Promise((r) => { release = r; });
+        const pick = (r) => ({ id: r.id, order_id: r.order_id, actual_shipping_cost: r.actual_shipping_cost, postage_source: r.postage_source, isFirstRow: r.isFirstRow, transaction_type: r.transaction_type, line_item_id: r.line_item_id });
+        window.supabaseClient = {
+            from() {
+                const q = { kind: 'select', id: null };
+                const b = {
+                    select() { return b; }, update() { q.kind = 'update'; return b; }, is() { return b; }, order() { return b; },
+                    eq(col, val) { if (col === 'id') q.id = val; return b; },
+                    then(resolve, reject) {
+                        if (q.kind === 'update') return Promise.resolve({ data: [{ id: q.id }], error: null }).then(resolve, reject);
+                        return gate.then(() => ({ data: window.salesDB.filter((r) => r.order_id === '#LA').map(pick), error: null })).then(resolve, reject);
+                    }
+                };
+                return b;
+            }
+        };
+        window.executeWithButtonAction = jest.fn(async (_id, _l, _d, cb) => cb());
+        window.refreshSalesLedger = jest.fn(async () => ({ ok: true }));
+        window.renderSalesTable = () => window.__renderSalesTableForTest();
+        window.renderActualNetList = jest.fn();
+        window.updateHubStats = jest.fn();
+        window.confirm = jest.fn(() => true);
+
+        window.openProfitForensicz({ lens: 'net', trigger: document.body });
+        const j0 = window.getProfitJournal();
+        expect(j0.orders.find((o) => o.orderId === '#LA').flags).toContain('nolabel');
+        dlgEl().querySelector(`tr.pf-row[data-pf-idx="${j0.orderIndex.get('#LA')}"] td`).click();
+        ref('xr-label-amount').value = '4.55';
+        const pending = window.click_pfSaveLabelCost();
+        await settle();
+        expect(ref('xr-label-msg').textContent).toBe('Saving...');
+
+        // View-only changes while the save waits on the network.
+        dlgEl().querySelector('[data-pf-range="custom"]').click();
+        document.getElementById('pfRangeFrom').value = '2026-03-01';
+        document.getElementById('pfRangeTo').value = '2026-03-31';
+        document.getElementById('pfRangeApplyBtn').click();
+        dlgEl().querySelector('[data-pf-group="state"]').click();
+        Array.from(dlgEl().querySelectorAll('.pf-pbtn')).find((b) => b.textContent === 'Ohio').click();
+        const search = document.getElementById('pfSearch');
+        search.value = 'ch:web';
+        search.dispatchEvent(new window.Event('input', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 200));
+        expect(dlgEl().querySelectorAll('tbody[data-pf-ref="rows"] tr.pf-row')).toHaveLength(1); // #LB only
+        expect(ref('xray').hidden).toBe(false);
+        expect(ref('xr-id').textContent).toBe('#LA');
+        expect(ref('xr-prev').disabled).toBe(true);
+        expect(ref('xr-next').disabled).toBe(true);
+        expect(ref('xr-label-amount').value).toBe('4.55');
+        expect(ref('xr-label-amount').disabled).toBe(true);
+        expect(ref('xr-label-save').disabled).toBe(true);
+        expect(ref('xr-label-msg').textContent).toBe('Saving...');
+
+        release();
+        await pending;
+        await settle();
+        expect(ref('xr-id').textContent).toBe('#LA');
+        expect(ref('xr-label-msg').textContent).toMatch(/^Saved\. Label cost is now \$4\.55/);
+        expect(ref('xr-label-amount').disabled).toBe(false);
+        const j1 = window.getProfitJournal();
+        expect(j1).not.toBe(j0);
+        expect(j1.orders.find((o) => o.orderId === '#LA').flags).not.toContain('nolabel');
+        // The drill on Ohio survives the refresh; counts are re-derived from the new journal.
+        expect(ref('crumbs').textContent).toContain('Ohio');
+        const nolabel = Number(dlgEl().querySelector('.pf-rrow[data-pf-flag="nolabel"] .pf-rcount').textContent);
+        expect(nolabel).toBe(0);
     });
 });
