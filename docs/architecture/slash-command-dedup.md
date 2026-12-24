@@ -1,6 +1,6 @@
 # ADR: Slash-Command De-duplication
 
-**Status:** Proposed (whiteboard, 2026-12-23)
+**Status:** Accepted, Option B with hyphen names (owner confirmed 2026-12-23)
 **Owner question:** "Why do I have duplicate / commands for a lot of my stuff?"
 
 ## 1. Context & Objectives
@@ -107,7 +107,7 @@ The Claude Code `/` picker shows the same workflow under two names. Examples are
 - Leave the Bucket List's historical mentions untouched (immutable ledger).
 - Restart Claude Code afterwards.
 
-**Open owner decision:** the final name for each workflow. Proposed defaults:
+**Owner decision (2026-12-23):** hyphen style; the proposed names below are accepted.
 
 | Workflow (real file today) | Proposed final name |
 |---|---|

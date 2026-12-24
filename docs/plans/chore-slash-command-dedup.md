@@ -8,7 +8,7 @@
 
 The `/` picker lists 52 entries for 34 workflows. Eighteen are one-line aliases that point to another file. Keep one entry per workflow, named the way the owner types it, with no lost behaviour and no dangling references.
 
-## Decisions needed before execution (HALT)
+## Decisions (owner confirmed 2026-12-23: hyphen style, proposed names accepted)
 
 1. **Final names.** Proposed defaults (the owner confirms or changes each):
 
