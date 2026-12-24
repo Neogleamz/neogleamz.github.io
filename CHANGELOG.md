@@ -1,5 +1,13 @@
 # SK8Lytz Application Changelog
 
+## [1.6.4] - 2026-12-23
+
+### ✨ Features & Bug Fixes
+- `feat/label-cost-source` (Batch 3 of 5 — partial, not complete) : **Set Label Cost by Hand in ORDER X-RAY** — New **Label cost** box in the PROFIT FORENSICZ order detail drawer: **Save label cost** (whole cents, more than $0, up to $500) or **No label was needed**. It writes only `actual_shipping_cost` and `postage_source` (`manual` / `not_required`) on one row of the order and clears other rows holding a cost so postage is counted once; every write is a compare-and-set that stops on a conflict; it refuses to replace postage that came from a Billing CSV or Etsy statement and asks before replacing a tag, hand-entered or older value. Button shows Saving... → Saved!; feedback appears inside the drawer with the previous value; ORDERZ, the STATZ hub and the journal refresh without a reload. Stored `net_profit` is not rewritten (screens recompute it). This is the manual route for the ~40 flagged orders while the Billing CSV backfill (B4c) is parked. Verified: 673/673 tests (72 new), 0 ESLint, 0 XSS. Shipped in `7cfb55e`, merged in `3585635`. Remaining: B4c backfill (parked), B4d statement importer, B4h, B4i.
+
+### 🧹 Chores & Cleanup
+- `chore/slash-command-dedup` : **One Slash Command per Workflow** — Removed the 18 duplicate alias command files and renamed six commands and four skills to hyphen names: `/release` (was `/release-manager`), `/release-silent` (`/silent-release`), `/whiteboard` (`/brainstorm`, `/whiteboard_mode`), `/health-check` (`/tech-debt-janitor`, `/health_check`), `/idea-intake` (`/idea_intake`), `/teamwork-preview`. Updated live references, fixed dead trigger text and aligned `CLAUDE.md`, the CheatSheet, README and ARCHITECTURE. 34 commands and 16 skills; model tiers unchanged. Reload the editor window to refresh the `/` picker. Shipped in `1cc5bea`.
+
 ## [1.6.3] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
