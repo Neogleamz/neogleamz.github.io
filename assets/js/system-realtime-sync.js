@@ -301,7 +301,7 @@
         catchUpFailed: false,
         catchUpAttempt: 0,
         catchUpRetryTimer: null,
-        loadFailed: false,   // set by the neogleamz:ledger-load-failed event from loadData (index.html)
+        loadFailed: false,   // set by the neogleamz:ledger-load-failed event from loadData (assets/js/system-app-core.js)
         authEpoch: 0         // bumped on sign-out so a catch-up that started before it cannot touch state afterwards
     };
 
@@ -1228,7 +1228,7 @@
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
-    // loadData (index.html) reports its outcome with fixed-name events that carry no error text.
+    // loadData (assets/js/system-app-core.js) reports its outcome with fixed-name events that carry no error text.
     const onLedgerLoadFailed = () => {
         state.loadFailed = true;
         settleIndicator();

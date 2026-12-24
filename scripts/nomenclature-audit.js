@@ -41,9 +41,9 @@ const FORCE           = process.argv.includes('--force');
 const CHANGED_ONLY    = process.argv.includes('--changed-only');
 
 const DELEGATED_EVENT_TYPES = [
-  'click', 'keyup', 'mousedown', 'change', 'input',
+  'click', 'keyup', 'keydown', 'mousedown', 'change', 'input',
   'mouseover', 'mouseout', 'submit', 'focus', 'blur'
-]; // confirmed via document.body.addEventListener(...) calls in system-event-delegator.js:13-2121
+]; // confirmed via document.body.addEventListener(...) calls in system-event-delegator.js:13-2142 (keydown added in backend-hardening Batch 4)
 
 // ── 1.1 File collection ─────────────────────────────────────────────────────
 

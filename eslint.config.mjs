@@ -11,7 +11,12 @@ export default [
       "**/.agents/**",
       "**/docs/**",
       "**/coverage/**",
-      "**/scratch/**"
+      "**/scratch/**",
+      // Moved verbatim from index.html inline scripts (backend-hardening Batch 4), previously unlinted;
+      // cleanup tracked in the Bucket List. system-theme-boot.js and system-nav-scroll.js lint clean and stay linted.
+      "assets/js/system-app-core.js",
+      "assets/js/tipz-module.js",
+      "assets/js/editz-dispatch-module.js"
     ]
   },
   {

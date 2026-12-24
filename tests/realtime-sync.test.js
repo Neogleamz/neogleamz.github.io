@@ -13,6 +13,8 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'assets/js/system-realtime-sync.js'), 'utf8');
 const INDEX_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+// loadData moved out of index.html into this file (chore/backend-security-hardening Batch 4).
+const APP_CORE = fs.readFileSync(path.join(ROOT, 'assets/js/system-app-core.js'), 'utf8');
 const LABEL_MARKUP = (INDEX_HTML.match(/<span id="liveSyncStatus"[^>]*>[^<]*<\/span>/g) || []);
 
 const b64url = (obj) => window.btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -914,8 +916,8 @@ describe('channel lifecycle (mock client)', () => {
             expect(label().getAttribute('data-state')).toBe('connected');
         });
 
-        test('loadData (index.html) dispatches both events with fixed codes and returns { ok }', () => {
-            const body = INDEX_HTML.slice(INDEX_HTML.indexOf('async function loadData('), INDEX_HTML.indexOf('function switchTab('));
+        test('loadData (system-app-core.js) dispatches both events with fixed codes and returns { ok }', () => {
+            const body = APP_CORE.slice(APP_CORE.indexOf('async function loadData('), APP_CORE.indexOf('function switchTab('));
             expect(body).toContain("'neogleamz:ledger-loaded'");
             expect(body).toContain("'neogleamz:ledger-load-failed'");
             expect(body).toMatch(/return \{ ok: true \}/);

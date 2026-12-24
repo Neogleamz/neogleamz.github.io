@@ -8,9 +8,12 @@
  *
  * Batch 3 adds object-src, base-uri and form-action (they do not fall back to default-src), removes
  * 'unsafe-eval' from script-src and removes four unused connect-src entries.
+ * Batch 4 (section "script placement") pins zero inline <script> blocks, the policy tag before every
+ * script, and the exact local script load order. Plan: docs/plans/chore-backend-security-hardening-pass4.md.
  */
 const fs = require('fs');
 const path = require('path');
+const { Buffer } = require('buffer');
 
 const ROOT = path.join(__dirname, '..');
 const INDEX_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -276,6 +279,220 @@ describe('directive justification guards', () => {
         const forms = stripHtmlComments(INDEX_HTML).match(/<form\b[^>]*>/gi) || [];
         expect(forms.filter((tag) => /\saction\s*=/i.test(tag))).toEqual([]);
         expect(/\sformaction\s*=/i.test(INDEX_HTML)).toBe(false);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Batch 4: script placement. index.html holds no inline <script> blocks; every script is an external
+// classic file in a pinned order, and the CSP tag comes before the first script.
+// Plan: docs/plans/chore-backend-security-hardening-pass4.md (Step 1).
+// ---------------------------------------------------------------------------------------------------
+const EXPECTED_SCRIPT_TOTAL = 39; // 13 CDN + 26 local
+const EXPECTED_CDN_COUNT = 13;
+const EXPECTED_LOCAL_ORDER = [
+    'system-version', 'system-event-delegator', 'system-theme-boot', 'system-app-core',
+    'neogleamz-engine', 'kpi-reports-module', 'profit-forensicz-module', 'system-realtime-sync',
+    'system-tools-module', 'bom-module', 'inventory-module', 'packerz-module', 'production-module',
+    'sales-module', 'analytics-module', 'ceo-module', 'task-engine', 'print-module', 'scraper-module',
+    'socialz-module', 'tipz-module', 'barcodz-module', 'label-designer', 'labelz-module',
+    'system-nav-scroll', 'editz-dispatch-module',
+];
+// Known odd stamp (not bumped by the version script); tracked as a follow-up.
+const VERSION_STAMP_EXCEPTIONS = { 'label-designer': '1' };
+// Lines in index.html that still hold an on<event>= attribute (hover styling and one resizer).
+// Batch 5 takes this to 0.
+const MAX_INLINE_HANDLER_LINES = 13;
+const CHARSET_BYTE_LIMIT = 1024;
+
+function scriptTagsOf(html) {
+    const stripped = stripHtmlComments(html);
+    return [...stripped.matchAll(/<script\b[^>]*>/gi)].map((m) => ({ tag: m[0], index: m.index, src: srcOf(m[0]) }));
+}
+
+function isLocalSrc(src) {
+    return Boolean(src) && !/^(?:https?:)?\/\//i.test(src);
+}
+
+function localNameOf(src) {
+    return path.basename(src.split('?')[0], '.js');
+}
+
+function checkNoInlineScripts(html) {
+    return scriptTagsOf(html)
+        .filter((t) => !t.src)
+        .map((t) => `inline <script> block at offset ${t.index}`);
+}
+
+function checkCspFirst(html) {
+    const stripped = stripHtmlComments(html);
+    const csp = findCspMetaTags(html);
+    if (csp.length !== 1) return [`expected exactly one CSP tag, found ${csp.length}`];
+    const cspAt = stripped.indexOf(csp[0]);
+    const firstScript = stripped.search(/<script\b/i);
+    if (firstScript !== -1 && firstScript < cspAt) return ['a <script> tag appears before the CSP meta tag'];
+    return [];
+}
+
+function checkCharset(html) {
+    const m = html.match(/<meta\s+charset\s*=\s*["']?utf-8["']?\s*\/?>/i);
+    if (!m) return ['no <meta charset="UTF-8"> tag'];
+    const problems = [];
+    const endBytes = Buffer.byteLength(html.slice(0, m.index + m[0].length), 'utf8');
+    if (endBytes > CHARSET_BYTE_LIMIT) problems.push(`charset tag ends at byte ${endBytes}, beyond ${CHARSET_BYTE_LIMIT}`);
+    const csp = findCspMetaTags(html);
+    if (csp.length && html.indexOf(csp[0]) < m.index) problems.push('charset tag must come before the CSP tag');
+    return problems;
+}
+
+function checkLocalOrder(html, expected) {
+    const got = scriptTagsOf(html).filter((t) => isLocalSrc(t.src)).map((t) => localNameOf(t.src));
+    return JSON.stringify(got) === JSON.stringify(expected) ? [] : [`local script order is ${got.join(', ')}`];
+}
+
+function checkClassicScripts(html) {
+    return scriptTagsOf(html)
+        .filter((t) => isLocalSrc(t.src))
+        .filter((t) => /\stype\s*=\s*["']module["']/i.test(t.tag) || /\s(?:async|defer)\b/i.test(t.tag))
+        .map((t) => `local script is not a classic blocking script: ${t.src}`);
+}
+
+function definitionCount(src, name) {
+    const re = new RegExp(`(?:^|[^\\w.$])(?:window\\.)?${name}\\s*=\\s*(?:async\\s+)?function\\b|function\\s+${name}\\s*\\(`, 'g');
+    return (src.match(re) || []).length;
+}
+
+function inlineHandlerLineCount(html) {
+    return html.split(/\r?\n/).filter((line) => /\son[a-z]+\s*=\s*["']/i.test(line)).length;
+}
+
+describe('script placement (Batch 4)', () => {
+    const TAGS = scriptTagsOf(INDEX_HTML);
+    const LOCAL = TAGS.filter((t) => isLocalSrc(t.src));
+    const CDN = TAGS.filter((t) => t.src && !isLocalSrc(t.src));
+
+    test('index.html holds no inline <script> blocks; 39 script tags (13 CDN + 26 local)', () => {
+        expect(checkNoInlineScripts(INDEX_HTML)).toEqual([]);
+        expect(TAGS).toHaveLength(EXPECTED_SCRIPT_TOTAL);
+        expect(CDN).toHaveLength(EXPECTED_CDN_COUNT);
+        expect(LOCAL).toHaveLength(EXPECTED_LOCAL_ORDER.length);
+    });
+
+    test('the CSP meta tag comes before the first <script>', () => {
+        expect(checkCspFirst(INDEX_HTML)).toEqual([]);
+    });
+
+    test('charset comes before the CSP tag and within the first 1024 bytes', () => {
+        expect(checkCharset(INDEX_HTML)).toEqual([]);
+    });
+
+    test('local scripts load in the pinned order', () => {
+        expect(checkLocalOrder(INDEX_HTML, EXPECTED_LOCAL_ORDER)).toEqual([]);
+    });
+
+    test('system-app-core loads after the supabase-js and DOMPurify tags; system-theme-boot sits in <head> before the first <style>', () => {
+        const at = (pred) => TAGS.findIndex(pred);
+        const core = at((t) => isLocalSrc(t.src) && localNameOf(t.src) === 'system-app-core');
+        const supa = at((t) => /@supabase\/supabase-js@/.test(t.src || ''));
+        const purify = at((t) => /dompurify/i.test(t.src || ''));
+        expect(core).toBeGreaterThan(-1);
+        expect(supa).toBeGreaterThan(-1);
+        expect(purify).toBeGreaterThan(-1);
+        expect(core).toBeGreaterThan(supa);
+        expect(core).toBeGreaterThan(purify);
+
+        const stripped = stripHtmlComments(INDEX_HTML);
+        const boot = TAGS.find((t) => isLocalSrc(t.src) && localNameOf(t.src) === 'system-theme-boot');
+        expect(boot).toBeDefined();
+        expect(boot.index).toBeLessThan(stripped.search(/<\/head>/i));
+        expect(boot.index).toBeLessThan(stripped.search(/<style\b/i));
+    });
+
+    test('local scripts are classic, exist on disk and carry a version stamp', () => {
+        expect(checkClassicScripts(INDEX_HTML)).toEqual([]);
+        for (const t of LOCAL) {
+            const [file, query = ''] = t.src.split('?');
+            expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+            const stamp = (query.match(/(?:^|&)v=([^&]+)/) || [])[1];
+            const name = localNameOf(t.src);
+            if (VERSION_STAMP_EXCEPTIONS[name]) expect(stamp).toBe(VERSION_STAMP_EXCEPTIONS[name]);
+            else expect(stamp).toMatch(/^v\.\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
+        }
+    });
+
+    test('the snapshot manager functions are defined once, in inventory-module.js only', () => {
+        const inventory = JS_FILES.find((f) => f.name === 'assets/js/inventory-module.js');
+        expect(inventory).toBeDefined();
+        for (const name of ['openSnapshotManager', 'closeSnapshotManager', 'handleCreateSnapshot']) {
+            expect(definitionCount(inventory.src, name)).toBe(1);
+            const elsewhere = [{ name: 'index.html', src: INDEX_HTML }, ...JS_FILES]
+                .filter((f) => f.name !== inventory.name && definitionCount(f.src, name) > 0)
+                .map((f) => f.name);
+            expect(elsewhere).toEqual([]);
+        }
+    });
+
+    test('inline on<event>= attribute lines in index.html do not grow (ratchet)', () => {
+        expect(inlineHandlerLineCount(INDEX_HTML)).toBeLessThanOrEqual(MAX_INLINE_HANDLER_LINES);
+    });
+
+    test('the Force Sync input uses the delegator token, not an inline key handler', () => {
+        const tag = (INDEX_HTML.match(/<input\b[^>]*\sid="forceSyncInput"[^>]*>/) || [])[0];
+        expect(tag).toBeDefined();
+        expect(/\sonkey(?:press|down|up)\s*=/i.test(tag)).toBe(false);
+        expect(tag).toContain('data-keydown="keydown_enter_triggerForceSync"');
+    });
+
+    describe('rule self-tests (each Batch 4 rule bites on a bad fixture)', () => {
+        const CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">';
+        const GOOD = `<html><head><meta charset="UTF-8">${CSP}<script src="assets/js/a.js?v=1"></script></head><body><script src="assets/js/b.js?v=1"></script></body></html>`;
+
+        test('the good fixture is clean', () => {
+            expect(checkNoInlineScripts(GOOD)).toEqual([]);
+            expect(checkCspFirst(GOOD)).toEqual([]);
+            expect(checkCharset(GOOD)).toEqual([]);
+            expect(checkLocalOrder(GOOD, ['a', 'b'])).toEqual([]);
+            expect(checkClassicScripts(GOOD)).toEqual([]);
+        });
+
+        test('an inline script block is caught', () => {
+            expect(checkNoInlineScripts(GOOD.replace('</body>', '<script>let x = 1;</script></body>'))).toHaveLength(1);
+        });
+
+        test('an inline script inside an HTML comment is ignored', () => {
+            expect(checkNoInlineScripts(GOOD.replace('</body>', '<!-- <script>x()</script> --></body>'))).toEqual([]);
+        });
+
+        test('a CSP tag after a script is caught', () => {
+            const bad = GOOD.replace(CSP, '').replace('</head>', `${CSP}</head>`);
+            expect(checkCspFirst(bad).some((p) => p.includes('before the CSP'))).toBe(true);
+        });
+
+        test('charset pushed past 1024 bytes or after the CSP tag is caught', () => {
+            const late = GOOD.replace('<meta charset="UTF-8">', `<!-- ${'x'.repeat(1100)} --><meta charset="UTF-8">`);
+            expect(checkCharset(late).some((p) => p.includes('beyond'))).toBe(true);
+            const after = GOOD.replace('<meta charset="UTF-8">', '').replace(CSP, `${CSP}<meta charset="UTF-8">`);
+            expect(checkCharset(after).some((p) => p.includes('before the CSP'))).toBe(true);
+        });
+
+        test('a swapped local load order is caught', () => {
+            expect(checkLocalOrder(GOOD, ['b', 'a'])).toHaveLength(1);
+        });
+
+        test('a module, async or defer local script is caught', () => {
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" type="module"'))).toHaveLength(1);
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" defer'))).toHaveLength(1);
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" async'))).toHaveLength(1);
+        });
+
+        test('definition counting sees window.x = function, function x( and ignores calls', () => {
+            expect(definitionCount('window.foo = function() {}', 'foo')).toBe(1);
+            expect(definitionCount('function foo() {}', 'foo')).toBe(1);
+            expect(definitionCount('foo(); window.foo(); other.foo = function() {}', 'foo')).toBe(0);
+        });
+
+        test('inline handler lines are counted', () => {
+            expect(inlineHandlerLineCount('<div onmouseover="a()"></div>\n<p data-click="x"></p>\r\n<i onblur=\'b()\'></i>')).toBe(2);
+        });
     });
 });
 
