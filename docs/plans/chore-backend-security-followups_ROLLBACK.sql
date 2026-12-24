@@ -1,0 +1,24 @@
+-- Rollback notes for chore/backend-security-followups.
+-- Plan: docs/plans/chore-backend-security-followups.md
+-- Apply only on the owner's say-so. One section per batch, newest first.
+--
+-- ===================================================================
+-- Batch 1 of 6: edge-function request handling and error replies
+-- ===================================================================
+-- No database change, so there is no SQL to run for this batch.
+--
+-- Trigger: real Shopify deliveries stop landing as "processed" in the
+-- Webhook Events Log, or Force Sync / Replay fail for valid input,
+-- after the Batch 1 deploy.
+--
+-- Rollback: redeploy the previous main version of each function.
+--   Pre-merge main sha: e3a742bc130ce44c64fa9f9b807068e7fadfe912
+--   Deployed before this batch: shopify-webhook v56, shopify-force-sync v16
+--
+--   git checkout e3a742bc130ce44c64fa9f9b807068e7fadfe912 -- supabase/functions/shopify-webhook/index.ts supabase/functions/shopify-force-sync/index.ts
+--   npx supabase functions deploy shopify-webhook --no-verify-jwt --project-ref qefmeivpjyaukbwadgaz
+--   npx supabase functions deploy shopify-force-sync --project-ref qefmeivpjyaukbwadgaz
+--
+-- Then confirm with the function listing that shopify-webhook has
+-- verify_jwt off and shopify-force-sync has it on, and commit the
+-- restored sources on a fix/* branch.

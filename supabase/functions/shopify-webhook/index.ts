@@ -40,6 +40,31 @@ function buildCorsHeaders(originHeader: any) {
 }
 // --- CORS ALLOWLIST (END) ---
 
+// --- ERROR REPLY (BEGIN) ---
+// Byte-identical copy in shopify-webhook/index.ts and shopify-force-sync/index.ts:
+// tests/edge-function-security.test.js compares the two blocks and evaluates this one, so keep it
+// self-contained: no imports, no outer variables (the platform crypto is reached as globalThis.crypto),
+// and only `: string` / `: any` annotations.
+// Every reply is JSON with the per-request CORS headers. A server fault answers with one fixed sentence
+// plus a short reference code; the full detail is logged server-side under the same code and is never
+// returned to the caller.
+const SERVER_FAULT_MESSAGE = 'The request could not be completed. Please try again, or report this reference code.';
+
+function replyHeaders(corsHeaders: any) {
+    return { ...corsHeaders, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' };
+}
+
+function buildErrorRef() {
+    const bytes = new Uint8Array(4);
+    globalThis.crypto.getRandomValues(bytes);
+    return 'REF-' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function serverFaultBody(ref: string) {
+    return { error: `${SERVER_FAULT_MESSAGE} (ref ${ref})`, ref };
+}
+// --- ERROR REPLY (END) ---
+
 // --- SIGNATURE VERIFY (BEGIN) ---
 // tests/edge-function-security.test.js extracts and evaluates this exact block with Node's Web
 // Crypto, so keep it self-contained: no imports, no outer variables, and only the `: string`,
@@ -73,6 +98,53 @@ async function verifyShopifyWebhook(rawBuffer: ArrayBuffer, hmacHeader: string, 
     return await crypto.subtle.verify('HMAC', key, sigBytes, rawBuffer);
 }
 // --- SIGNATURE VERIFY (END) ---
+
+// --- REQUEST ROUTING (BEGIN) ---
+// tests/edge-function-security.test.js extracts and evaluates this exact block, so keep it
+// self-contained: no imports, no outer variables (the platform crypto is reached as globalThis.crypto),
+// and only `: string` / `: any` annotations.
+//
+// Which request data is trusted, and why:
+// - A request that carries a signature header is always handled as a signed delivery. Its signature is
+//   verified over the raw bytes BEFORE anything is parsed, so the parsed body is trusted only once verified.
+// - The topic and event-id headers are NOT covered by the signature (it covers the body only). They are
+//   format-checked here (text, not blank, at most 200 characters, no control characters) and used only
+//   for routing and the duplicate-delivery check. A delivery without an event id gets a stable id derived
+//   from a SHA-256 of its signed bytes, so the duplicate check still applies to it.
+// - A request without a signature header is never a delivery. It must come from a signed-in admin, its
+//   body is capped and parsed only after that check, and the only thing it may ask for is a replay of a
+//   stored event (the replayed body always comes from storage, never from the request).
+const HEADER_VALUE_MAX_LENGTH = 200;
+const UNSIGNED_BODY_MAX_BYTES = 4096;
+const SAFE_EVENT_ID_PATTERN = /^[A-Za-z0-9._:+-]+$/;
+
+/** 'signed' when a non-blank signature header is present (always verified first), otherwise 'admin'. */
+function classifyRequest(signatureHeader: any) {
+    return typeof signatureHeader === 'string' && signatureHeader.trim() !== '' ? 'signed' : 'admin';
+}
+
+/** A metadata value must be text, not blank, at most 200 characters, with no control characters. */
+function isValidHeaderValue(value: any) {
+    if (typeof value !== 'string') return false;
+    if (value.trim() === '' || value.length > HEADER_VALUE_MAX_LENGTH) return false;
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code < 32 || code === 127) return false;
+    }
+    return true;
+}
+
+/** An admin-supplied event id is a lookup key and appears in log lines, so it is limited to safe characters. */
+function isSafeEventId(value: any) {
+    return isValidHeaderValue(value) && SAFE_EVENT_ID_PATTERN.test(value);
+}
+
+/** Stable event id for a delivery that arrived without one: 'sha256-' plus the hex digest of the signed bytes. */
+async function deriveEventId(rawBuffer: any) {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', rawBuffer);
+    return 'sha256-' + Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+// --- REQUEST ROUTING (END) ---
 // GRAPHQL Fetch completely removed due to Shopify Dev Dashboard API constraints.
 // System strictly relies on Webhook pushed payloads.
 
@@ -226,44 +298,44 @@ serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
   if (req.method === 'OPTIONS') {
     if (!corsHeaders['Access-Control-Allow-Origin']) {
-      return new Response('Forbidden', { status: 403, headers: corsHeaders });
+      return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: replyHeaders(corsHeaders) });
     }
-    return new Response(null, { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: replyHeaders(corsHeaders) });
   }
   if (req.method !== 'POST') {
-    return new Response('Method not allowed', { status: 405, headers: corsHeaders })
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: replyHeaders(corsHeaders) })
   }
 
   const hmacHeader = req.headers.get('x-shopify-hmac-sha256');
   const shopifySecret = Deno.env.get('SHOPIFY_WEBHOOK_SECRET');
   let topic = req.headers.get('x-shopify-topic');
   const shopifyEventId = req.headers.get('x-shopify-webhook-id');
-  
-  let activeEventId: string | null = null;
-  
-  try {
-    const rawBuffer = await req.arrayBuffer();
-    const rawBody = new TextDecoder().decode(rawBuffer);
-    let payload = JSON.parse(rawBody)
+  // REQUEST ROUTING block: the signature header alone decides the path; the body is not read yet.
+  const requestKind = classifyRequest(hmacHeader);
 
+  let activeEventId: string | null = null;
+
+  try {
     // Initialize Supabase Admin Client
     const supabase = createClient(supabaseUrl, supabaseKey)
+    let payload: any = null;
 
-    if (payload.action === 'replay' && payload.shopify_event_id) {
-        // UI MANUALLY TRIGGERED REPLAY — require authenticated admin JWT
+    if (requestKind === 'admin') {
+        // UI MANUALLY TRIGGERED REPLAY — no signature header, so an authenticated admin JWT is required
+        // before the body is read.
         const authHeader = req.headers.get('authorization') || '';
         const token = authHeader.replace(/^Bearer\s+/i, '').trim();
         if (!token) {
             return new Response(JSON.stringify({ error: 'Unauthorized: Missing bearer token' }), {
                 status: 401,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
         const { data: userData, error: userErr } = await supabase.auth.getUser(token);
         if (userErr || !userData?.user) {
             return new Response(JSON.stringify({ error: 'Unauthorized: Invalid session token' }), {
                 status: 401,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
         const { data: profile, error: profErr } = await supabase
@@ -274,16 +346,40 @@ serve(async (req: Request) => {
         if (profErr || profile?.role !== 'admin') {
             return new Response(JSON.stringify({ error: 'Forbidden: Admin role required' }), {
                 status: 403,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
 
-        // Input check: the event id is used as a lookup key and stored in the audit row.
-        const replayEventId = payload.shopify_event_id;
-        if (typeof replayEventId !== 'string' || replayEventId.length > 200) {
+        // Small body cap, then parse. A replay request carries only an action and an event id.
+        const adminBuffer = await req.arrayBuffer();
+        if (adminBuffer.byteLength > UNSIGNED_BODY_MAX_BYTES) {
+            return new Response(JSON.stringify({ error: 'Request too large' }), {
+                status: 413,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+        let adminRequest: any = null;
+        try {
+            adminRequest = JSON.parse(new TextDecoder().decode(adminBuffer));
+        } catch {
+            return new Response(JSON.stringify({ error: 'Bad request: body must be valid JSON' }), {
+                status: 400,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+        if (adminRequest === null || typeof adminRequest !== 'object' || adminRequest.action !== 'replay') {
+            return new Response(JSON.stringify({ error: 'Bad request: unsupported action' }), {
+                status: 400,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+
+        // Input check: the event id is used as a lookup key, stored in the audit row and logged.
+        const replayEventId = adminRequest.shopify_event_id;
+        if (typeof replayEventId !== 'string' || replayEventId.length > 200 || !isSafeEventId(replayEventId)) {
             return new Response(JSON.stringify({ error: 'Bad request: invalid event id' }), {
                 status: 400,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
 
@@ -298,10 +394,10 @@ serve(async (req: Request) => {
             reason: replayEventId
         });
         if (auditErr) {
-            console.error(`[WebhookReplay] audit row failed; replay refused (admin ${adminId}, event ${replayEventId})`);
+            console.error(`[WebhookReplay] audit row failed; replay refused (admin ${adminId}, event ${replayEventId}, code ${auditErr.code})`);
             return new Response(JSON.stringify({ error: 'Replay refused: audit log could not be written' }), {
                 status: 500,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
         console.log(`[WebhookReplay] admin ${adminId} replayed event ${replayEventId}`);
@@ -311,21 +407,46 @@ serve(async (req: Request) => {
         if (!logEntry) {
             return new Response(JSON.stringify({ error: 'Log not found' }), {
                 status: 404,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: replyHeaders(corsHeaders)
             });
         }
-        
+
         // Strictly replace caller payload & topic with stored DB record (prevent field injection)
         payload = structuredClone(logEntry.payload);
         topic = logEntry.topic || null;
     } else {
-        // NATIVE WEBHOOK INGESTION
+        // SIGNED SHOPIFY DELIVERY (NATIVE WEBHOOK INGESTION): verify the signature over the raw bytes
+        // before anything is parsed.
+        const rawBuffer = await req.arrayBuffer();
         if (!hmacHeader || !await verifyShopifyWebhook(rawBuffer, hmacHeader, shopifySecret || '')) {
             console.error("HMAC Verification Failed! Unauthorized access attempt.");
-            return new Response('Unauthorized', { status: 401, headers: corsHeaders });
+            return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: replyHeaders(corsHeaders) });
         }
 
-        activeEventId = shopifyEventId || `custom-${Date.now()}`;
+        try {
+            payload = JSON.parse(new TextDecoder().decode(rawBuffer));
+        } catch {
+            return new Response(JSON.stringify({ error: 'Bad request: body must be valid JSON' }), {
+                status: 400,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+            return new Response(JSON.stringify({ error: 'Bad request: body must be a JSON object' }), {
+                status: 400,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+
+        // The topic and event-id headers are not signed: format check only (REQUEST ROUTING block).
+        if ((topic !== null && !isValidHeaderValue(topic)) || (shopifyEventId !== null && !isValidHeaderValue(shopifyEventId))) {
+            return new Response(JSON.stringify({ error: 'Bad request: invalid request metadata' }), {
+                status: 400,
+                headers: replyHeaders(corsHeaders)
+            });
+        }
+
+        activeEventId = shopifyEventId !== null ? shopifyEventId : await deriveEventId(rawBuffer);
         const { error: logErr } = await supabase.from('shopify_webhook_logs').insert({
             shopify_event_id: activeEventId,
             topic: topic,
@@ -346,7 +467,7 @@ serve(async (req: Request) => {
                 if (existingLog && (existingLog.status === 'processed' || (existingLog.status === 'pending' && ageMs < 120_000))) {
                     return new Response(JSON.stringify({ success: true, deduplicated: true }), {
                         status: 200,
-                        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                        headers: replyHeaders(corsHeaders)
                     });
                 }
                 // Stale pending or failed delivery: reclaim for retry
@@ -397,7 +518,7 @@ serve(async (req: Request) => {
         }
         return new Response(JSON.stringify({ success: true, mode: 'product_update' }), {
             status: 200,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            headers: replyHeaders(corsHeaders)
         });
     }
 
@@ -439,7 +560,7 @@ serve(async (req: Request) => {
         }
         return new Response(JSON.stringify({ success: true, mode: 'fulfillment_update' }), {
             status: 200,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            headers: replyHeaders(corsHeaders)
         });
     }
 
@@ -924,11 +1045,12 @@ serve(async (req: Request) => {
             console.warn(`[shopify-webhook] Unique constraint 23505 for ${orderIdStr} (attempt ${attempt + 1}/${MAX_ATTEMPTS}) — retrying merge.`);
             continue;
           }
-          console.error("Insert Error", insertErr);
+          const ref = buildErrorRef();
+          console.error(`[shopify-webhook] ${ref} ledger insert failed`, insertErr);
           if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
-          return new Response(JSON.stringify({ error: insertErr.message }), {
+          return new Response(JSON.stringify(serverFaultBody(ref)), {
             status: 500,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            headers: replyHeaders(corsHeaders)
           });
         }
       }
@@ -937,11 +1059,12 @@ serve(async (req: Request) => {
         const results = await Promise.all(updatePromises);
         const firstError = results.find(r => r.error);
         if (firstError && firstError.error) {
-          console.error("Update Error", firstError.error);
+          const ref = buildErrorRef();
+          console.error(`[shopify-webhook] ${ref} ledger update failed`, firstError.error);
           if (activeEventId) await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
-          return new Response(JSON.stringify({ error: firstError.error.message }), {
+          return new Response(JSON.stringify(serverFaultBody(ref)), {
             status: 500,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            headers: replyHeaders(corsHeaders)
           });
         }
       }
@@ -964,19 +1087,21 @@ serve(async (req: Request) => {
     }
 
     return new Response(JSON.stringify({ success: true, count: ledgerRows.length }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      headers: replyHeaders(corsHeaders),
       status: 200
     })
 
   } catch (err: any) {
-    console.error("Webhook Error", err)
+    // Malformed input is answered with a 400 before this point; anything reaching here is a server fault.
+    const ref = buildErrorRef();
+    console.error(`[shopify-webhook] ${ref} unhandled error`, err)
     if (activeEventId) {
         const supabase = createClient(supabaseUrl, supabaseKey)
         await supabase.from('shopify_webhook_logs').update({ status: 'failed' }).eq('shopify_event_id', activeEventId);
     }
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 400,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    return new Response(JSON.stringify(serverFaultBody(ref)), {
+      status: 500,
+      headers: replyHeaders(corsHeaders)
     })
   }
 })
