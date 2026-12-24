@@ -4,6 +4,7 @@
 
 ### 🧹 Chores & Cleanup
 - `chore/workflow-polish` (progress — hand-off routing pass in `589d074`) : **Workflow Polish** — Closing next-step offers are now clickable questions in CLAUDE.md, /bucketlist, /ship-it and /release (the options are the commands, for example Run /ship-it). Strict-policy walkthrough and close-gate lessons recorded alongside. The task stays open for its remaining items.
+- `chore/backend-security-followups` (progress — pass 1 in `e1a6f4b`) : **Backend Security Follow-ups** — Stricter request checks on the Shopify webhook and force-sync functions: signed deliveries are verified before parsing, admin requests are authenticated before the body is read, and request metadata is format-checked. Every reply is JSON; server faults return a generic message with a reference code. Both functions redeployed (shopify-webhook v57, shopify-force-sync v17). The task stays open for its remaining batches.
 
 ## [1.6.6] - 2026-12-24
 
