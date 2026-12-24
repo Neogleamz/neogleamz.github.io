@@ -7,6 +7,7 @@
 
 ### 🧹 Chores & Cleanup
 - `chore/label-cost-review-followups` : **Label-Cost Box Review Follow-ups** — Review fixes to the label-cost box: a partly failed save now logs the before-values to the session System Log; "were refreshed" wording appears only when the refresh succeeded; protection is source-based (Billing CSV and Etsy statement rows stay locked even at $0); zero-cost sibling markers are cleared on save; six design-doc and xss-audit comment lines renamed to the hyphenated command names. Shipped in `b585e22`; merged to main in `1e60ed0`. Verified: 745/745 tests.
+- `chore/workflow-overhaul` : **Workflow & Rules Overhaul** — Fixed the invalid headers on 36 workflow files so trigger phrases and model hints load; rewrote CLAUDE.md with the owner's pipeline, the HYBRID database/deploy rule, the no-orphaned-findings rule and plugin precedence; rebuilt /ship-it, /bucketlist, /release, /wind-down, /idea-intake and /whiteboard; added the follow-up audit, workflow config test, commit guards and the repo-root/nul guard hook; project settings pre-approve routine pipeline commands and block db push, force push and .env reads. Shipped in `2fe3d85` (9 commits); verified 1114/1114 tests, ESLint 0, XSS 0 blocking.
 
 ## [1.6.4] - 2026-12-23
 
