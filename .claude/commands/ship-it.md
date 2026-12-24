@@ -67,6 +67,6 @@ Gate Results Table (never prose; plain-English detail, explain any internal labe
 | 🌐 Live check | ✅/❌/⏭️ | login renders · 0 console errors · version matches |
 | 🧹 Cleanup | ✅/❌ | branch deleted |
 
-Then **### 🧷 Follow-ups**: one bullet per item ending with its tag (`✅ Fixed (<sha>)` · `📌 Tracked in <slug>` · `📥 Logged to <slug | Inbox>` · `🚫 No task: <reason>`), or "0 follow-ups". Traps go in `> [!WARNING]` blocks, each with a tag. Then a short **Boy Scout** note (debt cleaned, or why none applied) and a `> [!TIP]` next step: `/release` (version bump + tag) or `/release-silent` (changelog only), then `/wind-down`.
+Then **### 🧷 Follow-ups**: one bullet per item ending with its tag (`✅ Fixed (<sha>)` · `📌 Tracked in <slug>` · `📥 Logged to <slug | Inbox>` · `🚫 No task: <reason>`), or "0 follow-ups". Traps go in `> [!WARNING]` blocks, each with a tag. Then a short **Boy Scout** note (debt cleaned, or why none applied) and a `> [!TIP]` next step: `/release` (version bump + tag) or `/release-silent` (changelog only), then `/wind-down`. Finish with that choice as a click (CLAUDE.md § The owner's pipeline, hand-off routing): "Run /release" / "Run /release-silent" / "Run /wind-down" / "Describe a problem", recommended option first; a clicked command runs at once.
 
 Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.
