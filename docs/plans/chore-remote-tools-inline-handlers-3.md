@@ -219,13 +219,13 @@ Database verification: none (no DB write). State this in the testing guide.
 
 ## 12. Follow-ups to log (not in this branch)
 
-- Duplicate `id="mobileWrapper_audit"` at `remote-scanner.html:658` and `:793`.
-- `✕ Close` label at `remote-scanner.html:798` violates the "Close" button rule.
-- 45px stepper widths and non-focusable tab `div`s (a11y, tap zone).
-- N6 false positives: either (a) add the 13 classes to a scanner allowlist with a comment, or (b) teach `collectCssUsageLine` the `el('tag', 'cls ...')` pattern. Both change a scanner or baseline file (section 6b, Q4). Default is to log as tech debt and not do it in this branch.
-- Dead `MOBILE_PLANNING_UPDATE` broadcast: `window.syncChannel` is never set because `syncChannel` is a script-scope `let` (`remote-scanner.html:842`). Decide whether the PC (`inventory-module.js`) listens for it before wiring it up.
-- Close Portal on phones opened via QR or URL may be a no-op (Q8).
-- Flip `ADVISORY_ONLY_PREFIXES` once `tools/` is at 0 findings (Q3).
+- Duplicate `id="mobileWrapper_audit"` at `remote-scanner.html:658` and `:793`. → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- `✕ Close` label at `remote-scanner.html:798` violates the "Close" button rule. → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- 45px stepper widths and non-focusable tab `div`s (a11y, tap zone). → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- N6 false positives: either (a) add the 13 classes to a scanner allowlist with a comment, or (b) teach `collectCssUsageLine` the `el('tag', 'cls ...')` pattern. Both change a scanner or baseline file (section 6b, Q4). Default is to log as tech debt and not do it in this branch. → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- Dead `MOBILE_PLANNING_UPDATE` broadcast: `window.syncChannel` is never set because `syncChannel` is a script-scope `let` (`remote-scanner.html:842`). Decide whether the PC (`inventory-module.js`) listens for it before wiring it up. → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- Close Portal on phones opened via QR or URL may be a no-op (Q8). → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
+- Flip `ADVISORY_ONLY_PREFIXES` once `tools/` is at 0 findings (Q3). → 📌 Tracked in `fix/remote-tools-followups` (2026-12-24)
 
 ## Files Touched
 
