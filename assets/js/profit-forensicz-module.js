@@ -93,6 +93,33 @@
         return key === 'not_recorded' ? POSTAGE_SOURCE_NONE : POSTAGE_SOURCE_UNKNOWN;
     }
 
+    /**
+     * ORDER X-RAY "Label cost" box (plan feat-label-cost-source-3.md 3.5-3.7). Fixed text only: the
+     * typed amount is reflected only after parsing to integer cents, and no database string is shown.
+     */
+    const LABEL_MSG = Object.freeze({
+        empty: 'Type the label cost in dollars, for example 4.55.',
+        not_number: 'That is not a dollar amount. Use numbers only, for example 4.55.',
+        zero: 'The cost must be more than $0.00. If no label was needed, use the other button.',
+        negative: 'The cost cannot be negative.',
+        decimals: 'Use at most two decimal places, for example 4.55.',
+        too_big: 'That is above the $500.00 limit. Check for a typo.',
+        protected_invoice: 'This order’s label cost came from an invoice or statement, so it is locked here. To change it, import a corrected file or ask for help.',
+        no_active_line: 'Every line on this order is cancelled, returned or exchanged, so there is nothing to attach a label cost to.',
+        no_rows: 'This order was not found in the ledger. Reload and try again.',
+        stale: 'This order changed while you were working (probably a new update from Shopify). The numbers were refreshed. Check them and try again.',
+        offline: 'You appear to be offline.',
+        unavailable: 'Saving is not available on this page.',
+        noop: 'Nothing to change.',
+        cancelled: 'Nothing was changed.',
+        saving: 'Saving...'
+    });
+    /** Old-source phrase for the "Replace it?" question (allowlisted keys only; invoice keys never get here). */
+    const LABEL_SOURCE_PHRASE = Object.freeze({
+        label_tag: 'from a Shopify order tag', manual: 'entered by hand', not_required: 'marked no label needed', not_recorded: 'source not recorded'
+    });
+    const LABEL_LOCKED_KEYS = new Set(['billing_csv', 'etsy_statement', 'unrecognised']);
+
     const BASIS_ATTR = Object.freeze({
         'Snapshot': 'snapshot', 'Live fallback': 'fallback', 'Mixed': 'fallback', 'Estimated': 'estimated',
         'Recorded': 'recorded', 'Missing': 'missing', 'Engine': 'engine', 'Pass-through': 'passthrough',
@@ -706,6 +733,9 @@
     let focusAfterBuild = null;
     let collator = null;
     let buildErrorMessage = '';
+    let labelBusy = false;          // a label-cost save is in flight (both buttons and the input are disabled)
+    let labelNote = null;           // { orderId, tone, text } message of the Label cost box (fixed text only)
+    let labelShownOrderId = null;   // order the Label cost box last rendered (an order change clears input and note)
 
     function getCollator() {
         if (!collator) collator = new Intl.Collator('en', { numeric: true });
@@ -1189,7 +1219,7 @@
         const box = refs.xray;
         const o = selectedOrder();
         refs['ledger-main'].setAttribute('data-pf-drawer', o ? 'open' : 'closed');
-        if (!o) { box.hidden = true; return; }
+        if (!o) { box.hidden = true; renderLabelSection(null); return; }
         box.hidden = false;
         refs['xr-id'].textContent = o.orderId;
         refs['xr-meta'].textContent = (o.date || 'No date') + ' · ' + CHANNEL_LABEL[o.channel] + ' · ' + o.typeKeys.join(', ');
@@ -1268,6 +1298,60 @@
             fl.appendChild(li);
         });
         refs['xr-flags-wrap'].hidden = o.flags.length === 0;
+        renderLabelSection(o);
+    }
+
+    // ---- X-Ray "Label cost" box (B4e). textContent only, fixed templates only. ----
+
+    function labelNowText(o) {
+        const cost = 0 - o.cents.postage;
+        if (cost > 0) {
+            const key = o.postageSource || 'not_recorded';
+            let src;
+            if (key === 'mixed') src = 'Source: more than one';
+            else if (LABEL_LOCKED_KEYS.has(key)) src = postageSourceText(key) + ' (locked here)';
+            else src = postageSourceText(key);
+            return 'On file: ' + fmtCents(cost) + '. ' + src + '.';
+        }
+        if (o.postageSource === 'not_required') return 'Marked: no label was needed.';
+        if (o.basis.postage === 'Missing') return 'No label cost on file. This order shipped, so it is flagged.';
+        return 'No label cost on file.';
+    }
+
+    function applyLabelBusy() {
+        if (!refs) return;
+        ['xr-label-amount', 'xr-label-save', 'xr-label-none'].forEach(function (k) { if (refs[k]) refs[k].disabled = labelBusy; });
+        if (refs['xr-label-wrap']) refs['xr-label-wrap'].setAttribute('aria-busy', labelBusy ? 'true' : 'false');
+    }
+
+    function paintLabelNote() {
+        const msg = refs && refs['xr-label-msg'];
+        if (!msg) return;
+        const show = !!labelNote && labelShownOrderId !== null && labelNote.orderId === labelShownOrderId;
+        msg.hidden = !show;
+        msg.textContent = show ? labelNote.text : '';
+        if (show) msg.setAttribute('data-pf-tone', labelNote.tone); else msg.removeAttribute('data-pf-tone');
+    }
+
+    function setLabelNote(orderId, tone, text) {
+        labelNote = { orderId: orderId, tone: tone === 'warn' ? 'warn' : 'ok', text: String(text) };
+        paintLabelNote();
+    }
+
+    /** Shows the box for the open order; an order change (Prev/Next/close) clears the typed amount and the message. */
+    function renderLabelSection(o) {
+        if (!refs || !refs['xr-label-wrap']) return;
+        const input = refs['xr-label-amount'];
+        const orderId = o ? o.orderId : null;
+        if (orderId !== labelShownOrderId) {
+            labelShownOrderId = orderId;
+            if (input) { input.value = ''; input.removeAttribute('aria-invalid'); }
+            if (labelNote && labelNote.orderId !== orderId) labelNote = null;
+        }
+        refs['xr-label-wrap'].hidden = !o;
+        if (o && refs['xr-label-now']) refs['xr-label-now'].textContent = labelNowText(o);
+        paintLabelNote();
+        applyLabelBusy();
     }
 
     function renderAll() {
@@ -1431,6 +1515,12 @@
         }
         const tag = e.target && e.target.tagName ? e.target.tagName : '';
         const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        // Enter in the label-cost amount box presses "Save label cost" (same delegator + mutex path as a click).
+        if (e.key === 'Enter' && plain && refs['xr-label-amount'] && e.target === refs['xr-label-amount']) {
+            e.preventDefault();
+            if (refs['xr-label-save']) refs['xr-label-save'].click();
+            return;
+        }
         if (e.key === '/' && !typing && plain) { e.preventDefault(); refs.search.focus(); return; }
         if (typing || !plain || !journal) return;
         const inLedger = !!(e.target && e.target.closest && e.target.closest('[data-pf-ref="twrap"]'));
@@ -1509,6 +1599,8 @@
         else if (LENS_SET.has(o.lens)) { lens = o.lens; }
         state = freshState(lens, sort);
         activeRowOrderId = null;
+        labelNote = null;
+        labelShownOrderId = null;
         if (resuming) { resumeState = o.resume; resumeState.pending = true; }
         refs.search.value = '';
         journal = null; view = null;
@@ -1652,6 +1744,152 @@
     window.click_pfXrayPrev = function () { stepXray(-1); };
     window.click_pfXrayNext = function () { stepXray(1); };
     window.click_pfCloseXray = function () { if (ready()) closeDrawer(true); };
+
+    // ---- Label cost save (B4e): validate, pre-check, confirm, then fresh read + compare-and-set inside the mutex ----
+
+    function labelEngineReady() {
+        return typeof window.parseLabelCostInput === 'function' && typeof window.buildOrderPostagePlan === 'function' &&
+            typeof window.fetchOrderPostageRows === 'function' && typeof window.commitOrderPostagePlan === 'function' &&
+            typeof window.getCachedOrderPostageRows === 'function';
+    }
+    function labelClient() { return typeof supabaseClient !== 'undefined' ? supabaseClient : null; }
+
+    function labelConfirmText(plan, kind) {
+        const keys = plan.confirm.oldSourceKeys;
+        const phrase = keys.length > 1 ? 'from more than one source' : (LABEL_SOURCE_PHRASE[keys[0]] || LABEL_SOURCE_PHRASE.not_recorded);
+        const old = fmtCents(plan.confirm.oldTotalCents);
+        if (kind === 'set') return 'This order already has a label cost of ' + old + ' (' + phrase + '). Replace it with ' + fmtCents(plan.confirm.newTotalCents) + '?';
+        return 'This order has a label cost of ' + old + ' (' + phrase + '). Mark it as "no label was needed" and remove that cost?';
+    }
+
+    /** Zero-refresh after a write: new processedSalesDB (journal memo miss), hub cards, PF dialog, Actual Net list. */
+    function repaintAfterLabelSave() {
+        ['renderSalesTable', 'renderActualNetList', 'updateHubStats'].forEach(function (name) {
+            if (typeof window[name] !== 'function') return;
+            try { window[name](); } catch (e) { log(name + ' failed after a label cost save: ' + (e && e.message ? e.message : 'unknown error'), true); }
+        });
+    }
+
+    function finishLabelSave(orderId, kind, pre, outcome) {
+        let tone = 'warn';
+        let text;
+        let changed = true;
+        if (outcome.kind === 'saved') {
+            const plan = outcome.plan;
+            const cleared = plan.updates.length - 1;
+            tone = 'ok';
+            text = kind === 'set'
+                ? 'Saved. Label cost is now ' + fmtCents(plan.confirm.newTotalCents) + ' (entered by hand). Before: ' + fmtCents(plan.confirm.oldTotalCents) + '.'
+                : 'Saved. Marked: no label was needed. Before: ' + fmtCents(plan.confirm.oldTotalCents) + '.';
+            if (cleared === 1) text += ' 1 other line was cleared so the order is counted once.';
+            else if (cleared > 1) text += ' ' + cleared + ' other lines were cleared so the order is counted once.';
+            if (state && state.drawerOrderId === orderId && refs && refs['xr-label-amount']) {
+                refs['xr-label-amount'].value = '';
+                refs['xr-label-amount'].removeAttribute('aria-invalid');
+            }
+            log('label cost saved: order ' + orderId + ' ' + fmtCents(plan.confirm.oldTotalCents) + ' [' + (plan.confirm.oldSourceKeys.join('+') || 'none') + '] -> ' +
+                fmtCents(plan.confirm.newTotalCents) + ' [' + (kind === 'set' ? 'manual' : 'not_required') + '], ' + plan.updates.length + ' row(s) written');
+        } else if (outcome.kind === 'stale') {
+            text = LABEL_MSG.stale;
+        } else if (outcome.kind === 'partial') {
+            text = 'Part of the change was saved (' + outcome.written + ' of ' + outcome.total + ' lines). The numbers on screen were refreshed. Check the order, then save again.';
+        } else {
+            changed = false;
+            text = 'Could not save. Nothing was changed. The label cost on file is still ' + fmtCents(pre.confirm.oldTotalCents) + '.';
+        }
+        if (outcome.kind !== 'saved') {
+            const detail = outcome.error && outcome.error.message ? String(outcome.error.message) : outcome.kind;
+            console.error('[PROFIT FORENSICZ] label cost save did not complete (' + outcome.kind + ')', outcome.error || '');
+            log('label cost save for order ' + orderId + ' did not complete (' + outcome.kind + '): ' + detail, true);
+        }
+        labelNote = { orderId: orderId, tone: tone, text: text };
+        if (changed) repaintAfterLabelSave();
+        if (isOpen() && journal && state) renderLabelSection(selectedOrder());
+    }
+
+    async function saveLabel(kind) {
+        if (!ready() || labelBusy) return;
+        const o = selectedOrder();
+        if (!o) return;
+        const orderId = o.orderId;
+        const input = refs['xr-label-amount'];
+        if (!labelEngineReady()) { setLabelNote(orderId, 'warn', LABEL_MSG.unavailable); return; }
+
+        // 1. Validate BEFORE the mutex, so a bad amount never flashes "Saved!".
+        let action = { kind: 'none' };
+        if (kind === 'set') {
+            const parsed = window.parseLabelCostInput(input ? input.value : '');
+            if (!parsed.ok) {
+                if (input) { input.setAttribute('aria-invalid', 'true'); input.focus(); }
+                setLabelNote(orderId, 'warn', LABEL_MSG[parsed.code] || LABEL_MSG.not_number);
+                return;
+            }
+            if (input) input.removeAttribute('aria-invalid');
+            action = { kind: 'set', cents: parsed.cents };
+        }
+        if (window.navigator && window.navigator.onLine === false) { setLabelNote(orderId, 'warn', LABEL_MSG.offline); return; }
+        const client = labelClient();
+        if (!client) { setLabelNote(orderId, 'warn', LABEL_MSG.unavailable); return; }
+
+        // 2. Pre-check against the cached rows: refusal, nothing to do, or a "Replace it?" question.
+        const pre = window.buildOrderPostagePlan(window.getCachedOrderPostageRows(orderId), action);
+        if (pre.refuse) { setLabelNote(orderId, 'warn', LABEL_MSG[pre.refuse.code] || LABEL_MSG.unavailable); return; }
+        if (pre.noop) { setLabelNote(orderId, 'ok', LABEL_MSG.noop); return; }
+        if (pre.needsConfirm && !window.confirm(labelConfirmText(pre, action.kind))) { setLabelNote(orderId, 'ok', LABEL_MSG.cancelled); return; }
+
+        // 3. Fresh read, re-plan (must match the pre-check), then compare-and-set per row.
+        labelBusy = true;
+        applyLabelBusy();
+        setLabelNote(orderId, 'ok', LABEL_MSG.saving);
+        let outcome = null;
+        const run = async function () {
+            const fresh = await window.fetchOrderPostageRows(client, orderId);
+            if (!fresh || fresh.error || !Array.isArray(fresh.data)) { outcome = { kind: 'failed', error: fresh && fresh.error }; throw new Error('Not saved'); }
+            const plan = window.buildOrderPostagePlan(fresh.data, action);
+            if (plan.refuse || plan.noop || plan.fingerprint !== pre.fingerprint || plan.targetId !== pre.targetId || (plan.needsConfirm && !pre.needsConfirm)) {
+                outcome = { kind: 'stale' };
+                throw new Error('Not saved');
+            }
+            const res = await window.commitOrderPostagePlan(client, plan);
+            if (!res || !res.ok) {
+                const written = res ? res.written : 0;
+                outcome = written > 0
+                    ? { kind: 'partial', written: written, total: res.total, error: res.error }
+                    : { kind: res && res.conflict ? 'stale' : 'failed', error: res ? res.error : null };
+                throw new Error('Not saved');
+            }
+            outcome = { kind: 'saved', plan: plan };
+        };
+        try {
+            try {
+                if (typeof window.executeWithButtonAction === 'function') {
+                    await window.executeWithButtonAction(kind === 'set' ? 'pfLabelSaveBtn' : 'pfLabelNoneBtn', 'Saving...', 'Saved!', run);
+                } else {
+                    await run();
+                }
+            } catch (e) {
+                if (!outcome) outcome = { kind: 'failed', error: e }; // typed outcomes (incl. a completed save) are kept
+            }
+            if ((outcome.kind === 'stale' || outcome.kind === 'partial') && typeof window.refreshSalesLedger === 'function') {
+                try { await window.refreshSalesLedger({ reason: 'label-cost' }); } catch (_e) { /* never rejects; belt and braces */ }
+            }
+        } finally {
+            labelBusy = false;
+            applyLabelBusy();
+        }
+        finishLabelSave(orderId, action.kind, pre, outcome);
+    }
+
+    function runLabelSave(kind) {
+        return saveLabel(kind).catch(function (e) {
+            labelBusy = false;
+            applyLabelBusy();
+            console.error('[PROFIT FORENSICZ] label cost save failed', e);
+            log('label cost save failed: ' + (e && e.message ? e.message : 'unknown error'), true);
+        });
+    }
+    window.click_pfSaveLabelCost = function () { return runLabelSave('set'); };
+    window.click_pfMarkNoLabel = function () { return runLabelSave('none'); };
 
     window.click_pfOpenSandbox = function () {
         if (!ready()) return;

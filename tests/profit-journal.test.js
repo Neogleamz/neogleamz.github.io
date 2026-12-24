@@ -494,14 +494,16 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
     test('every data-click / data-input token in the PF markup and module has a delegator case and a window handler', () => {
         const tokens = new Set([...(PF_BLOCK.match(/data-(?:click|input)="([a-zA-Z_]+)"/g) || []).map((m) => m.split('"')[1])]);
         (MODULE_SRC.match(/'(click_pf[A-Za-z]+)'/g) || []).forEach((m) => tokens.add(m.replace(/'/g, '')));
-        expect(tokens.size).toBeGreaterThanOrEqual(17);
+        expect(tokens.size).toBeGreaterThanOrEqual(19);
+        expect(tokens.has('click_pfSaveLabelCost')).toBe(true); // B4e Label cost box
+        expect(tokens.has('click_pfMarkNoLabel')).toBe(true);
         tokens.forEach((t) => {
             expect(DELEGATOR_SRC).toContain(`case '${t}':`);
             expect(typeof window[t]).toBe('function');
         });
         const cases = (DELEGATOR_SRC.match(/case '(?:click|input)_pf[A-Za-z]+':/g) || []);
-        expect(cases).toHaveLength(18); // 17 click + 1 input
-        expect(new Set(cases).size).toBe(18);
+        expect(cases).toHaveLength(20); // 19 click + 1 input
+        expect(new Set(cases).size).toBe(20);
     });
 });
 

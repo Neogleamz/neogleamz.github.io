@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script src="assets/js/system-version.js?v=v.2026.12.23.1928"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.23.2029"></script>
     <meta charset="UTF-8">
     <!-- CSP via <meta> tag: report-uri/report-to directives are silently ignored here
          per W3C CSP spec §7.1 — they only function in HTTP response headers.
@@ -19,7 +19,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.1928"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.23.2029"></script>
 
     <script>
         const savedTheme = localStorage.getItem("theme") || "light";
@@ -3932,6 +3932,12 @@
             #profitForensiczModal .pf-xflag { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
             #profitForensiczModal .pf-xflag .pf-ricon { width: 22px; height: 22px; font-size: 11px; border-radius: 6px; }
             #profitForensiczModal .pf-xactions { display: flex; flex-wrap: wrap; gap: 8px; }
+            #profitForensiczModal [data-pf-ref="xr-label-wrap"] > * + * { margin-top: 8px; }
+            #profitForensiczModal [data-pf-ref="xr-label-now"] { font-size: 13px; color: var(--text-heading); }
+            #profitForensiczModal [data-pf-ref="xr-label-wrap"] label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-main); }
+            #profitForensiczModal #pfLabelAmount { width: 100%; box-sizing: border-box; min-height: 48px; padding: 0 14px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-input); color: var(--text-heading); font-family: var(--pf-font-data); font-size: 14px; }
+            #profitForensiczModal #pfLabelAmount[aria-invalid="true"] { border-color: var(--pf-warn); }
+            #profitForensiczModal [data-pf-ref="xr-label-wrap"] button:disabled, #profitForensiczModal #pfLabelAmount:disabled { opacity: 0.6; cursor: not-allowed; }
             @media (max-width: 1100px) {
                 #profitForensiczModal .pf-ledger-main { flex-direction: column; }
                 #profitForensiczModal .pf-xray { order: -1; flex-basis: auto; max-height: none; }
@@ -4104,6 +4110,19 @@
                             <section class="pf-xsec">
                                 <h4>Where each dollar came from</h4>
                                 <ol class="pf-xlist" data-pf-ref="xr-entries"></ol>
+                            </section>
+                            <section class="pf-xsec" data-pf-ref="xr-label-wrap" aria-busy="false" hidden>
+                                <h4>Label cost</h4>
+                                <p class="pf-xmeta" data-pf-ref="xr-label-now"></p>
+                                <label>Label cost in dollars
+                                    <input type="text" id="pfLabelAmount" data-pf-ref="xr-label-amount" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="12" placeholder="for example 4.55">
+                                </label>
+                                <p class="pf-xmeta">Type what the shipping label cost, in dollars. Saving replaces any label cost already on this order.</p>
+                                <div class="pf-xactions">
+                                    <button type="button" id="pfLabelSaveBtn" class="btn-blue" data-pf-ref="xr-label-save" data-click="click_pfSaveLabelCost">Save label cost</button>
+                                    <button type="button" id="pfLabelNoneBtn" class="pf-ghost" data-pf-ref="xr-label-none" data-click="click_pfMarkNoLabel">No label was needed</button>
+                                </div>
+                                <p class="pf-check" role="status" data-pf-ref="xr-label-msg" hidden></p>
                             </section>
                             <section class="pf-xsec" data-pf-ref="xr-flags-wrap" hidden>
                                 <h4>Red flags on this order</h4>
@@ -6616,22 +6635,22 @@
         }
     };
 </script>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.23.1928"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.23.1928"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.23.2029"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.23.2029"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -7422,9 +7441,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.1928"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.23.2029"></script>
     <script src="assets/js/label-designer.js?v=1"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.23.1928"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.23.2029"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
