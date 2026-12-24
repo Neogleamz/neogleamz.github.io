@@ -3,10 +3,31 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { crypto } from "https://deno.land/std@0.168.0/crypto/mod.ts";
 import { encode as base64Encode } from "https://deno.land/std@0.168.0/encoding/base64.ts";
 
-const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+// --- CORS ALLOWLIST (BEGIN) ---
+// Byte-identical copy in shopify-webhook/index.ts and shopify-force-sync/index.ts:
+// tests/edge-function-security.test.js compares the two blocks and evaluates this one, so keep it
+// self-contained: no imports, no outer variables, and only `: string` / `: any` annotations.
+// An allowed origin is echoed exactly; any other or missing origin gets NO allow-origin header
+// (never a wildcard). Server-to-server callers (Shopify, the force-sync proxy call, scripts) send no
+// Origin header, so CORS does not apply to them.
+const CORS_ALLOWED_ORIGINS: string[] = [
+    'https://neogleamz.github.io',
+    'http://127.0.0.1:5500',
+    'http://localhost:5500'
+];
+
+function buildCorsHeaders(originHeader: any) {
+    const headers: any = {
+        'Vary': 'Origin',
+        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS'
+    };
+    if (typeof originHeader === 'string' && CORS_ALLOWED_ORIGINS.indexOf(originHeader) !== -1) {
+        headers['Access-Control-Allow-Origin'] = originHeader;
+    }
+    return headers;
+}
+// --- CORS ALLOWLIST (END) ---
 
 async function generateHmac(bodyStr: string, secret: string) {
     const encoder = new TextEncoder();
@@ -22,8 +43,18 @@ async function generateHmac(bodyStr: string, secret: string) {
 }
 
 serve(async (req) => {
+    const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
     if (req.method === 'OPTIONS') {
-        return new Response('ok', { headers: corsHeaders });
+        if (!corsHeaders['Access-Control-Allow-Origin']) {
+            return new Response('Forbidden', { status: 403, headers: corsHeaders });
+        }
+        return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    if (req.method !== 'POST') {
+        return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+            status: 405,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
     }
 
     try {

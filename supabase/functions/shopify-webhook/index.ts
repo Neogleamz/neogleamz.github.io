@@ -14,12 +14,37 @@ async function hashPII(rawStr: any) {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
-const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+// --- CORS ALLOWLIST (BEGIN) ---
+// Byte-identical copy in shopify-webhook/index.ts and shopify-force-sync/index.ts:
+// tests/edge-function-security.test.js compares the two blocks and evaluates this one, so keep it
+// self-contained: no imports, no outer variables, and only `: string` / `: any` annotations.
+// An allowed origin is echoed exactly; any other or missing origin gets NO allow-origin header
+// (never a wildcard). Server-to-server callers (Shopify, the force-sync proxy call, scripts) send no
+// Origin header, so CORS does not apply to them.
+const CORS_ALLOWED_ORIGINS: string[] = [
+    'https://neogleamz.github.io',
+    'http://127.0.0.1:5500',
+    'http://localhost:5500'
+];
 
+function buildCorsHeaders(originHeader: any) {
+    const headers: any = {
+        'Vary': 'Origin',
+        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS'
+    };
+    if (typeof originHeader === 'string' && CORS_ALLOWED_ORIGINS.indexOf(originHeader) !== -1) {
+        headers['Access-Control-Allow-Origin'] = originHeader;
+    }
+    return headers;
+}
+// --- CORS ALLOWLIST (END) ---
+
+// --- SIGNATURE VERIFY (BEGIN) ---
+// tests/edge-function-security.test.js extracts and evaluates this exact block with Node's Web
+// Crypto, so keep it self-contained: no imports, no outer variables, and only the `: string`,
+// `: ArrayBuffer` and `: Uint8Array | null` annotations. crypto.subtle.verify is the platform's
+// built-in HMAC check (no hand-written comparison of the header against a computed digest).
 function base64ToUint8Array(base64: string): Uint8Array | null {
     try {
         const binaryStr = atob(base64);
@@ -47,6 +72,7 @@ async function verifyShopifyWebhook(rawBuffer: ArrayBuffer, hmacHeader: string, 
     );
     return await crypto.subtle.verify('HMAC', key, sigBytes, rawBuffer);
 }
+// --- SIGNATURE VERIFY (END) ---
 // GRAPHQL Fetch completely removed due to Shopify Dev Dashboard API constraints.
 // System strictly relies on Webhook pushed payloads.
 
@@ -197,8 +223,12 @@ function ghostPostage(existingRow: any) {
 // --- LABEL POSTAGE PRECEDENCE (END) ---
 
 serve(async (req: Request) => {
+  const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    if (!corsHeaders['Access-Control-Allow-Origin']) {
+      return new Response('Forbidden', { status: 403, headers: corsHeaders });
+    }
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
   if (req.method !== 'POST') {
     return new Response('Method not allowed', { status: 405, headers: corsHeaders })
@@ -248,7 +278,35 @@ serve(async (req: Request) => {
             });
         }
 
-        activeEventId = String(payload.shopify_event_id);
+        // Input check: the event id is used as a lookup key and stored in the audit row.
+        const replayEventId = payload.shopify_event_id;
+        if (typeof replayEventId !== 'string' || replayEventId.length > 200) {
+            return new Response(JSON.stringify({ error: 'Bad request: invalid event id' }), {
+                status: 400,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+
+        // Audit trail (fail-closed): one admin_audit_logs row per replay, written with the
+        // service-role client. Replay has no target user, so target_user_id is the admin too
+        // (the column is NOT NULL with a foreign key to auth.users).
+        const adminId = userData.user.id;
+        const { error: auditErr } = await supabase.from('admin_audit_logs').insert({
+            admin_id: adminId,
+            target_user_id: adminId,
+            action: 'webhook_replay',
+            reason: replayEventId
+        });
+        if (auditErr) {
+            console.error(`[WebhookReplay] audit row failed; replay refused (admin ${adminId}, event ${replayEventId})`);
+            return new Response(JSON.stringify({ error: 'Replay refused: audit log could not be written' }), {
+                status: 500,
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+        console.log(`[WebhookReplay] admin ${adminId} replayed event ${replayEventId}`);
+
+        activeEventId = replayEventId;
         const { data: logEntry } = await supabase.from('shopify_webhook_logs').select('*').eq('shopify_event_id', activeEventId).single();
         if (!logEntry) {
             return new Response(JSON.stringify({ error: 'Log not found' }), {
