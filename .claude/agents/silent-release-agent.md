@@ -1,6 +1,6 @@
 ---
 name: silent-release-agent
-description: Transitions shipped [x] ledger tasks to [🚀] and logs them to CHANGELOG.md's Unreleased block, without a version bump or git tag. Use for the /silent-release workflow — fully deterministic, terminal halt only.
+description: Transitions shipped [x] ledger tasks to [🚀] and logs them to CHANGELOG.md's Unreleased block, without a version bump or git tag. Use for the /release-silent workflow — fully deterministic, terminal halt only.
 model: haiku
 tools: Bash, Read, Edit, Write, Grep
 ---

@@ -2094,4 +2094,222 @@ window.buildBillingRollbackCsv = function(updates) {
         ].join(','));
     });
     return lines.join('\r\n');
-};
+};
+
+// --- ORDER POSTAGE ENTRY (BEGIN) ---
+// Per-order "Save label cost" / "No label was needed" from the PROFIT FORENSICZ ORDER X-RAY drawer.
+// Plan: docs/plans/feat-label-cost-source-3.md section 3 (B4e). Pure planner + client-injected commit;
+// no DOM and no display strings here (codes only; profit-forensicz-module.js maps codes to fixed text).
+// All money is integer cents; dollars appear only at the boundary through window.quantizeEngineMoney.
+// The ONLY postage_source values ever written: 'manual' (a typed cost), 'not_required' (no label) and
+// null (the explicit clear of a sibling row). Invoice and statement values are never replaced here.
+(function () {
+    const ENTRY_EXCLUDED_TYPES = new Set(['Cancelled', 'IGNORE', 'Partial Refund', 'Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange']);
+    const ENTRY_REPLACEABLE_SOURCES = new Set(['label_tag', 'manual', 'not_required']); // plus null (legacy)
+    const ENTRY_WRITABLE_SOURCES = new Set(['manual', 'not_required', null]);
+    const ENTRY_SELECT = 'id, order_id, actual_shipping_cost, postage_source, isFirstRow, transaction_type, line_item_id';
+
+    const q2 = (x) => window.quantizeEngineMoney(x);
+    const costCentsOf = (r) => Math.round(q2(r && r.actual_shipping_cost) * 100);
+    const sourceOf = (r) => (!r || r.postage_source === undefined || r.postage_source === null) ? null : String(r.postage_source);
+    const sourceKeyOf = (src) => (src === null ? 'not_recorded' : src);
+    const typeOf = (r) => (r && r.transaction_type) ? String(r.transaction_type) : 'Standard';
+    const isFirst = (r) => !!r && (r.isFirstRow === true || r.isFirstRow === 'true');
+    // Same ordering semantics as cmpCarrierKey inside runForensicAccounting: NULL/'' last, digit-only
+    // strings by (length, text), otherwise plain < / > (never localeCompare).
+    const cmpKey = (a, b) => {
+        const sa = (a === null || a === undefined) ? '' : String(a).trim();
+        const sb = (b === null || b === undefined) ? '' : String(b).trim();
+        if (sa === sb) return 0;
+        if (sa === '') return 1;
+        if (sb === '') return -1;
+        if (/^\d+$/.test(sa) && /^\d+$/.test(sb) && sa.length !== sb.length) return sa.length - sb.length;
+        return sa < sb ? -1 : 1;
+    };
+    const cmpRows = (a, b) => cmpKey(a.line_item_id, b.line_item_id) || cmpKey(a.id, b.id);
+
+    /**
+     * Strict label-cost input parser (same money parser and $500.00 cap as the Billing CSV importer).
+     * Never echoes the input; returns a code for the UI to map to fixed text.
+     * @param {string} raw - Text typed into the amount box.
+     * @returns {{ok: boolean, cents: number, code: (''|'empty'|'not_number'|'negative'|'decimals'|'zero'|'too_big')}}
+     */
+    window.parseLabelCostInput = function (raw) {
+        const text = (raw === null || raw === undefined) ? '' : String(raw);
+        const r = window.parseBillingAmountCents(text, { maxCents: window.BILLING_LABEL_MAX_CENTS });
+        if (r.ok && Number.isInteger(r.cents) && r.cents > 0 && r.cents <= window.BILLING_LABEL_MAX_CENTS) {
+            return { ok: true, cents: r.cents, code: '' };
+        }
+        const reason = String(r.reason || '');
+        let code = 'not_number';
+        if (reason.indexOf('empty') === 0) code = 'empty';
+        else if (reason.indexOf('negative') === 0) code = 'negative';
+        else if (reason.indexOf('more than 2 decimals') === 0) code = 'decimals';
+        else if (reason.indexOf('zero') === 0) code = 'zero';
+        else if (reason.indexOf('amount above') === 0) code = 'too_big';
+        return { ok: false, cents: 0, code };
+    };
+
+    /**
+     * Stable fingerprint of an order's postage state: (id, cost cents, source) of every row, id-sorted.
+     * @param {Array<Object>} rows
+     * @returns {string}
+     */
+    function postageFingerprint(rows) {
+        return rows.map(r => [String(r.id), costCentsOf(r), sourceOf(r) === null ? '\u0000' : sourceOf(r)].join('\u0001'))
+            .sort()
+            .join('\u0002');
+    }
+
+    /**
+     * Builds the per-order postage write plan (pure; plan section 3.3-3.4).
+     * Target = the allowed (not voided, not donor) row flagged isFirstRow (lowest line_item_id, id),
+     * else the first allowed row by (line_item_id, id). Every other row holding a cost is cleared to
+     * cost 0 / source null so the order total equals the entered value. Siblings first, target LAST.
+     * @param {Array<Object>} rows - The order's ledger rows (fresh or cached).
+     * @param {{kind: 'set', cents: number}|{kind: 'none'}} action
+     * @returns {{ok: boolean, refuse: (null|{code: string}), noop: boolean, needsConfirm: boolean,
+     *   confirm: {oldTotalCents: number, oldSourceKeys: string[], newTotalCents: number},
+     *   targetId: (string|number|null), updates: Array<{id: *, cost: number, source: (string|null), oldCost: *, oldSource: (string|null)}>,
+     *   fingerprint: string}}
+     */
+    window.buildOrderPostagePlan = function (rows, action) {
+        const list = (Array.isArray(rows) ? rows : []).filter(r => r && r.id !== undefined && r.id !== null);
+        const out = {
+            ok: false, refuse: null, noop: false, needsConfirm: false,
+            confirm: { oldTotalCents: 0, oldSourceKeys: [], newTotalCents: 0 },
+            targetId: null, updates: [], fingerprint: postageFingerprint(list)
+        };
+        const refuse = (code) => { out.refuse = { code }; return out; };
+        const kind = action && action.kind;
+        if (kind !== 'set' && kind !== 'none') return refuse('bad_action');
+        const cents = kind === 'set' ? action.cents : 0;
+        if (kind === 'set' && !(Number.isInteger(cents) && cents > 0 && cents <= window.BILLING_LABEL_MAX_CENTS)) return refuse('bad_amount');
+        if (list.length === 0) return refuse('no_rows');
+
+        // Invoice / statement / unrecognised values are the highest authority: never replaced here (Q-B3-2).
+        const isProtected = (r) => costCentsOf(r) !== 0 && sourceOf(r) !== null && !ENTRY_REPLACEABLE_SOURCES.has(sourceOf(r));
+        if (list.some(isProtected)) return refuse('protected_invoice');
+
+        const sorted = list.slice().sort(cmpRows);
+        const allowed = sorted.filter(r => !ENTRY_EXCLUDED_TYPES.has(typeOf(r)));
+        if (allowed.length === 0) return refuse('no_active_line');
+        const target = allowed.find(isFirst) || allowed[0];
+        out.targetId = target.id;
+
+        const withCost = sorted.filter(r => costCentsOf(r) !== 0);
+        const keys = new Set(withCost.map(r => sourceKeyOf(sourceOf(r))));
+        out.confirm.oldTotalCents = withCost.reduce((s, r) => s + costCentsOf(r), 0);
+        out.confirm.oldSourceKeys = Array.from(keys).sort();
+        out.confirm.newTotalCents = cents;
+
+        const others = sorted.filter(r => r !== target);
+        const othersWithCost = others.filter(r => costCentsOf(r) !== 0);
+        if (kind === 'set') {
+            out.noop = othersWithCost.length === 0 && costCentsOf(target) === cents && sourceOf(target) === 'manual';
+        } else {
+            out.noop = withCost.length === 0 && list.some(r => sourceOf(r) === 'not_required');
+        }
+        out.ok = true;
+        if (out.noop) return out;
+
+        // Something recorded would be replaced or removed (legacy NULL, label_tag or manual).
+        out.needsConfirm = withCost.length > 0;
+        const rawCost = (r) => (r.actual_shipping_cost === undefined || r.actual_shipping_cost === null) ? null : r.actual_shipping_cost;
+        othersWithCost.forEach(r => {
+            out.updates.push({ id: r.id, cost: 0, source: null, oldCost: rawCost(r), oldSource: sourceOf(r) });
+        });
+        out.updates.push({
+            id: target.id,
+            cost: kind === 'set' ? q2(cents / 100) : 0,
+            source: kind === 'set' ? 'manual' : 'not_required',
+            oldCost: rawCost(target),
+            oldSource: sourceOf(target)
+        });
+        return out;
+    };
+
+    /**
+     * Rows of one order from the in-memory ledger (live salesDB, else window.processedSalesDB).
+     * Read-only copies of the postage fields; never the live objects.
+     * @param {string} orderId
+     * @returns {Array<Object>}
+     */
+    window.getCachedOrderPostageRows = function (orderId) {
+        const live = getLiveSalesDB();
+        const src = Array.isArray(live) ? live : (Array.isArray(window.processedSalesDB) ? window.processedSalesDB : []);
+        const key = String(orderId);
+        return src.filter(r => r && String(r.order_id) === key).map(r => ({
+            id: r.id, order_id: r.order_id, actual_shipping_cost: r.actual_shipping_cost,
+            postage_source: r.postage_source === undefined ? null : r.postage_source,
+            isFirstRow: r.isFirstRow, transaction_type: r.transaction_type, line_item_id: r.line_item_id
+        }));
+    };
+
+    /**
+     * Fresh read of one order's rows (one parameterised query, ordered by id). Never a partial result.
+     * @param {Object} client - Supabase client.
+     * @param {string} orderId
+     * @returns {Promise<{data: (Array|null), error: *}>}
+     */
+    window.fetchOrderPostageRows = async function (client, orderId) {
+        if (!client || typeof client.from !== 'function') return { data: null, error: new Error('Supabase client unavailable') };
+        if (typeof orderId !== 'string' || orderId === '') return { data: null, error: new Error('Invalid order id') };
+        try {
+            const res = await client.from('sales_ledger').select(ENTRY_SELECT).eq('order_id', orderId).order('id', { ascending: true });
+            if (!res || res.error || !Array.isArray(res.data)) return { data: null, error: (res && res.error) || new Error('Ledger lookup failed') };
+            return { data: res.data, error: null };
+        } catch (e) {
+            return { data: null, error: e };
+        }
+    };
+
+    /**
+     * Writes a plan from buildOrderPostagePlan, one compare-and-set update per row, in plan order
+     * (siblings first, target last). Only actual_shipping_cost and postage_source are sent. A write
+     * that matches 0 rows is a conflict (PostgREST returns no error for it). Stops on the first failure.
+     * After each successful write the matching in-memory salesDB row is patched with the same two fields.
+     * Throws BEFORE any write if the plan carries a source or cost outside the allowed set.
+     * @param {Object} client - Supabase client.
+     * @param {Object} plan
+     * @returns {Promise<{ok: boolean, written: number, total: number, conflict: boolean, error: *}>}
+     */
+    window.commitOrderPostagePlan = async function (client, plan) {
+        const updates = (plan && Array.isArray(plan.updates)) ? plan.updates : null;
+        if (!updates || (plan && plan.refuse)) throw new Error('Invalid postage plan');
+        updates.forEach(u => {
+            if (!u || u.id === undefined || u.id === null || u.id === '') throw new Error('Postage plan row has no id');
+            if (!ENTRY_WRITABLE_SOURCES.has(u.source)) throw new Error('Refusing to write a postage source other than manual, not_required or null');
+            const c = Math.round(Number(u.cost) * 100);
+            if (typeof u.cost !== 'number' || !isFinite(u.cost) || u.cost !== q2(u.cost) || c < 0 || c > window.BILLING_LABEL_MAX_CENTS) throw new Error('Postage plan cost is out of range');
+            if (u.source === 'manual' && c === 0) throw new Error('A hand-entered cost must be above zero');
+            if (u.source !== 'manual' && c !== 0) throw new Error('Only a hand-entered row may carry a cost');
+        });
+        const total = updates.length;
+        if (!client || typeof client.from !== 'function') return { ok: false, written: 0, total, conflict: false, error: new Error('Supabase client unavailable') };
+        const live = getLiveSalesDB();
+        let written = 0;
+        for (let i = 0; i < updates.length; i++) {
+            const u = updates[i];
+            let res;
+            try {
+                let q = client.from('sales_ledger').update({ actual_shipping_cost: u.cost, postage_source: u.source }).eq('id', u.id);
+                q = (u.oldCost === null || u.oldCost === undefined) ? q.is('actual_shipping_cost', null) : q.eq('actual_shipping_cost', u.oldCost);
+                q = (u.oldSource === null || u.oldSource === undefined) ? q.is('postage_source', null) : q.eq('postage_source', u.oldSource);
+                res = await q.select('id');
+            } catch (e) {
+                res = { data: null, error: e };
+            }
+            if (!res || res.error) return { ok: false, written, total, conflict: false, error: (res && res.error) || new Error('Update failed') };
+            if (!Array.isArray(res.data) || res.data.length === 0) return { ok: false, written, total, conflict: true, error: null };
+            written += 1;
+            if (Array.isArray(live)) {
+                live.forEach(r => {
+                    if (r && String(r.id) === String(u.id)) { r.actual_shipping_cost = u.cost; r.postage_source = u.source; }
+                });
+            }
+        }
+        return { ok: true, written, total, conflict: false, error: null };
+    };
+})();
+// --- ORDER POSTAGE ENTRY (END) ---

@@ -9,7 +9,7 @@ This repository is built under a highly specific set of engineering constraints.
 1. **Vanilla Exclusivity**: This is a pure Web-Native application. **No React, Vue, jQuery, or TypeScript logic injections are permitted.** DOM elements are modified strictly via pure native JS.
 2. **Web Bluetooth Exclusivity**: Hardware interaction relies strictly on standard Web Bluetooth APIs (`navigator.bluetooth`). No Node.js native shims.
 3. **Responsive Flexbox Logic**: Absolutely no rigid `position: absolute` hacks. The architecture must flow naturally via 100% responsive Flexbox logic (`vh`, `vw`, `%`, `calc`).
-4. **Agentic Workflows**: All feature development, bug fixing, and releases are managed via the custom Agentic Workflow Engine (e.g., `[/bucketlist]`, `[/ship_it]`, `[/release]`).
+4. **Agentic Workflows**: All feature development, bug fixing, and releases are managed via the custom Agentic Workflow Engine (e.g., `[/bucketlist]`, `[/ship-it]`, `[/release]`).
 
 ## 📚 The Source of Truth
 

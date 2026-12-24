@@ -1,6 +1,6 @@
 ---
 model: opus
-description: A read-only, consultative persona shift for brainstorming and theory-crafting without triggering code changes or PM workflows. (triggers: /whiteboard, /brainstorm, let's brainstorm, lets chat, just thinking out loud)
+description: A read-only, consultative persona shift for brainstorming and theory-crafting without triggering code changes or PM workflows. (triggers: /whiteboard, let's brainstorm, lets chat, just thinking out loud) (formerly /brainstorm, /whiteboard_mode)
 ---
 
 # Whiteboard & Brainstorming Protocol
@@ -15,4 +15,4 @@ When the user's prompt includes phrases like "let's brainstorm", "lets chat", or
    - **2. Architectural Overview (Context Level):** How does this new feature plug into the existing SK8Lytz ecosystem (e.g., STOCKZ, EDITZ)?
    - **3. Industry Standard Validation:** Explicitly document the findings from the subagents regarding **Security & Performance** (e.g., XSS prevention, memory leaks), **Vanilla JS & Data Flow** (e.g., DOM to Supabase without frameworks), and **UI/UX Strategy** (e.g., Glanceable UI, flexbox).
    - **4. Design Decisions & Trade-offs:** An ADR-style log of *why* this specific approach was chosen over other alternatives.
-4. **Exit & Handoff Protocol**: Once the brainstorming session concludes and the architectural documentation is written to `docs/architecture/`, you **MUST** end your response by explicitly asking the user: *"Are we ready to initiate `/idea_intake` to officially log this idea?"* If they agree, ensure the `/idea_intake` workflow is instructed to ingest this specific High-Level Architectural Document to build the final Implementation Plan.
+4. **Exit & Handoff Protocol**: Once the brainstorming session concludes and the architectural documentation is written to `docs/architecture/`, you **MUST** end your response by explicitly asking the user: *"Are we ready to initiate `/idea-intake` to officially log this idea?"* If they agree, ensure the `/idea-intake` workflow is instructed to ingest this specific High-Level Architectural Document to build the final Implementation Plan.

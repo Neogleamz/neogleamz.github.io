@@ -1,6 +1,6 @@
 ---
 model: sonnet
-description: The primary project engine. Automates branching, planning, execution, and documentation for the next item on the Bucket List.
+description: The primary project engine. Automates branching, planning, execution, and documentation for the next item on the Bucket List. (triggers: /bucketlist, next task, work the ledger)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
@@ -78,8 +78,8 @@ When the user instructs you to start the next task (e.g., "what's next"), you mu
    - Mark **every completed batch task** `- [x]` (not just the first one).
    - **Enforce Archiving Protocol**: Scan the surrounding epic `### Target:` block. If every single item in this Epic is now marked as `[x]`, cut the entire block and paste it under `🗄️ Completed & Archived Epics`. **NEVER DELETE THE RAW TASKS**.
    - If the Epic block was just fully completed and archived, output the appropriate warning:
-     - **Single-Task Epic on `main`**: Run `[/ship_it]` → `[/release]`.
-     - **Multi-Part Epic on `epic/*`**: Run `[/ship_it]` → `[/finalize_epic]`.
+     - **Single-Task Epic on `main`**: Run `[/ship-it]` → `[/release]`.
+     - **Multi-Part Epic on `epic/*`**: Run `[/ship-it]` → `[/finalize_epic]`.
    - **Output the combined Manual Testing Guide from Agent V3** in full — one guide covering all surfaces changed by the batch. Format per CLAUDE.md §Subagent mandates: Browser, Environment, Prerequisites, Happy Path, Error & Edge Cases, Regression Checks, DB Verification.
    - Output the Validation Report summary (XSS before/after counts / tests / lint).
    - Output a confirmation that the branch is ready for `/ship-it`. Do not automatically start the next task.

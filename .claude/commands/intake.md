@@ -1,6 +1,6 @@
 ---
 model: haiku
-description: The Zero-Bypass Protocol (Emergency Pivot & Defibrillator) — urgent pivot to a hotfix or major feature mid-session, interrupting the current workflow. (triggers: /zero_bypass_intake, pivot to this, fix this bug right now, emergency hotfix)
+description: EMERGENCY: The Zero-Bypass Protocol (Emergency Pivot & Defibrillator) — urgent pivot to a hotfix or major feature mid-session, interrupting the current workflow. (triggers: /intake, pivot to this, fix this bug right now, emergency hotfix) (formerly /zero_bypass_intake)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 

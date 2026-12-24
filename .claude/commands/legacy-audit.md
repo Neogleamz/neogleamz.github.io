@@ -1,12 +1,12 @@
 ---
 model: sonnet
-description: Executes a strict code audit and refactoring sequence to bring old files up to current Vanilla JS standards. (triggers: /audit, /legacy_audit, clean up legacy, refactor old code)
+description: Executes a strict code audit and refactoring sequence to bring old files up to current Vanilla JS standards. (triggers: /legacy-audit, clean up legacy, refactor old code) (formerly /legacy_audit)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
 # Legacy Audit & Refactor Protocol
 
-When the user invokes `/audit [filename/directory]` (or says "clean up legacy", "refactor old code"), act as a Principal Code Auditor and execute the following workflow:
+When the user invokes `/legacy-audit [filename/directory]` (or says "clean up legacy", "refactor old code"), act as a Principal Code Auditor and execute the following workflow:
 
 1. **The Standard Alignment Scan**:
    - Use `Read` to read the target legacy file(s) (process in chunks if over 30,000 characters).

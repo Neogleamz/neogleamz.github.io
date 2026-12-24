@@ -1,6 +1,6 @@
 ---
 model: sonnet
-description: Executes the end-of-session synchronization, workspace sanitization, and state saving sequence. (triggers: /wind_down, /wind-down, end session, wind down, see you tomorrow)
+description: Executes the end-of-session synchronization, workspace sanitization, and state saving sequence. (triggers: /wind-down, end session, wind down, see you tomorrow) (formerly /wind_down)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 

@@ -1627,6 +1627,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_pfCloseXray':
                     if (typeof window.click_pfCloseXray === 'function') window.click_pfCloseXray();
                     break;
+                case 'click_pfSaveLabelCost':
+                    if (typeof window.click_pfSaveLabelCost === 'function') window.click_pfSaveLabelCost();
+                    break;
+                case 'click_pfMarkNoLabel':
+                    if (typeof window.click_pfMarkNoLabel === 'function') window.click_pfMarkNoLabel();
+                    break;
                 case 'click_pfOpenSandbox':
                     if (typeof window.click_pfOpenSandbox === 'function') window.click_pfOpenSandbox();
                     break;

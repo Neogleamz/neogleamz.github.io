@@ -1,6 +1,6 @@
 ---
 model: sonnet
-description: Scans the codebase for vulnerabilities and technical debt, then triages findings into the bucket list. (triggers: /health_check, /health-check, run health check, clean the house)
+description: Scans the codebase for vulnerabilities and technical debt, then triages findings into the bucket list. (triggers: /health-check, run health check, clean the house) (formerly /tech-debt-janitor, /health_check)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
@@ -78,4 +78,4 @@ Render summary stats as a compact table:
 ```
 
 #### 4. Recommendations
-Render `> [!TIP]` blocks for each recommended next action (e.g., "Run `/legacy_audit` on module X", "Execute `npm update` for patch-level bumps").
+Render `> [!TIP]` blocks for each recommended next action (e.g., "Run `/legacy-audit` on module X", "Execute `npm update` for patch-level bumps").
