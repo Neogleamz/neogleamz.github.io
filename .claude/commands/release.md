@@ -47,6 +47,6 @@ Never a plain-text summary. Render in order:
 One `> [!WARNING]` per held slug: the close-gate reason in plain English and its tag (`📌 Tracked in <slug>` — it stays `[x]` for the next release), or "0 held back". Then every follow-up with its tag, or "0 follow-ups".
 
 ### 5. Next Steps
-A `> [!TIP]` suggesting `/wind-down` (or the next Bucket List task), with one line on the open task queue.
+A `> [!TIP]` suggesting `/wind-down` (or the next Bucket List task), with one line on the open task queue. Then ask it as a click (CLAUDE.md § The owner's pipeline, hand-off routing): "Run /wind-down (Recommended)" / "Run /bucketlist" / "Describe a problem"; a clicked command runs at once (its own gates still apply).
 
 Link files with relative markdown links, e.g. [CHANGELOG.md](CHANGELOG.md); never `file:///`.
