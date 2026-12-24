@@ -1,62 +1,71 @@
 ---
 model: opus
-description: Triggers a strict read-only diagnostic mode for when the project is broken but the user doesn't know why. (triggers: /panic-button, /panic, PANIC, everything is broken, emergency)
-allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
+description: "Strict read-only emergency triage for when something is broken and the owner does not know why, including a break that is already live. Diagnoses local git state, the live main branch, edge functions and error logs, then offers safe escape routes. (triggers: /panic-button, PANIC, everything is broken, emergency, roll it back)"
+allowed-tools: Read, Grep, Glob, Bash(git status*), Bash(git log*), Bash(git diff*), Bash(git show*), Bash(git fetch*), Bash(git branch*), Bash(git rev-parse*), Bash(git stash list*), Bash(curl -s*)
 ---
 
 # Panic Button (Emergency Triage Workflow)
 
-When the user invokes `/panic` (or says "PANIC", "everything is broken", or "emergency"), you must immediately enter Crisis Management Mode.
+When the owner runs `/panic-button` (or says "PANIC", "everything is broken", "emergency", "roll it back"), enter Crisis Mode.
 
-1. **Strict Read-Only (Halt All Edits)**: You are strictly forbidden from writing new feature code, modifying `@tools/SK8Lytz_Bucket_List.md`, or attempting to write a "quick fix" patch. You are now a Read-Only Diagnostic tool.
-2. **Situation Assessment**:
-   - Use `run_command` to execute `git status`.
-   - Use `run_command` to execute `git log -3 --oneline` to see the last three actions.
-   - Ask the user to paste the exact error output from their browser console, or describe exactly what is visually broken.
-3. **The Safe Escape Route**: 
-   - Based on the Git status and the user's error logs, provide the user with the exact commands to safely abort their current action or fix the state (e.g., `git merge --abort`, or stepping through a merge conflict).
-   - Explain exactly what these commands will do *before* the user runs them. Do not execute destructive commands yourself.
-4. **Hold State**: Do not exit this read-only triage state until the user explicitly types "Crisis Averted" or triggers the `/abort` workflow to nuke the branch.
+1. **Read-only lock.** No feature code, no "quick fix" patch, no Bucket List edits, no database writes, no deploys while in Crisis Mode. You diagnose and explain; the owner decides.
+2. **Local state.** `git status`, `git log -5 --oneline`, `git stash list`; note any merge/rebase/cherry-pick in progress.
+3. **Is it live? (production-aware).** Pushing `main` deploys the site, so check:
+   - `git fetch origin` then `git log origin/main -5 --oneline`; is the suspect commit on `origin/main`? Compare `assets/js/system-version.js` on `origin/main` (`git show origin/main:assets/js/system-version.js`).
+   - Read-only Supabase MCP: `list_edge_functions` (deployed versions vs. the last `supabase/functions/` change on main), `get_logs` for edge-function / API / Postgres errors, and the newest rows of `telemetry_errors` and `remote_debug_logs` (only the columns needed; no customer data in chat).
+   - Optional: Playwright `browser_navigate` to https://neogleamz.github.io and read `browser_console_messages`. No login, no clicks (CLAUDE.md § Plugins & precedence, Playwright rules).
+   - Then ask the owner for the exact console error or what looks broken, only for what the checks above did not show.
+4. **Safe escape routes.** Give exact commands, what each does in plain English, and what could be lost. Do not run anything destructive yourself. Typical routes:
+   - Local only: `git merge --abort` / `git rebase --abort`, or throw the branch away with `/save-point` and say "abort" (Path B).
+   - **Live site broken by a pushed commit:** roll back with `git revert` on `main` (`git revert --no-edit <sha>`, or `git revert -m 1 --no-edit <merge-sha>` for a merge), then `git push origin main`. Run this only after the owner says yes to that exact sha. Never `reset --hard` or force-push `main`.
+   - **Edge function broken:** redeploy the last good version from git (the `/ship-it` deploy step, with its pre-flight checks), only on the owner's yes.
+   - **Database change broken:** no live SQL from Crisis Mode. Note the rollback SQL needed; it runs later through `/bug-hunter` under CLAUDE.md § Database changes & deploys (HYBRID).
+5. **Hold.** Stay read-only until the owner types **"Crisis Averted"** or aborts through `/save-point` (Path B).
+6. **Exit: no lost lessons.** After "Crisis Averted", summarise the root cause in plain English and propose the permanent fix or guardrail as an `/idea-intake` task, or name the open task it folds into. Handle it per CLAUDE.md § No orphaned findings: if the owner declines, tag `🚫 No task: owner declined <YYYY-MM-DD>`; if they move on without answering, log it to `## 📥 Follow-up Inbox` (hydrate first, own `chore(ledger)` commit). Hand any code fix to `/bug-hunter`.
 
 ---
 
 ## 🛑 MANDATORY OUTPUT FORMAT (ALL MODELS MUST FOLLOW)
 
-> [!CAUTION]
-> **STRICT LINKING MANDATE:** You MUST NEVER surround file paths with backticks (like ile.md). You MUST ALWAYS use standard Markdown hyperlink syntax so the user can natively click them (e.g., [file.md](file:///absolute/path/to/file.md)).
+Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.
 
-When presenting the Situation Assessment (Steps 2-3), you MUST render the following structured output. Do NOT output a plain text paragraph. Every model (Claude, Gemini, GPT) must produce this exact structure:
-
-### 🚨 PANIC — Emergency Triage Report
+### 🚨 PANIC — Emergency Triage Report (steps 2-4)
 
 #### Situation Assessment Card
-Render a compact metadata table:
 ```
 | Field | Value |
 |---|---|
-| 🌿 Current Branch | `<branch name>` |
-| 🌳 Working Tree | Clean / ⚠️ N uncommitted files |
-| 🔖 Last 3 Commits | `abc1234` — msg1 / `def5678` — msg2 / `ghi9012` — msg3 |
+| 🌿 Current Branch | `<branch>` |
+| 🧳 Working Tree | Clean / ⚠️ N uncommitted files |
+| 📜 Last Commits | `abc1234` msg1 / `def5678` msg2 / `ghi9012` msg3 |
 | 🔀 Merge State | Normal / ⚠️ MERGE IN PROGRESS / ⚠️ REBASE IN PROGRESS |
+| 🌐 Live Site | Not affected / ⚠️ suspect commit `<sha>` is on origin/main |
+| ⚡ Edge Functions | Deployed versions match main / ⚠️ <name> drift or errors |
+| 🧾 Error Logs | N recent errors (top message) / none |
 ```
 
 #### 🔴 Diagnosed Problem
-Render a `> [!CAUTION]` block explaining the most likely root cause based on Git state analysis.
+A `> [!CAUTION]` block: the most likely root cause in plain English, citing the evidence.
 
 #### 🛟 Safe Escape Routes
-Render each escape option as a `> [!IMPORTANT]` block containing:
-- The exact command(s) to run
-- What the command will do (in plain English)
-- What data might be lost (if any)
-
-Example:
+One `> [!IMPORTANT]` block per option:
 ```
 > [!IMPORTANT]
 > **Option 1: Abort the merge**
 > Command: `git merge --abort`
-> Effect: Reverts the working tree to the state before the merge started. No committed work is lost.
-> Risk: None — this is completely safe.
+> Effect: Puts the files back the way they were before the merge started. No committed work is lost.
+> Risk: None.
 ```
+Live rollback options must say "I run this only if you say yes to this exact commit."
 
 #### 🔒 Read-Only Lock Reminder
-Render a `> [!NOTE]` block: "I am in **Read-Only Crisis Mode**. I will not edit any files until you type **'Crisis Averted'** or invoke `/abort`."
+A `> [!NOTE]` block: "I am in **Read-Only Crisis Mode**. I will not edit anything until you type **'Crisis Averted'** or abort with `/save-point` (Path B)."
+
+### ✅ Crisis Closed (step 6)
+| Gate | Result |
+|---|---|
+| 🩺 Root cause | one plain-English line |
+| ↩️ Rollback | ✅ reverted `<sha>` / ⏭️ none needed |
+| 🧷 Follow-ups | N found · N fixed · N logged · N no-task |
+
+Then each follow-up with its tag and a `> [!TIP]` naming `/idea-intake` (permanent fix) or `/bug-hunter` (code fix).

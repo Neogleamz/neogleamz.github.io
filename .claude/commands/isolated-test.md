@@ -1,58 +1,48 @@
 ---
 model: sonnet
-description: Executes a strict QA workflow to verify recent changes natively on 127.0.0.1:5500. (triggers: /isolated-test, always_on) (formerly /isolated_test_and_verify)
-allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
+description: "QA check of the current branch's changes on the owner's local server (127.0.0.1:5500): scope the diff, generate the testing guide, run the read-only browser and database checks Claude can do itself, then hand the owner only what needs their eyes. (triggers: /isolated-test, test this, check the browser, verify the change)"
+allowed-tools: Read, Grep, Glob, Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git branch*), Bash(curl -s*)
 ---
 
 # Isolated Test & Verify Protocol
 
-When the user invokes `/test` (or asks to "test this", "check the browser", or "verify the change"), you must immediately halt development and execute the following QA workflow:
+When the owner runs `/isolated-test` (or says "test this", "check the browser", "verify the change"), pause development and run this QA pass. It is read-only: no code edits and no commits here.
 
-1. **Scope Containment (The Diff Check)**:
-   - Use the `run_command` tool to execute `git diff HEAD`.
-   - Read the output to understand *exactly* which lines of code were just modified or added. You are strictly forbidden from evaluating or refactoring code outside of this specific diff during this test.
+1. **Scope (the diff).** `git diff main...HEAD --stat` (committed on this branch) plus `git diff HEAD --stat` (uncommitted), then read those diffs. Test only what changed; do not evaluate or refactor code outside it.
+2. **Server check.** `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5500/`. Port 5500 is the owner's IDE Live Server: **never start a server on 5500 and never stop it** (CLAUDE.md § Processes & ports). If it does not answer, ask the owner to start Live Server and wait.
+3. **Testing guide.** Dispatch the `test-guide-generator` agent with the diff scope; it returns the CLAUDE.md § Manual testing guide format with every step tagged **[READ-ONLY]** or **[WRITES DB]**.
+4. **Database checks (Claude runs them).** For Supabase/API changes, verify with read-only Supabase MCP queries yourself (columns, constraints, RLS, the rows the change reads). Never hand the owner a console snippet to run.
+5. **Claude walkthrough.** Run the `/bucketlist` step 6b walkthrough on the diff's surfaces: Playwright, owner logs in themselves, [READ-ONLY] steps only, console/network evidence, screenshots at 1280 and 390 in `scratch/walkthrough/`. Skip with a ⏭️ row if Playwright is unavailable or the owner declines.
+6. **Halt for the owner.** Hand over the shortened guide ([WRITES DB], Bluetooth and look-and-feel steps only) and wait for "pass" or a bug report. Do not commit and do not move to the next Bucket List task.
+7. **Bugs and follow-ups.** A reported bug goes to `/bug-hunter` (it fixes on the branch, scoped to the lines from step 1). Anything else noticed is handled per CLAUDE.md § No orphaned findings, each with one tag.
 
-2. **Server Initialization**:
-   - Use the `run_command` tool to autonomously start the local development server by executing `npx serve -l 5500` (or the equivalent local server command) in the background. **Do not wait** for the user to ask you to start the server.
-
-3. **Execution & Verification**:
-   - **If the change was strictly Database/Supabase API logic:** 
-     - Autonomously generate a temporary Javascript snippet for the user to run directly in their browser console to verify the data mutation.
-   - **If the change was UI or DOM logic:** 
-     - Write a strict, step-by-step "Manual Test Script" using explicit Neogleamz terminology (e.g., *"1. Open `127.0.0.1:5500`. 2. Navigate to STOCKPILEZ > DATAZ. 3. Type inside the new search bar and verify filtering works."*).
-
-4. **Halt & Await Feedback**:
-   - Ask the user: *"Please run the test script dynamically on your local server and report back. Did it pass, or did you see an error/visual bug?"*
-   - **Do not commit the code** and do not move on to the next Bucket List item.
-
-5. **Targeted Self-Healing (Micro-Commit Enforcement)**:
-   - If the user reports an error, you must fix it by *only* modifying the specific lines identified in Step 1. Do not rewrite the entire file or introduce new architectural changes just to fix a typo.
-   - **Crucial:** You must immediately commit the experimental fix locally (e.g., `git commit -m "fix(scope): targeted self-healing attempt X"`) before running the next test. This locks the isolated change into the local history as a permanent diagnostic record.
+---
 
 ## 🛑 MANDATORY OUTPUT FORMAT (ALL MODELS MUST FOLLOW)
 
-> [!CAUTION]
-> **STRICT LINKING MANDATE:** You MUST NEVER surround file paths with backticks (like ile.md). You MUST ALWAYS use standard Markdown hyperlink syntax so the user can natively click them (e.g., [file.md](file:///absolute/path/to/file.md)).
-
-Every model (Claude, Gemini, GPT) must produce this exact structure when executing `/isolated-test`. You are strictly forbidden from summarizing as plain prose paragraphs.
+Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`. Never summarise as plain prose.
 
 > [!NOTE]
-> 🧠 **Scope Containment (Diff Check)**
-> *(Brief summary of the specific lines or files that were modified, confirming scope containment.)*
+> 🧪 **Scope (diff check)**
+> Files and areas changed on `<branch>` (committed + uncommitted), and confirmation that testing stays inside them.
 
-> [!SUCCESS]
-> 🛠️ **Server Initialized**
-> *(Confirmation that the local server is actively running via npx serve or similar.)*
+> [!NOTE]
+> 🛠️ **Server**
+> `127.0.0.1:5500` answered (HTTP <code>) / not running — owner asked to start Live Server.
+
+#### Claude-run checks
+| Step | Who | Result | Evidence |
+|---|---|---|---|
+| 1 | Claude | ✅ / ❌ / ⏭️ | console clean · request 2xx · `scratch/walkthrough/<slug>-1.png` · query result |
 
 > [!IMPORTANT]
-> 🚨 **Manual Test Script Authorization Required**
-> 
-> Please run the following manual test sequence dynamically on your local server to verify the modifications. **Do not proceed with any other changes until this is confirmed.**
-> 
-> **The Test Protocol:**
-> 1. Open `127.0.0.1:5500` in your browser.
-> 2. *(Step 2)*
-> 3. *(Step 3)*
-> 
-> **Report Back:**
-> Please run this test and report back. Did it pass seamlessly, or did you encounter visual ghosting, layout collisions, or contrast errors?
+> 🚦 **Your turn: owner-only steps**
+> Run these on `127.0.0.1:5500` (they write data, need Bluetooth, or need your eye):
+> 1. *(step)*
+> 2. *(step)*
+>
+> Reply **pass**, or describe what went wrong (it goes straight to `/bug-hunter`).
+
+| Gate | Result |
+|---|---|
+| 🧷 Follow-ups | N found · N fixed · N logged · N no-task |

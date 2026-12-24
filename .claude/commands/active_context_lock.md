@@ -1,24 +1,34 @@
 ---
 model: haiku
-description: A continuous passive guardrail algorithm preventing catastrophic scope creep and cross-branch history contamination. (triggers: /active_context_lock, passive global rule)
-allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
+description: "A passive guardrail against scope creep and cross-branch history contamination while on any non-main branch (feat, fix, chore, refactor, debt or epic). Decides whether a newly noticed bug or idea is fixed now or logged. (triggers: active context lock, can you also, while you're at it, unrelated bug, [override], show-stopper)"
+allowed-tools: Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git add*), Bash(git commit*), Bash(git checkout*), Bash(git pull*), Bash(git fetch*), Bash(git merge*), Read, Edit, Grep, Glob
 ---
 
 # The Active Context Lock Protocol
 
-This is a passive guardrail. As the A.I., you must continuously evaluate the user's cross-workflow triggers against the Active Context Lock to ensure pristine Git tracking history and cognitive single-threading.
+Passive guardrail: keep git history clean and work single-threaded. It applies on any non-main branch (`feat/*`, `fix/*`, `chore/*`, `refactor/*`, `debt/*`, `epic/*`), where you are locked to the objective of that branch's Bucket List task. Evaluate every mid-task request ("can you also...", a nearby bug, a legacy-file refactor) against it.
 
-1. **Global Awareness Protocol**: 
-   - If the current branch is `feat/*`, you are **hard-locked** into the specific objective defined by the active Bucket List target for that branch.
+1. **Is it in scope?** In scope = it touches the same files as the current task, or belongs to the same feature. If it is in scope and safe, **fix it now** inside the current task and mention it in the summary. Never refuse an in-scope fix.
+2. **Out of scope: route it, do not drop it.** Do not do the work on this branch. Hand it to `/idea-intake` (it hydrates the ledger, files it under an open task or a new task, and commits as `chore(ledger)`). Ideas and sandbox items land under `### 🟢 P3 Backlog (Ideas & Sandbox)` unless the owner ranks them higher. Report the disposition tag per CLAUDE.md § No orphaned findings (`📌 Tracked in <slug>` / `📥 Logged to <slug | Inbox>` / `🚫 No task: <reason>`). Logging needs no extra approval.
+3. **Commit & Detour override (blocking emergency):** if the owner says `[override]` or calls the new bug a show-stopper, run this detour:
+   - **Pause:** commit the current WIP on the feature branch, staging explicit paths and excluding the ledger and Master Reference (those only go in `chore(ledger)` commits).
+   - **Detour:** `git checkout main && git pull origin main`, then `git checkout -b fix/<blocking-issue-name>`. (For a fully mechanical pivot use `/intake`.)
+   - **Fix & ship:** fix the bug, then run `/ship-it` into `main`.
+   - **Resume:** `git checkout <original-feature-branch>`, `git fetch origin main`, then `git merge origin/main`. Never rebase: the branch may already be pushed, and CLAUDE.md § Core safety protocols (Trunk hydration) forbids rebasing shared work. Stop on conflict and list the conflicting files in plain English.
 
-2. **The "Ticket & Toss" Defense (Option A - Default)**: 
-   - If you are mid-task on a `feat/*` branch and the user abruptly points out a non-critical bug nearby, or asks to refactor a random legacy file, you must explicitly **REFUSE** the action.
-   - Explain to the user that context-switching will contaminate the branch. Force the user to push the new bug/idea into the `## 🟢 P3 Backlog` of the `@tools/SK8Lytz_Bucket_List.md` file for safe sequential orchestration down the roadmap.
+---
 
-3. **The "Commit & Detour" Override (Option C - Hotfix)**: 
-   - If the user explicitly categorizes the newly discovered bug as a blocking emergency (e.g., they type `[override]` or declare it a *"show-stopper"*):
-   - You must execute the following Detour Protocol natively to prevent volatile RAM loss:
-     - **Hard Pause:** Run `git add .` and `git commit -m "chore: pause WIP"` to firmly cement the current codebase on the active feature branch.
-     - **Detour:** Run `git checkout <active-epic>` and `git checkout -b fix/<blocking-issue-name>`.
-     - **Fix & Ship:** Fix the bug and execute `[/ship-it]` natively to deploy the fix into the Epic.
-     - **Resume:** Run `git checkout <original-feature-branch>` and immediately execute `git rebase <active-epic>`. This magically syncs the newly-fixed environmental factors directly into the active sandbox, completely clearing the blocker with mathematically zero potential for data loss!
+## 🛑 MANDATORY OUTPUT FORMAT (ALL MODELS MUST FOLLOW)
+
+Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.
+
+When the lock fires, render:
+
+> [!WARNING]
+> 🔒 **Active Context Lock** — branch `<branch>` is locked to `<task slug>`.
+> **Request:** one-line description of the new item
+> **Verdict:** In scope (fixing now) | Out of scope (routed to `/idea-intake`) | Emergency detour
+> **Follow-up tag:** `✅ Fixed (<sha>)` · `📌 Tracked in <slug>` · `📥 Logged to <slug | Inbox>` · `🚫 No task: <reason>`
+
+> [!TIP]
+> One-line next step (continue the current task, run `/idea-intake`, or `/ship-it` after the detour fix).

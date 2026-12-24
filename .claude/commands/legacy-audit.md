@@ -1,47 +1,36 @@
 ---
 model: sonnet
-description: Executes a strict code audit and refactoring sequence to bring old files up to current Vanilla JS standards. (triggers: /legacy-audit, clean up legacy, refactor old code) (formerly /legacy_audit)
-allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
+description: "Audits an old file against current project standards, then refactors it on its own branch after the owner approves the plan. (triggers: /legacy-audit, clean up legacy, refactor old code)"
+argument-hint: "<file or directory to audit>"
+allowed-tools: Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git fetch*), Bash(git checkout main), Bash(git pull origin main), Bash(git checkout -b refactor/*), Bash(git commit*), Bash(npm test*), Bash(npm run audit:nomenclature*), Bash(npx eslint*), Bash(node scripts/xss-audit.js*), Bash(node scripts/followup-audit.js*), Read, Edit, Grep, Glob, Agent
 ---
 
 # Legacy Audit & Refactor Protocol
 
-When the user invokes `/legacy-audit [filename/directory]` (or says "clean up legacy", "refactor old code"), act as a Principal Code Auditor and execute the following workflow:
+When the owner invokes `/legacy-audit [filename/directory]` (or says "clean up legacy" / "refactor old code"), act as a Principal Code Auditor.
 
-1. **The Standard Alignment Scan**:
-   - Use `Read` to read the target legacy file(s) (process in chunks if over 30,000 characters).
-   - Silently cross-reference the code against our established Vanilla JS rules (specifically *Vanilla DOM Mastery*, *Web Native Exclusivity*, and *UI Architecture*).
+1. **Scan.**
+   - Run `node scripts/xss-audit.js --warn` and `npm run audit:nomenclature` (both scan the whole repo; keep only hits in the target path) first (CLAUDE.md § Active scan mandate). Read every raw hit and classify it SAFE / GUARDED / UNGUARDED. Then check the CLAUDE.md § DOM security blind-spot list by hand in the target: multi-line ternaries, `if (window.safeHTML) … else` fallbacks, `${}` in attributes, bare-variable assignments, unguarded `window.open`/`href`/`src`.
+   - `Read` the target (in chunks if over 30,000 characters) and check it against CLAUDE.md: § Hard constraints (vanilla only, no `var`, Web Bluetooth, responsive Flexbox), § DOM security (XSS), § Coding preferences (4-state UX, UI mutex, zero-refresh), § UI design standards (Close buttons, bounding boxes) and the Surgical edits protocol.
+2. **Audit report (halt and report).** Render the output format below. Highlight React/Node remnants, hardcoded pixel values, missing `try/catch`, inline HTML events, and monolithic functions.
+3. **Safe isolation.** Run `git status`. If the tree is dirty, **HALT** and ask the owner to commit or stash. Then branch from fresh main: `git checkout main`, `git pull origin main`, `git checkout -b refactor/audit-<target-name>`. If the current branch is not `main` and carries unrelated commits, warn and ask before switching.
+4. **Refactor plan and review gate.** Draft a plan that brings the file up to standard **without** changing business logic or existing DOM event contracts. **HALT:** *"Review the audit report and plan above. Type 'proceed' to execute the cleanup."* Touch no code until then.
+5. **Execute (Boy Scout protocol).** Apply the refactor with surgical `Edit`s on specific blocks; never rewrite the whole file from memory. Strip dead code, rename vague variables, split massive functions. Do not change behaviour.
+6. **Validate, commit, hand off.**
+   - Run the post-task validation swarm per CLAUDE.md § Subagent mandates (xss-validator, test-lint-runner, test-guide-generator in parallel via the Agent tool). Do not commit until all three return clean or the owner accepts the result.
+   - Stage only the target files (`git add -- <target path>`; the command asks permission each time) and commit: `refactor(<target-name>): bring <target> up to current SK8Lytz vanilla standards`.
+   - Output the Manual Testing Guide (CLAUDE.md format).
+   - If any button, modal or UI element was moved, created or deleted, the Mermaid Architectural Blueprint in the Master Reference must be updated in a separate `chore(ledger)` commit (CLAUDE.md § Topological integrity).
+   - Tell the owner the branch is ready and to run `/ship-it` to merge it.
+7. **Follow-ups.** Re-list the Violation Matrix with a disposition per row, per CLAUDE.md § No orphaned findings: `✅ Fixed (<sha>)`, `📌 Tracked in <slug>`, `📥 Logged to <slug | Inbox>`, `🚫 No task: <reason>`. This includes rows left unfixed because fixing them would change business logic, and the entire report if the owner never types "proceed". Offer `/idea-intake` for the untracked rows.
 
-2. **The Audit Report (Halt & Report)**:
-   - Output the Audit Report using the mandatory output format below. 
-   - Highlight specific offenses (e.g., React/Node remnants, hardcoded pixel values, missing `try/catch` blocks, inline HTML events, or monolithic functions).
-
-3. **Safe Isolation**:
-   - Run `git status` to ensure the working tree is clean. If there are uncommitted changes, **HALT** and ask the user to commit or stash them before branching.
-   - If clean, execute `git checkout -b refactor/audit-<target-name>`.
-
-4. **The Refactoring Plan & Review Gate**:
-   - Draft a strict plan to bring the file up to standard **WITHOUT** changing its underlying business logic or breaking existing DOM event contracts.
-   - **HALT ALL ACTION.** Output the plan and ask: *"Review the Audit Report and Refactoring Plan above. Type 'proceed' to execute the cleanup."* Do not touch the code until explicitly approved.
-
-5. **Execution (The Boy Scout Protocol)**:
-   - Once approved, apply the refactor using your native file-editing tools.
-   - **CRITICAL:** Adhere to the *Surgical Strike Protocol*. Target specific code blocks; do NOT attempt to rewrite the entire file from memory in one go. Strip dead code, rename vague variables, and modularize massive functions.
-
-6. **Validation & Commit**:
-   - Run the local linter or view the file diff to ensure syntax is intact.
-   - Stage ONLY the targeted files (e.g., `git add <target-file-path>`).
-   - Execute the commit: `git commit -m "refactor(<target-name>): bring codebase up to current SK8Lytz vanilla standards"`
-   - Notify the user that the cleanup is complete and the branch is ready for testing.
+Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.
 
 ---
 
 ## 🛑 MANDATORY OUTPUT FORMAT (ALL MODELS MUST FOLLOW)
 
-> [!CAUTION]
-> **STRICT LINKING MANDATE:** You MUST NEVER surround file paths with backticks (like ile.md). You MUST ALWAYS use standard Markdown hyperlink syntax so the user can natively click them (e.g., [file.md](file:///absolute/path/to/file.md)).
-
-When presenting the Audit Report (Step 2), you MUST render the following structured output. Do NOT output a plain text bullet list. Every model (Claude, Gemini, GPT) must produce this exact structure:
+When presenting the Audit Report (step 2), render exactly this structure. Do not output a plain bullet list.
 
 ### 🔍 Legacy Audit Report — `<filename>`
 
@@ -56,14 +45,22 @@ When presenting the Audit Report (Step 2), you MUST render the following structu
 ```
 
 #### Violation Matrix
-Render a Markdown table of every standards violation found:
 ```
-| # | Category | Line(s) | Violation | Severity | Rule Violated |
-|---|---|---|---|---|---|
-| 1 | 🔒 Security | L45 | Unguarded `innerHTML` | 🔴 Critical | Vanilla DOM Mastery §4 |
-| 2 | 🏗️ Architecture | L100-250 | Monolithic function (150 lines) | 🟠 Medium | Clean Code §1 |
-| 3 | 🎨 UI/CSS | L30 | `position: absolute` on structural element | 🟡 Low | Responsive UI §2 |
-| 4 | ⚡ Performance | L78 | Missing `removeEventListener` on view re-render | 🟠 Medium | Vanilla DOM Mastery §3 |
+| # | Category | Line(s) | Violation | Severity | Rule (CLAUDE.md section) | Follow-up |
+|---|---|---|---|---|---|---|
+| 1 | 🔒 Security | L45 | Unguarded `innerHTML` | 🔴 Critical | DOM security (XSS) | ✅ Fixed after approval |
+| 2 | 🏗️ Architecture | L100-250 | Monolithic function (150 lines) | 🟠 Medium | Coding preferences | 📥 Logged to Inbox |
+| 3 | 🎨 UI/CSS | L30 | `position: absolute` on structural element | 🟡 Low | Hard constraints | ✅ Fixed after approval |
+| 4 | ⚡ Performance | L78 | Missing `removeEventListener` on re-render | 🟠 Medium | Coding preferences | 📌 Tracked in <slug> |
+```
+(The follow-up column starts as "planned" and is finalised after execution, step 7.)
+
+#### Scanner Results
+```
+| Check | Result |
+|---|---|
+| `node scripts/xss-audit.js --warn` | N hits (N UNGUARDED) |
+| `npm run audit:nomenclature` | pass / N findings |
 ```
 
 #### Summary Stats
@@ -74,7 +71,8 @@ Render a Markdown table of every standards violation found:
 | 🟠 Medium | N |
 | 🟡 Low | N |
 | **Total Violations** | **N** |
+| 🧷 Follow-ups | N found · N fixed · N logged · N no-task |
 ```
 
 #### 🎯 Refactoring Plan Preview
-Render a `> [!NOTE]` block with a 2-3 sentence summary of the refactoring strategy, then ask for approval using a `> [!IMPORTANT]` block: "Type **'proceed'** to execute the cleanup."
+A `> [!NOTE]` block with a 2-3 sentence summary of the strategy, then a `> [!IMPORTANT]` block: "Type **'proceed'** to execute the cleanup."

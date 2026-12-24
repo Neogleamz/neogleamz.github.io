@@ -1,9 +1,7 @@
 ---
-model: opus
 name: panic-button
-description: Emergency stabilization / rollback. Use when the user says "panic", "emergency", "everything broke", or "roll it back".
+description: "Use when the owner says 'panic', 'PANIC', 'emergency', 'everything is broken' or 'roll it back' and needs read-only triage of a broken local or live state. (triggers: /panic-button, PANIC, everything is broken, emergency, roll it back)"
+model: opus
 ---
 
-# panic-button (skill)
-
-Execute the workflow defined in [.claude/commands/panic-button.md](.claude/commands/panic-button.md) — that command file is the single source of truth for the steps and output format. Read and follow it; do not duplicate the steps here.
+Follow [.claude/commands/panic-button.md](.claude/commands/panic-button.md); it is the single source of truth for the steps and output format.
