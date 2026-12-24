@@ -75,5 +75,5 @@ If no vulnerabilities are discovered, render a `> [!NOTE]` block: "Surface scan 
 #### 🎯 Recommended Next Actions
 Render `> [!TIP]` blocks suggesting:
 - Which vulnerabilities to patch first (by severity)
-- Whether to execute `/ship_it` or continue scanning
-- Any modules that should be added to the next `/health_check` sweep
+- Whether to execute `/ship-it` or continue scanning
+- Any modules that should be added to the next `/health-check` sweep

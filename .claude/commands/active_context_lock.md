@@ -1,6 +1,6 @@
 ---
 model: haiku
-description: A continuous passive guardrail algorithm preventing catastrophic scope creep and cross-branch history contamination. (triggers: passive global rule)
+description: A continuous passive guardrail algorithm preventing catastrophic scope creep and cross-branch history contamination. (triggers: /active_context_lock, passive global rule)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
@@ -20,5 +20,5 @@ This is a passive guardrail. As the A.I., you must continuously evaluate the use
    - You must execute the following Detour Protocol natively to prevent volatile RAM loss:
      - **Hard Pause:** Run `git add .` and `git commit -m "chore: pause WIP"` to firmly cement the current codebase on the active feature branch.
      - **Detour:** Run `git checkout <active-epic>` and `git checkout -b fix/<blocking-issue-name>`.
-     - **Fix & Ship:** Fix the bug and execute `[/ship_it]` natively to deploy the fix into the Epic.
+     - **Fix & Ship:** Fix the bug and execute `[/ship-it]` natively to deploy the fix into the Epic.
      - **Resume:** Run `git checkout <original-feature-branch>` and immediately execute `git rebase <active-epic>`. This magically syncs the newly-fixed environmental factors directly into the active sandbox, completely clearing the blocker with mathematically zero potential for data loss!

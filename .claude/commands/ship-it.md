@@ -1,6 +1,6 @@
 ---
 model: sonnet
-description: Audit, QA-gate, and merge the current feature branch into its base (Release Manager sequence).
+description: Audit, QA-gate, and merge the current feature branch into its base (Release Manager sequence). (triggers: /ship-it, ship it, merge this branch, finalize branch)
 argument-hint: "[base-branch] (optional; otherwise inferred or asked)"
 allowed-tools: Bash(git*), Bash(npm test), Bash(npm run*), Bash(npx eslint*), Read, Edit, Grep, Glob
 ---
@@ -42,4 +42,4 @@ Render a **Gate Results Table** (do not summarize as prose):
 | 🚀 Push | ✅/⏭️ | `origin/<base>` |
 | 🧹 Cleanup | ✅ | branch deleted |
 
-Then a short **Boy Scout** note (what debt you cleaned, or why none applied) and a **next-workflow tip** — after shipping to `main`, suggest `/release` (version bump) or `/silent-release` (changelog only).
+Then a short **Boy Scout** note (what debt you cleaned, or why none applied) and a **next-workflow tip** — after shipping to `main`, suggest `/release` (version bump) or `/release-silent` (changelog only).

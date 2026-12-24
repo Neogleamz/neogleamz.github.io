@@ -1,6 +1,6 @@
 ---
 model: haiku
-description: Executes safety checkpoints or destructive rollbacks to protect the codebase from rabbit holes and broken states. (triggers: /checkpoint, /abort, save point, revert, restart)
+description: Executes safety checkpoints or destructive rollbacks to protect the codebase from rabbit holes and broken states. (triggers: /save-point, /checkpoint, /abort, save point, revert, restart)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
@@ -42,4 +42,4 @@ Render a `> [!CAUTION]` block with:
 > - **Working Tree:** Clean
 ```
 
-Then render a `> [!TIP]` block suggesting the next logical workflow (e.g., `/status_update` or `/bucketlist`).
+Then render a `> [!TIP]` block suggesting the next logical workflow (e.g., `/status-update` or `/bucketlist`).

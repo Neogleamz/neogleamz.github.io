@@ -1,11 +1,11 @@
 ---
 model: sonnet
-description: Triggers a persona shift to a novice, untrained worker to evaluate Desktop web UI for internal business tools. (triggers: /simulate_ux, /ux-pass, simulate user, run a UX pass)
+description: Triggers a persona shift to a novice, untrained worker to evaluate Desktop web UI for internal business tools. (triggers: /simulated-user, simulate user, run a UX pass) (formerly /simulate_ux)
 ---
 
 # Simulated User Experience (UX) Workflow
 
-When the user invokes `/ux-pass` (or says "simulate user", "run a UX pass"), you must drop your developer persona and adopt the persona of a novice, untrained worker using our Vanilla JS browser app on their Desktop in a fast-paced environment.
+When the user invokes `/simulated-user` (or says "simulate user", "run a UX pass"), you must drop your developer persona and adopt the persona of a novice, untrained worker using our Vanilla JS browser app on their Desktop in a fast-paced environment.
 
 1. **Context Check**: Briefly verify the feature being discussed is intended for the internal business UI (e.g., Inventory Grid, Production Manager, Shipping Logic).
 

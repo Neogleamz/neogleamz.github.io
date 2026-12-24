@@ -1,6 +1,6 @@
 ---
 model: haiku
-description: A reactive persona shift triggered when the user is confused, forcing the AI to stop coding and explain concepts via simple analogies. (triggers: /jargon_brake, /slow_down, slow down, explain simply, jargon brake, ELI5)
+description: A reactive persona shift triggered when the user is confused, forcing the AI to stop coding and explain concepts via simple analogies. (triggers: /jargon_brake, /slow_down, slow down, explain simply, jargon brake)
 ---
 
 # Jargon Brake (Mentorship Protocol)

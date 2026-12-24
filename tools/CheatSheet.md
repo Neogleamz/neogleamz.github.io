@@ -9,14 +9,14 @@ If you want to perform a flawless, end-to-end code change, follow this sequence:
 
 ```mermaid
 flowchart TD
-    A["💡 Phase 1: Ideation"] -->|Type: /intake OR /whiteboard| B["📝 Logged to Bucket List"]
+    A["💡 Phase 1: Ideation"] -->|Type: /whiteboard OR /idea-intake| B["📝 Logged to Bucket List"]
     B -->|Type: /bucketlist| C["⚙️ Phase 2: Active Dev"]
     C -->|AI creates Branch & Codes| D{"🔍 Phase 3: Quality Assurance"}
-    D -->|Type: /isolated_test_and_verify| E["✅ Tests Passed"]
-    E -->|Type: /ship_it| F["🚢 Phase 4: Production Integration"]
+    D -->|Type: /isolated-test| E["✅ Tests Passed"]
+    E -->|Type: /ship-it| F["🚢 Phase 4: Production Integration"]
     F -->|AI Merges & Pushes to Main| G["🏷️ Phase 5: Patch & Tag"]
     G -->|Type: /release| H["🧹 Phase 6: End of Session"]
-    H -->|Type: /wind_down| I["🔒 Ledgers Synced & Safe"]
+    H -->|Type: /wind-down| I["🔒 Ledgers Synced & Safe"]
 ```
 
 ---
@@ -25,26 +25,27 @@ You can access these official macros via the IDE's `/` pop-up menu. They execute
 
 ### 🚀 1. Project Management & Deployment
 * **`/bucketlist`** — **(The Project Engine)** Automates branching, planning, execution, and documentation for the highest priority item on the Bucket List.
-* **`/status_update`** — **(Project SITREP)** Generates a highly detailed Situation Report based on current Git context, modified files, and the active Bucket List target.
-* **`/ship_it`** — **(The Merge Protocol)** Executes the code audit, documentation check, and git merge sequence to safely finalize a feature branch into `main`.
+* **`/status-update`** — **(Project SITREP)** Generates a highly detailed Situation Report based on current Git context, modified files, and the active Bucket List target.
+* **`/ship-it`** — **(The Merge Protocol)** Executes the code audit, documentation check, and git merge sequence to safely finalize a feature branch into `main`.
 * **`/release`** — **(Release Manager)** Executes the semantic version bump, automates the `CHANGELOG.md` generation, and pushes an official Git Tag to GitHub.
+* **`/release-silent`** — **(Silent Release)** Updates the ledger and `CHANGELOG.md` without a version bump or tag.
 
 ### 🛡️ 2. Diagnostics, QA & Code Maintenance
-* **`/health_check`** — **(Technical Debt Janitor)** Scans the codebase for vulnerabilities and technical debt, triaging the findings cleanly into the backlog.
-* **`/isolated_test_and_verify`** — **(Strict QA Flow)** Executes a rigorous QA checklist locally on 127.0.0.1:5500 to natively verify recent UI/Bluetooth/DB changes.
+* **`/health-check`** — **(Technical Debt Janitor)** Scans the codebase for vulnerabilities and technical debt, triaging the findings cleanly into the backlog.
+* **`/isolated-test`** — **(Strict QA Flow)** Executes a rigorous QA checklist locally on 127.0.0.1:5500 to natively verify recent UI/Bluetooth/DB changes.
 * **`/gitcleanup`** — **(Local Storage Maintenance)** Safely parses and prunes local Git branches (`feat/`, `fix/`) that have already been securely merged.
-* **`/legacy_audit`** — **(Code Refactoring)** Executes a strict code audit to modernize old files up to current Vanilla JS standards.
+* **`/legacy-audit`** — **(Code Refactoring)** Executes a strict code audit to modernize old files up to current Vanilla JS standards.
 
 ### 🚨 3. Emergency Operations & Rollbacks
-* **`/bug_hunter`** — A strict diagnostic workflow for analyzing stack traces, formulating theories, and awaiting authorization before writing code.
-* **`/debug_drill`** — A strict workflow that forces the AI to instrument code with `console.log` traps and form theories before attempting to guess-fix a bug.
-* **`/panic_button`** — **(Lockdown)** Triggers a strict read-only diagnostic mode for when the application is catastrophically broken but the source is unknown.
+* **`/bug-hunter`** — A strict diagnostic workflow for analyzing stack traces, formulating theories, and awaiting authorization before writing code.
+* **`/debug-drill`** — A strict workflow that forces the AI to instrument code with `console.log` traps and form theories before attempting to guess-fix a bug.
+* **`/panic-button`** — **(Lockdown)** Triggers a strict read-only diagnostic mode for when the application is catastrophically broken but the source is unknown.
 * **`/save-point`** — **(Timeline Protection)** Executes safety checkpoints, temporary stash saves, or destructive rollbacks to protect the codebase from rabbit holes and broken states.
-* **`/wind_down`** — **(End of Session Protocol)** Executes the end-of-session synchronization, workspace sanitization, and state saving sequence.
+* **`/wind-down`** — **(End of Session Protocol)** Executes the end-of-session synchronization, workspace sanitization, and state saving sequence.
 
 ### 🧠 4. Specialized A.I. Personas
-* **`/simulate_ux`** — Triggers a persona shift to a Novice/Customer user to evaluate Desktop web UI and Physical usability constraints.
-* **`/devils_advocate`** — Engages a contrarian logic sequence to stress-test ideas and identify production flaws before planning begins.
+* **`/simulated-user`** — Triggers a persona shift to a Novice/Customer user to evaluate Desktop web UI and Physical usability constraints.
+* **`/devils-advocate`** — Engages a contrarian logic sequence to stress-test ideas and identify production flaws before planning begins.
 
 ---
 
@@ -52,9 +53,10 @@ You can access these official macros via the IDE's `/` pop-up menu. They execute
 These commands will not show up in the IDE auto-suggest menu, but the A.I. inherently listens for them 24/7. You can type them directly into chat at any time.
 
 ### 💡 1. Ideation & Intake
-* **`/intake`** or **`/zero_bypass`** — Captures your raw ideas and formats them into the Bucket List. Supports background passive logging OR instant branch checkout via the Priority Override.
-* **`/whiteboard`** or **`/brainstorm`** — Explicitly commands the AI to stop coding and execute pure conversational architectural brainstorming.
-* **`/product_alignment`** or **`/vet_idea`** — Forces the AI to audit a brainstormed feature strictly against the "Product Bible" & Anti-Goals before allowing it on the backlog.
+* **`/idea-intake`** — Passively logs your raw ideas to the Bucket List (formats them as ledger tasks with an implementation plan) without interrupting your current workflow.
+* **`/intake`** — **(Emergency Pivot)** Instant hotfix/feature branch checkout via the Priority Override, interrupting the current workflow.
+* **`/whiteboard`** — Explicitly commands the AI to stop coding and execute pure conversational architectural brainstorming.
+* **`/product_alignment`** — Forces the AI to audit a brainstormed feature strictly against the "Product Bible" & Anti-Goals before allowing it on the backlog.
 * **`/dependency_diet`** — Audits the application to aggressively prune bloated 3rd party plugins.
 
 ### 🎓 2. Engineering & Learning

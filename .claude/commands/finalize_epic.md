@@ -10,7 +10,7 @@ When the user invokes `/finalize_epic` (or instructs you to "deploy epic" or "fi
 
 1. **The Context Filter**:
    - Execute `git branch --show-current`.
-   - If the active branch is a feature branch (`feat/*`), you must **HALT** immediately. Warn the user: *"You have un-shipped code stuck on a feature branch! You must execute `[/ship_it]` to safely merge this specific task into your Epic before we can finalize the Epic."*
+   - If the active branch is a feature branch (`feat/*`), you must **HALT** immediately. Warn the user: *"You have un-shipped code stuck on a feature branch! You must execute `[/ship-it]` to safely merge this specific task into your Epic before we can finalize the Epic."*
    - If the branch is an `epic/*` branch, you may proceed.
 
 2. **The Ledger Reconciliation**:
@@ -36,7 +36,7 @@ When the user invokes `/finalize_epic` (or instructs you to "deploy epic" or "fi
    - **CRITICAL (Stray Task Sweep):** Perform a global document scan for any orphaned `- [x]` tags sitting outside the Epic block (specifically inside `## 🧹 Technical Debt`). Move any discovered strays into their own block under `🗄️ Completed & Archived Epics`, and convert them to `- [🚀]`.
 
 6. **The Release Routing Decision**:
-   - **HALT**. Ask the user explicitly: *"Epic merged firmly into Main! Do you want me to formally version-bump this public release `[/release]`, or stealth-sync the internal changelog `[/release_silent]`?"*
+   - **HALT**. Ask the user explicitly: *"Epic merged firmly into Main! Do you want me to formally version-bump this public release `[/release]`, or stealth-sync the internal changelog `[/release-silent]`?"*
    - Based on the user's explicit response, natively execute the logic constraints defined in that respective workflow to finalize the changelog and the Ghost Commit.
 
 7. **Cleanup Local**:
@@ -81,4 +81,4 @@ Render `> [!WARNING]` blocks for any of the following detected issues:
 If none found, render a `> [!TIP]` block: "Clean finalization — no post-merge issues detected."
 
 #### 🎯 Release Routing Prompt
-Render a `> [!IMPORTANT]` block asking: "Epic merged into Main! Execute `[/release]` for a formal version bump, or `[/release_silent]` for a stealth changelog sync?"
+Render a `> [!IMPORTANT]` block asking: "Epic merged into Main! Execute `[/release]` for a formal version bump, or `[/release-silent]` for a stealth changelog sync?"

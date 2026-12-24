@@ -1,6 +1,6 @@
 # ADR: Slash-Command De-duplication
 
-**Status:** Accepted, Option B with hyphen names (owner confirmed 2026-12-23)
+**Status:** Accepted and implemented on branch feat/label-cost-source (batch lane), 2026-12-23
 **Owner question:** "Why do I have duplicate / commands for a lot of my stuff?"
 
 ## 1. Context & Objectives
@@ -122,3 +122,11 @@ The Claude Code `/` picker shows the same workflow under two names. Examples are
 | `bucketlist.md` | `/bucketlist` |
 
 All other workflows keep their canonical hyphen name.
+
+## 5. Outcome (implemented 2026-12-23)
+
+- **Final state:** 34 command files and 16 skills, one picker entry per workflow, hyphen style. Underscore names that remain (for example `red_team`, `schema_diff`, `ui_xray`, `echo_protocol`) are deliberate: all other real workflows keep their current names.
+- **Six renames:** `release-manager` to `release`, `silent-release` to `release-silent`, `brainstorm` to `whiteboard`, `tech-debt-janitor` to `health-check`, `idea_intake` to `idea-intake`, and `teamwork_preview` to `teamwork-preview`. Four skill folders were renamed to match (`release`, `release-silent`, `health-check`, `idea-intake`).
+- **18 alias files deleted** (including the old `release.md` alias, which had to go before `release-manager.md` could take its name).
+- **No behaviour change:** workflow bodies are unchanged. Descriptions list each workflow's own slash name, renamed ones carry a "(formerly ...)" note, and dead trigger text was removed. The helper agent keeps its name `silent-release-agent`.
+- The history in the sections above is left as written.

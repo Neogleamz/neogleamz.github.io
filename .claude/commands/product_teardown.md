@@ -1,6 +1,6 @@
 ---
 model: opus
-description: Workflow: product_teardown
+description: Workflow: product_teardown (triggers: /product_teardown)
 ---
 
 # The Passive Product Teardown Protocol

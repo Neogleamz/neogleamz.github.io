@@ -1,6 +1,6 @@
 ---
 model: haiku
-description: Triggers when the user requests to log a new idea, feature, or bug to the backlog without interrupting their current workflow. (triggers: /idea_intake, add this idea, add to bucket list, log this task)
+description: Triggers when the user requests to log a new idea, feature, or bug to the backlog without interrupting their current workflow. (triggers: /idea-intake, add this idea, add to bucket list, log this task) (formerly /idea_intake)
 allowed-tools: Bash(git*), Bash(npm*), Bash(npx*), Read, Edit, Write, Grep, Glob
 ---
 
@@ -10,7 +10,7 @@ When the user requests to log an idea or task for later, you must execute the fo
 
 1. **The Intercept**: Acknowledge the request by stating: *"Logging idea to the Bucket List..."*
 2. **Mandatory Pre-Planning Gate**:
-   - Before logging the task, you MUST check if a High-Level Architectural Document was generated during a preceding `/whiteboard_mode` session (e.g., at `docs/architecture/<slug>.md`).
+   - Before logging the task, you MUST check if a High-Level Architectural Document was generated during a preceding `/whiteboard` session (e.g., at `docs/architecture/<slug>.md`).
    - If it exists, use that documentation to generate a highly detailed, fully documented Implementation Plan artifact. The plan must translate the high-level hierarchy and agent validations into strict technical approaches (covering security, flexbox UI, performance, and Vanilla JS standards). If no architectural doc exists, build the Implementation Plan from scratch based on the user's prompt.
    - **Files Touched (required):** The plan MUST include a `## Files Touched` section listing every file the task will modify (e.g., `assets/js/barcodz-module.js`, `index.html`). This is used by `/bucketlist` to automatically group tasks into parallel execution batches.
    - Write this Implementation Plan to `docs/plans/<slug>.md`.
@@ -22,7 +22,7 @@ When the user requests to log an idea or task for later, you must execute the fo
 
 4. **The Background Sync**:
    - Immediately execute `git add tools/SK8Lytz_Bucket_List.md docs/plans/ docs/architecture/`
-   - Execute `git commit -m "chore(ledger): [/idea_intake] log new task and implementation plan"`
+   - Execute `git commit -m "chore(ledger): [/idea-intake] log new task and implementation plan"`
    - This safely tracks the new idea and its plan within their active branch history.
 5. **Hard Stop (Context Preservation)**:
    - Provide a brief confirmation using the mandatory output format below.
@@ -44,6 +44,6 @@ Render a `> [!NOTE]` block:
 > - **Task:** <1-sentence description>
 > - **Assigned To:** `### Target: <section>`
 > - **Plan Generated:** `docs/plans/<slug>.md`
-> - **Commit:** `abc1234` — `chore(ledger): [/idea_intake] log new task and implementation plan`
+> - **Commit:** `abc1234` — `chore(ledger): [/idea-intake] log new task and implementation plan`
 > - **Context Preserved:** ✅ No branch changes made
 ```
