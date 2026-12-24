@@ -197,15 +197,15 @@ Build and validation findings are appended here by the dispatcher after the batc
 - Inline event-handler attributes → 📥 Logged to chore/backend-security-hardening
 - Meta-tag limits (frame-ancestors, reporting) → 🚫 No task: by design
 - Version script loads before the policy tag → 📥 Logged to chore/backend-security-hardening (Batch 4, commit 61c88cc)
-- Style/font host clean-up → 📥 Logged to Inbox
-- Broad img-src / frame-src → 📥 Logged to Inbox
-- Third-party host review → 📥 Logged to Inbox
+- Style/font host clean-up → 📥 Logged to chore/backend-security-hardening
+- Broad img-src / frame-src → 📥 Logged to chore/backend-security-hardening
+- Third-party host review → 📥 Logged to chore/backend-security-hardening
 - html5-qrcode loaded twice → 📥 Logged to Inbox
 - jsPDF loaded but unused → 📥 Logged to Inbox
 - DOMPurify version mismatch → 📥 Logged to Inbox
 - Sandbox-mode local address → 📥 Logged to Inbox
 - Stale plan and ledger notes → 📌 Tracked in chore/docs-and-audit-baseline-hygiene
-- Local developer tool → 📥 Logged to Inbox
+- Local developer tool → 🚫 No task: duplicate of chore/backend-security-hardening (existing local backup service token)
 - If unsafe-eval had to stay → 🚫 No task: false positive (the sweep removed the token)
 - Wide Supabase wildcard → 🚫 No task: by design
 
