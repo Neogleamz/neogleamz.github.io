@@ -110,6 +110,11 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 - 📥 2026-12-24 · Low · from /ship-it tests gate (chore/workflow-overhaul) · the passing test run prints error noise such as "Print Queue Error: supabaseClient.from(...).select(...).order is not a function", meaning one test's database stand-in is incomplete; complete the mock or silence the expected log so real errors stand out [Files: tests/]
 - 📥 2026-12-24 · Low · from /ship-it live smoke check (chore/workflow-overhaul) · the public site calls the local backup service at 127.0.0.1 port 4000 on page load, before login, so every visitor without the local engine gets a console error; only call it when the owner opens the backup tools or the local engine ping succeeds [Files: assets/js/system-tools-module.js]
+- 📥 2026-12-24 · Med · from /wind-down tests-and-lint run · the whole scripts folder is excluded from the linter, so the new follow-up audit, commit guards and Claude hook guard (all added today) are never lint-checked; include scripts in the lint run or add a light config for them [Files: eslint.config.mjs, scripts/]
+- 📥 2026-12-24 · Low · from /wind-down tests-and-lint run · the supabase folder (including the shopify-webhook function) and types/types.ts are excluded from the linter and there is no TypeScript lint setup; decide whether the webhook should be linted [Files: eslint.config.mjs, supabase/functions/shopify-webhook/index.ts]
+- 📥 2026-12-24 · Low · from /wind-down tests-and-lint run · the old .eslintrc.json is ignored by the current flat ESLint config, so it is dead config that can mislead readers; remove it or note why it stays [Files: .eslintrc.json]
+- 📥 2026-12-24 · Low · from /ship-it gate swarm (chore/workflow-overhaul) · when a gate agent dies mid-run (usage limit or error) /ship-it has no written rule; add "never count it as a pass: re-run after the reset, or review manually and say so in the gate row" [Files: .claude/commands/ship-it.md]
+- 📥 2026-12-24 · Low · from /ship-it live smoke check (chore/workflow-overhaul) · Playwright saves snapshots and console logs into a .playwright-mcp folder in the repo root (gitignored); /wind-down should delete that folder after closing the browser, and the browser steps should mention it [Files: .claude/commands/wind-down.md, .claude/commands/ship-it.md]
 
 
 ---
