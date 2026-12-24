@@ -42,3 +42,8 @@ None (static page and scripts via `/ship-it`).
 - scripts/xss-audit.js
 
 > This is a recovery stub; /bucketlist's pre-task swarm produces the full batch plan.
+
+## Regroom update (2026-12-24)
+
+- New final batch = scanner bridge channel authorization (moved from `chore/backend-security-hardening` item 5). It needs the owner's approval at its plan stop for any SQL or Realtime policy change.
+- It must follow the broadcast fix (`window.syncChannel` vs `window.ccSyncChannel`) in the same task, because the lock-down can only be tested on a working channel.

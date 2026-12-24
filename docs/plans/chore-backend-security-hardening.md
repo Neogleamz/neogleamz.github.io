@@ -50,3 +50,7 @@ Production Changes (owner approval required before each):
 - tools/SK8Lytz_App_Master_Reference.md (schema/RLS sync at wind-down)
 
 > This is a recovery stub; /bucketlist's pre-task swarm produces the full batch plan.
+
+## Regroom update (2026-12-24)
+
+- Scanner bridge channel authorization (old item 5) moved to `fix/remote-tools-followups` as its final batch on 2026-12-24. Item 5 is kept above for history; nothing removed.

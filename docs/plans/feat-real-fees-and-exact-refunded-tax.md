@@ -526,3 +526,11 @@ NOTIFY pgrst, 'reload schema';
 - tests/ui-button-states.test.js (if it enumerates mutex buttons and must learn the two new ids)
 - assets/js/system-realtime-sync.js (only if the owner later wants live rate updates)
 - `scratch/spike-shopify-fees.js` is gitignored and is **not** a Files Touched entry.
+
+## Regroom update (2026-12-24)
+
+- Q-C answered by the owner from one sample promoted eBay order (order total $151.07; transaction fee $20.95; ad fee $13.60). Model: transaction fee = 13.6% of order total (item + shipping) + $0.40 per order (13.6% × 151.07 + 0.40 = 20.95, matches). Ad fee on Promoted Listings sales = the listing's promotion rate × order total (9% on the sample → 13.60, matches). Non-promoted eBay sales are about 13.9% real vs today's 23.88% estimate.
+- Not yet proven: whether eBay charges its fee on sales tax (the sample buyer was in Oregon, no sales tax). Confirm via a taxed order or the eBay report import.
+- Owner approved the defaults for every other question (Q-H, Q-F1..F4, Q-F6, Q-F7) and for Q-S and Q-E as build gates. Q-F5 stays: importers fail closed until redacted sample reports arrive.
+- Absorbs the Etsy/eBay/TikTok statement importer (B4d) from `feat/label-cost-source`.
+- Seed choice for the Real Fees plan stop: keep today's constant seed (default) and show the implied rate in the import review.

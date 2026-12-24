@@ -42,3 +42,8 @@ None for code. Owner decision needed on item 3 (finish vs remove) and on whether
 - docs/nomenclature_dictionary.md
 
 > This is a recovery stub; /bucketlist's pre-task swarm produces the full batch plan.
+
+## Regroom update (2026-12-24)
+
+- Add `assets/js/system-tools-module.js` to scope. The Packerz upload button is built about line 2730 with no `data-prodid`.
+- Refresh `scripts/nomenclature-baseline.json` for the removed `packerzAdminRecipeSelect` dropdown (two entries, about lines 343-346 and 407-410).

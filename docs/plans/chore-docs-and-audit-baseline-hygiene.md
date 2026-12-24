@@ -39,3 +39,9 @@ None. Per CLAUDE.md the Reference and Bucket List are not part of per-task micro
 - docs/nomenclature_dictionary.md (only if regenerated)
 
 > This is a recovery stub; /bucketlist's pre-task swarm produces the full batch plan.
+
+## Regroom update (2026-12-24)
+
+- Second batch = Migration History Repair, folded from `chore/migration-history-repair` (plan: [chore-migration-history-repair.md](chore-migration-history-repair.md)). Its `migration repair` step still needs the owner's explicit yes.
+- Add `supabase/migrations/` to the scope.
+- Batch 1 must also fix the Master Reference having two sections numbered "8." (Automated Testing about line 739, Supplementary about line 925).

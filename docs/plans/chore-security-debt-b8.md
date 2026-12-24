@@ -273,3 +273,10 @@ Manual (use the CLAUDE.md "Manual Testing Guide" format; Chrome 120+, http://127
 - docs/plans/chore-security-debt-b8.md
 
 Batch grouping for `/bucketlist`: Batch 1 = engine, socialz, analytics, xss-escape test. Batch 2 = sales-module, sales-render-xss test. Batch 3 = kpi-reports, system-event-delegator, kpi-report-xss test. Batch 4 = inventory, production, packerz, print-window test.
+
+## Regroom update (2026-12-24)
+
+- (a) `sales-module.js` line numbers are stale. Current sinks are 1871, 1873, 1911, 1969.
+- (b) The `#actual-net-modal` sinks should be dropped from b8 once `feat/profit-forensicz-phase-2` deletes that code (PF2 runs first).
+- (c) The two banned ternaries in `qa-dashboard.html` (lines about 120 and 125) are owned by b8, not b9.
+- (d) `system-tools-module.js` `e.message` sink is now about line 2988, not 2963.
