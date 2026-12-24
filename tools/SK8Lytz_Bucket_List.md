@@ -115,6 +115,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 - 📥 2026-12-24 · Low · from /wind-down tests-and-lint run · the old .eslintrc.json is ignored by the current flat ESLint config, so it is dead config that can mislead readers; remove it or note why it stays [Files: .eslintrc.json]
 - 📥 2026-12-24 · Low · from /ship-it gate swarm (chore/workflow-overhaul) · when a gate agent dies mid-run (usage limit or error) /ship-it has no written rule; add "never count it as a pass: re-run after the reset, or review manually and say so in the gate row" [Files: .claude/commands/ship-it.md]
 - 📥 2026-12-24 · Low · from /ship-it live smoke check (chore/workflow-overhaul) · Playwright saves snapshots and console logs into a .playwright-mcp folder in the repo root (gitignored); /wind-down should delete that folder after closing the browser, and the browser steps should mention it [Files: .claude/commands/wind-down.md, .claude/commands/ship-it.md]
+- 📥 2026-12-24 · Med · from the stranded-branch question after /wind-down · a leftover branch can sit for months because /gitcleanup only removes branches git considers merged, and work that was redone on main by another route never counts as merged; make /wind-down's loose-ends scan offer to delete a leftover branch right in its report when nothing unique is on it (owner yes, then a forced delete), instead of only listing it as a trap [Files: .claude/commands/wind-down.md, .claude/commands/gitcleanup.md, .claude/agents/git-cleanup-agent.md]
 
 
 ---
