@@ -108,12 +108,18 @@ This document acts as the permanent, living task tracker integrated directly wit
 ## 📥 Follow-up Inbox
 *Anything noticed and not fixed lands here (one bullet per item) unless it fits an open task. `/wind-down` triages it into tasks — see CLAUDE.md § No orphaned findings.*
 
-*Empty — all recovered follow-ups were triaged into tasks on 2026-12-24.* ✅
+- 📥 2026-12-24 · Low · from /ship-it tests gate (chore/workflow-overhaul) · the passing test run prints error noise such as "Print Queue Error: supabaseClient.from(...).select(...).order is not a function", meaning one test's database stand-in is incomplete; complete the mock or silence the expected log so real errors stand out [Files: tests/]
 
 
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Epic: Workflow & Rules Overhaul (branch `chore/workflow-overhaul`)**
+*(Owner "defaults" on 2026-12-24 after a full audit of every command, skill, agent and rule file plus a plugin integration map)*
+
+- [x] `chore/workflow-overhaul` : **Workflow & Rules Overhaul** - Fixed the invalid headers on 36 workflow files (trigger phrases and model hints now load); rewrote CLAUDE.md with the owner's pipeline, the HYBRID database/deploy rule, the no-orphaned-findings rule and plugin precedence; rebuilt /ship-it, /bucketlist (task-type specialist kits, one plain-English approval, Claude browser walkthrough), /release (real tag push + GitHub Release), /wind-down (no blind push to main, never stops the IDE), /idea-intake and /whiteboard; merged /debug-drill into /bug-hunter and /rubber_duck into /jargon_brake, retired /finalize_epic; added the follow-up audit, workflow config test, commit guards (secret scan, .env, mixed ledger commits) and the repo-root/nul guard hook; project settings pre-approve routine pipeline commands and block db push, force push and .env reads; recovered 16 lost follow-ups onto tasks. Merged in `2fe3d85` (9 commits), 1114/1114 tests, ESLint 0, XSS 0 blocking. {FU: ship-it follow-ups routed, test log noise to the Inbox and qa-dashboard ternaries tracked on chore/security-debt-b8 → done}
 
 ### Target: `main`
 **Epic: ORDERZ Live-Sync Follow-ups (branch `fix/orderz-live-sync-followups`)**
