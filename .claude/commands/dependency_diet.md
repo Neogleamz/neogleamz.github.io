@@ -11,7 +11,7 @@ Required by CLAUDE.md § Hard constraints (Dependency gate). Whenever a plan or 
 1. **Native alternative check (browser exclusivity).** Can native Web APIs (ES6+, CSS3, `fetch`, `window.crypto`, `Intl`, DOM) solve it? If yes, write the vanilla code instead and do not propose the library.
 2. **Dependency Proposal.** If a library is truly unavoidable, present the proposal in the output format below (size, last commit, stars, native alternative, why native will not work).
 3. **Micro-alternative.** Always compare a smaller or zero-dependency option and the native API alongside the heavy standard choice.
-4. **Approval gate (HALT).** Ask in plain words: *"Do I have permission to add this dependency to the project?"* The owner's "approved" / "proceed" covers the pin, the SRI hash, any CSP change and the Master Reference note below; do not ask again for those.
+4. **Approval gate (HALT).** Ask in plain words, as a clickable question: *"Do I have permission to add this dependency to the project?"* The owner's "approved" / "proceed" covers the pin, the SRI hash, any CSP change and the Master Reference note below; do not ask again for those.
 5. **After approval, add it safely:**
    - **Exact version pin.** No `^`/`~`, no `@latest`. npm: `npm install --save-exact <pkg>@<x.y.z>`. CDN: a versioned URL.
    - **CDN libraries:** add the entry to `CDN_SCRIPTS` in [scripts/generate-sri-hashes.js](scripts/generate-sri-hashes.js), run `node scripts/generate-sri-hashes.js`, and put the printed hash on the tag as `integrity="sha384-…" crossorigin="anonymous"`.

@@ -20,7 +20,7 @@ When the owner says "roast this idea", "pre-mortem" or "find the flaws in", act 
    Verify claims against the real code or schema (Read/Grep, Master Reference) rather than guessing.
 3. **Output the pre-mortem** in the mandatory format below.
 4. **Propose the mitigation:** a "Bulletproof Alternative" that reaches the same goal safely.
-5. **Wait** at the Decision Gate.
+5. **Wait** at the Decision Gate, asked as a clickable question with options [A], [B] and [C].
 6. **Route the decision (after the owner answers):** this step lifts the no-ledger rule from step 1, and logging needs no extra approval.
    - **[A] Proceed** or **[B] Adopt the mitigation:** run `/idea-intake` and attach the accepted flaws (and the chosen mitigation for [B]) to the task, or name the open task they fold into (`{FU: <flaw in words> (from devils-advocate) → open}`). Tag each flaw `📌 Tracked in <slug>` or `📥 Logged to <slug | Inbox>` per CLAUDE.md § No orphaned findings.
    - **[C] Scrap:** tag the flaws `🚫 No task: owner declined YYYY-MM-DD`.

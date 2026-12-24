@@ -53,7 +53,7 @@ Run when the owner invokes `/wind-down` or clearly ends the session. This is the
    - Never stop port 5500 (the owner's IDE Live Server) or any IDE process (e.g. `Antigravity IDE.exe`, `Code.exe`); report it as "IDE-hosted Live Server, left running". Stop only servers and background shells this session started. Report other listeners without stopping them.
    - Close the Playwright browser (`browser_close`) and any brainstorming Visual Companion server this session started.
 
-9. **Next priority:** ask *"What is the #1 priority for our next session?"* (output section 5). When the owner answers, move that task to the top of **its own** priority section (change its P-level only with the owner's consent), state the resulting order in plain English, and commit it as `chore(ledger): set next-session priority` (push on `main`).
+9. **Next priority:** ask *"What is the #1 priority for our next session?"* (output section 5) as a clickable question, with the 2-3 candidates as options (top candidate first, "(Recommended)"). When the owner answers, move that task to the top of **its own** priority section (change its P-level only with the owner's consent), state the resulting order in plain English, and commit it as `chore(ledger): set next-session priority` (push on `main`).
 
 ---
 
@@ -106,7 +106,7 @@ Report every trap and loose end from steps 3–4 as a `> [!WARNING]` block. Do N
 ```
 
 ### 5. 🎯 Next Session Prompt
-Render a `> [!IMPORTANT]` block asking the owner for their next-session priority. Suggest 2-3 candidates from the top of the active ledger (P0 first), each with a one-line plain-English reason.
+Render a `> [!IMPORTANT]` block asking the owner for their next-session priority. Suggest 2-3 candidates from the top of the active ledger (P0 first), each with a one-line plain-English reason. Then ask it as a clickable question (`AskUserQuestion`) with those candidates as the options.
 
 ### 6. 🛹 Sign-Off
 End with a thematic SK8Lytz sign-off line in *italics* (e.g. *"Skates docked. Lights dimmed. See you on the next session."*).
