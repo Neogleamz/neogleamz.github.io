@@ -174,6 +174,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 - 📥 2026-12-24 · Low · from backend-hardening batch 3 scout · the PDF library is loaded but nothing calls it; remove it (dependency diet) [Files: index.html] — 📥 Logged to chore/cdn-library-tidy
 - 📥 2026-12-24 · Low · from backend-hardening batch 3 scout · the browser loads an older sanitizer version than package.json; align them with a new SRI hash (dependency gate applies) [Files: index.html, package.json] — 📥 Logged to chore/cdn-library-tidy
 - 📥 2026-12-24 · Low · from backend-hardening batch 3 map · sandbox mode points at a local address the policy does not allow; decide whether sandbox mode is still used [Files: index.html, assets/js/system-tools-module.js] — 📥 Logged to fix/nexuz-backup-and-webhook-ui
+- 📥 2026-12-24 · Med · from /wind-down workspace sync · branch `chore/wip-2026-12-24-rules` holds 2 workflow edits from backend-hardening Batch 3 (/bucketlist walkthrough tips for Live Server reloads and policy probes, the fix-description wording trap in the public-wording check; /ship-it rebuild recipe version re-stamp exception); it ships via /ship-it [Files: .claude/commands/bucketlist.md, .claude/commands/ship-it.md] — ✅ Fixed (19c8565; shipped via /ship-it on 2026-12-24 with the diff-review refinements)
 
 ### Target: `main`
 **Epic: Workflow & Rules Overhaul (branch `chore/workflow-overhaul`)**
