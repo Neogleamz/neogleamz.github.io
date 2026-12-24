@@ -1,9 +1,12 @@
 # SK8Lytz Application Changelog
 
-## [Unreleased]
+## [1.6.6] - 2026-12-24
+
+### ✨ Features & Bug Fixes
+- `chore/backend-security-hardening` (Batch 5 fix) : **Label Print Document Escaping** — The label designer's print routine now escapes product names, SKUs, barcodes and template text and coerces layout numbers and style keywords before writing the print document, so stored text always prints as plain text. A golden-master test proves normal labels print byte for byte as before; only unusual stored data differs (a `&` is written as an entity, a missing font size prints at 10pt). Shipped in `b6fb551`; merged in `357226b`.
 
 ### 🧹 Chores & Cleanup
-- `chore/backend-security-hardening` (progress: Batch 3 of 5 — pass in `a33e44a`) : **Backend Security Hardening** — Pass 3 first Content-Security-Policy step: the policy now blocks plug-in content, base-address changes and off-site form posts, the script-eval allowance was removed after a browser sweep of every pinned library, and unused connection hosts were dropped. A new policy test pins the policy against the scripts and fetch origins the app uses. Verified: 1279/1279 tests, ESLint 0, XSS unchanged. No deploys, no SQL. Batches 4–5 remain open.
+- `chore/backend-security-hardening` (complete — Batches 3–5 in this release, passes in `a33e44a` and `357226b`) : **Backend Security Hardening** — Content-Security-Policy finished. Pass 3: the policy blocks plug-in content, base-address changes and off-site form posts; the script-eval allowance was removed after a browser sweep of every pinned library; unused connection hosts dropped. Pass 4: `index.html` has no inline `<script>` blocks — the theme boot, core app, TIPZ board, tab scroll arrows and EDITZ helpers moved byte-for-byte into `assets/js` files at the same load slots, the policy tag now covers every script, and the Force Sync Enter key runs through the event delegator. Pass 5: `script-src` no longer allows inline code at all; inline hover handlers became scoped CSS `:hover` classes with identical colours and the snapshot dashboard divider uses a delegator token. Policy tests pin zero inline scripts, zero inline handlers, no hashes or nonces and the script load order. Verified: 1365/1365 tests, ESLint 0, XSS unchanged, browser sweep with 0 violations on the live site. No SQL, no deploys. Local Live Server auto-reload no longer works on port 5500 (refresh by hand). Remaining follow-ups moved to `chore/backend-security-followups` and `chore/csp-tightening`.
 
 ## [1.6.5] - 2026-12-24
 
