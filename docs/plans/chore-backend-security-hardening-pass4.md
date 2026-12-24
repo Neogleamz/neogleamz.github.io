@@ -295,7 +295,7 @@ Build and validation findings:
 - Naming-scanner baseline metadata (total and per-rule counts, about 100 stale fingerprints) is out of date; 3 moved fingerprints were added by hand → 📥 Logged to chore/docs-and-audit-baseline-hygiene
 - `tests/csp-policy.test.js` header described only Batch 3 → ✅ Fixed (this batch's code commit)
 - Unused-ID warning in the production module → 🚫 No task: by design (documented permanent exception in the naming-scanner task)
-- Test output prints a sanitizer-fallback warning many times → 📥 Logged to Inbox
+- Test output prints a sanitizer-fallback warning many times → 📌 Tracked in chore/lint-and-test-hygiene (existing sanitizer-fallback warning token)
 - Banned ternary fallback in the QA dashboard → 📌 Tracked in chore/security-debt-b8
 - Close-button labels in some modals are upper-case "CLOSE" or "CLOSE DASHBOARD" → 📥 Logged to Inbox
 - The NEXUZ tab's internal name "nexl" should be listed as an alias in the Master Reference → ✅ Fixed (this batch's ledger commit)
