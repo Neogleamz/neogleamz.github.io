@@ -550,11 +550,103 @@
         return j;
     }
 
+    // ---------------------------------------------------------------------------------
+    // Label-cost aging (recurrence guard, plan feat-label-cost-source-2.md section 6).
+    // Derived from the memoized journal only: no query, no column. The date shown is the ORDER date of
+    // the newest order with a label cost, not the day the cost was entered (nothing stores that day).
+    // It ignores the dialog's filters on purpose: the guard is about the system, not the current view.
+    // ---------------------------------------------------------------------------------
+
+    const agingMemo = new WeakMap();
+    const AGING_CLEAR = Object.freeze({ state: 'clear', lastDate: '', missingSince: 0, missingTotal: 0 });
+
+    /**
+     * @returns {{state: 'clear'|'never'|'lapsed'|'gaps', lastDate: string, missingSince: number, missingTotal: number}}
+     * lastDate is the YYYY-MM-DD order date of the newest order whose postage is Recorded ('' if none);
+     * missingTotal counts every `nolabel` order; missingSince those dated strictly after lastDate.
+     */
+    function labelCostAging(j) {
+        if (!j || !Array.isArray(j.orders)) return AGING_CLEAR;
+        const hit = agingMemo.get(j);
+        if (hit) return hit;
+        let lastKey = 0; let lastDate = '';
+        const missingKeys = [];
+        j.orders.forEach(function (o) {
+            if (o.basis && o.basis.postage === 'Recorded' && o.dateKey > lastKey) { lastKey = o.dateKey; lastDate = o.date; }
+            if (Array.isArray(o.flags) && o.flags.indexOf('nolabel') !== -1) missingKeys.push(o.dateKey);
+        });
+        const missingTotal = missingKeys.length;
+        const missingSince = missingKeys.filter(function (k) { return k > lastKey; }).length;
+        let state = 'gaps';
+        if (missingTotal === 0) state = 'clear';
+        else if (lastKey === 0) state = 'never';
+        else if (missingSince > 0) state = 'lapsed';
+        const out = Object.freeze({ state: state, lastDate: lastDate, missingSince: missingSince, missingTotal: missingTotal });
+        agingMemo.set(j, out);
+        return out;
+    }
+
+    const NOLABEL_SENTENCE = 'Postage is missing, so net is overstated';
+
+    /** Red Flagz `nolabel` subtext: the original sentence plus the aging sentence (fixed templates). */
+    function nolabelSubtext(aging) {
+        if (!aging) return NOLABEL_SENTENCE;
+        if (aging.state === 'never') return NOLABEL_SENTENCE + '. No order has a label cost on file yet.';
+        if (aging.state === 'lapsed') {
+            return NOLABEL_SENTENCE + '. Newest order with a label cost: ' + aging.lastDate + '. ' + aging.missingSince +
+                (aging.missingSince === 1 ? ' shipped order since has none.' : ' shipped orders since have none.');
+        }
+        if (aging.state === 'gaps') return NOLABEL_SENTENCE + '. Newest order with a label cost: ' + aging.lastDate + '.';
+        return NOLABEL_SENTENCE;
+    }
+
+    const LABEL_CHECK_ERROR_TITLE = 'The label-cost check could not run. Open PROFIT FORENSICZ for details.';
+
+    /**
+     * STATZ hub passive line (#statStatzLabelRow / #statStatzLabelNote). Hidden while loading and while
+     * nothing has lapsed; shown for 'lapsed' / 'never'; shows "Check unavailable" when the build failed.
+     * textContent and a fixed-template title only. Null-safe when the elements are absent.
+     */
+    function paintLabelCostAging(j, errorMessage) {
+        const row = window.document.getElementById('statStatzLabelRow');
+        const note = window.document.getElementById('statStatzLabelNote');
+        if (!row || !note) return;
+        if (errorMessage) {
+            note.textContent = 'Check unavailable';
+            row.setAttribute('title', LABEL_CHECK_ERROR_TITLE);
+            row.style.display = '';
+            return;
+        }
+        const a = labelCostAging(j);
+        if (a.state === 'lapsed') {
+            note.textContent = a.missingSince + ' missing since ' + a.lastDate;
+            row.setAttribute('title', 'Newest order with a label cost: ' + a.lastDate + ' (order date, not the day the cost was entered). ' +
+                a.missingSince + (a.missingSince === 1 ? ' shipped order since has none.' : ' shipped orders since have none.'));
+        } else if (a.state === 'never') {
+            note.textContent = 'None on file';
+            row.setAttribute('title', 'No order has a label cost on file yet. ' + a.missingTotal +
+                (a.missingTotal === 1 ? ' shipped order has none.' : ' shipped orders have none.'));
+        } else {
+            row.style.display = 'none';
+            row.removeAttribute('title');
+            return;
+        }
+        row.style.display = '';
+    }
+
     let idleHandle = null;
     let idleIsTimeout = false;
     function scheduleIdleBuild() {
         cancelIdleBuild();
-        const run = function () { idleHandle = null; try { getJournal(); } catch (e) { log('idle build failed: ' + (e && e.message), true); } };
+        const run = function () {
+            idleHandle = null;
+            try {
+                paintLabelCostAging(getJournal(), '');
+            } catch (e) {
+                log('idle build failed: ' + (e && e.message), true);
+                try { paintLabelCostAging(null, (e && e.message) || 'unknown error'); } catch (_e) { /* painter is best effort */ }
+            }
+        };
         if (typeof window.requestIdleCallback === 'function') {
             idleIsTimeout = false;
             idleHandle = window.requestIdleCallback(run, { timeout: 2000 });
@@ -911,7 +1003,10 @@
         const sub = {
             lost: fmtCents(view.flagSub.lost) + ' net across these orders',
             noreconcile: 'Engine and journal differ by ' + fmtSigned(view.flagSub.noreconcile),
-            nolabel: 'Postage is missing, so net is overstated',
+            nolabel: (function () {
+                // Aging is all-time (ignores this dialog's filters); fall back to the original sentence.
+                try { return nolabelSubtext(labelCostAging(journal)); } catch (_e) { return NOLABEL_SENTENCE; }
+            })(),
             feesest: fmtCents(view.flagSub.feesest) + ' estimated, not read from payouts'
         };
         let any = false;
@@ -1769,6 +1864,9 @@
         CSV_HEADER: CSV_HEADER,
         postageSourceKey: postageSourceKey,
         postageSourceText: postageSourceText,
+        labelCostAging: labelCostAging,
+        nolabelSubtext: nolabelSubtext,
+        paintLabelCostAging: paintLabelCostAging,
         lastBuildMs: function () { return lastBuildMs; }
     };
 })();

@@ -1938,11 +1938,19 @@ window.normalizeBillingCharges = function(rows, headers) {
  * row) and handed one per ledger row in `id` order; extra labels are pooled into the FIRST row and
  * rows left without a label are set to 0 so a stale value cannot double count (plan F-A). Both
  * sorts make the plan identical for any CSV or ledger row order, so a re-import is a no-op.
- * `sourceStampIds` lists only the rows that receive a cost > 0: zeroed siblings never carry a
- * source (plan F-B). Batch 1 does not write any source; Batch 2 stamps `billing_csv` on these ids.
+ * Postage source (Batch 2, plan feat-label-cost-source-2.md section 3.7):
+ * - A row that receives a cost > 0 gets `billing_csv`; `sourceStampIds` lists exactly those ids.
+ * - A zeroed sibling whose old source is `label_tag` or `billing_csv` is cleared to null (the cost
+ *   went, so its source goes too: plan F-B); any other old source (null, `not_required`) is kept.
+ * - An order holding a cost > 0 whose source is `manual`, `etsy_statement` or any unrecognised value
+ *   is skipped WHOLE (never partially) and reported in `protectedSkipped` (owner Q-B2-2); it is not
+ *   counted in `matchedOrders` / `totalCents`. Legacy null, `label_tag`, `billing_csv` and
+ *   `not_required` orders are overwritten (the CSV is the authority); `notRequiredOverridden`
+ *   counts the "no label needed" rows that now receive a cost.
+ * - `unchangedCount` counts a row only when both its cost and its source are unchanged.
  * @param {{charges: Array, rejected?: Array, skippedNoOrder?: Array}} normalized - from normalizeBillingCharges.
- * @param {Array<{id: string, order_id: string, actual_shipping_cost: (number|null)}>} ledgerRows
- * @returns {{updates: Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number}>, rejected: Array, skippedNoOrder: Array, unmatchedInLedger: Array<{orderId: string, cents: number, labels: number}>, sourceStampIds: string[], matchedOrders: number, totalCents: number, unchangedCount: number}}
+ * @param {Array<{id: string, order_id: string, actual_shipping_cost: (number|null), postage_source: (string|null)}>} ledgerRows
+ * @returns {{updates: Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number, postage_source: (string|null), old_postage_source: (string|null)}>, rejected: Array, skippedNoOrder: Array, unmatchedInLedger: Array<{orderId: string, cents: number, labels: number}>, protectedSkipped: Array<{orderId: string, cents: number, source: string}>, sourceStampIds: string[], notRequiredOverridden: number, matchedOrders: number, totalCents: number, unchangedCount: number}}
  */
 window.buildBillingImportPlan = function(normalized, ledgerRows) {
     const q2 = window.quantizeEngineMoney;
@@ -1964,8 +1972,17 @@ window.buildBillingImportPlan = function(normalized, ledgerRows) {
     const updates = [];
     const sourceStampIds = [];
     const unmatchedInLedger = [];
+    const protectedSkipped = [];
+    let notRequiredOverridden = 0;
     let totalCents = 0;
     let unchangedCount = 0;
+    const OVERWRITABLE_SOURCES = ['label_tag', 'billing_csv', 'not_required']; // plus null (legacy)
+    const oldSourceOf = (lr) => (lr.postage_source === undefined || lr.postage_source === null) ? null : lr.postage_source;
+    const isProtected = (lr) => {
+        const src = oldSourceOf(lr);
+        return src !== null && !OVERWRITABLE_SOURCES.includes(src) &&
+            Math.round(q2(lr.actual_shipping_cost) * 100) > 0;
+    };
     const orderIds = Array.from(costQueue.keys()).sort((a, b) => (a.length - b.length) || (a < b ? -1 : (a > b ? 1 : 0)));
     orderIds.forEach(orderId => {
         const queue = costQueue.get(orderId);
@@ -1978,14 +1995,35 @@ window.buildBillingImportPlan = function(normalized, ledgerRows) {
             unmatchedInLedger.push({ orderId, cents: orderCents, labels: queue.length });
             return;
         }
+        // Whole-order skip: a hand-entered or statement postage is never overwritten or split.
+        const guard = rows.find(isProtected);
+        if (guard) {
+            protectedSkipped.push({ orderId, cents: orderCents, source: String(oldSourceOf(guard)) });
+            return;
+        }
         const rowCents = rows.map((_r, i) => (i < queue.length ? queue[i].cents : 0));
         for (let k = rows.length; k < queue.length; k++) rowCents[0] += queue[k].cents; // pool extras into the first row
         rows.forEach((lr, i) => {
             const oldCost = q2(lr.actual_shipping_cost);
             const newCost = q2(rowCents[i] / 100);
-            if (newCost === oldCost) unchangedCount++;
-            if (rowCents[i] > 0) sourceStampIds.push(lr.id);
-            updates.push({ id: lr.id, order_id: lr.order_id, actual_shipping_cost: newCost, old_shipping_cost: oldCost });
+            const oldSource = oldSourceOf(lr);
+            let newSource = oldSource;
+            if (rowCents[i] > 0) {
+                newSource = 'billing_csv';
+                sourceStampIds.push(lr.id);
+                if (oldSource === 'not_required') notRequiredOverridden++;
+            } else if (oldSource === 'label_tag' || oldSource === 'billing_csv') {
+                newSource = null;
+            }
+            if (newCost === oldCost && newSource === oldSource) unchangedCount++;
+            updates.push({
+                id: lr.id,
+                order_id: lr.order_id,
+                actual_shipping_cost: newCost,
+                old_shipping_cost: oldCost,
+                postage_source: newSource,
+                old_postage_source: oldSource
+            });
         });
         totalCents += orderCents;
     });
@@ -1994,8 +2032,10 @@ window.buildBillingImportPlan = function(normalized, ledgerRows) {
         rejected: (normalized && normalized.rejected) || [],
         skippedNoOrder: (normalized && normalized.skippedNoOrder) || [],
         unmatchedInLedger,
+        protectedSkipped,
         sourceStampIds,
-        matchedOrders: orderIds.length - unmatchedInLedger.length,
+        notRequiredOverridden,
+        matchedOrders: orderIds.length - unmatchedInLedger.length - protectedSkipped.length,
         totalCents,
         unchangedCount
     };
@@ -2005,7 +2045,8 @@ window.buildBillingImportPlan = function(normalized, ledgerRows) {
  * Loads the ledger rows the importer may touch: order ids are de-duplicated, re-validated against
  * /^#\d+$/, sent in chunks (default 100 per request, no URL-length risk) and every chunk is keyset
  * paged on `id` (no 1,000-row cap). Any page error returns `{ data: null, error }`, never a partial set.
- * Selects only columns that exist today (no postage_source before migration 20261224010000).
+ * Selects postage_source too (migration 20261224010000 is applied) so the plan can protect
+ * hand-entered / statement postage and record the old source in the rollback CSV.
  * @param {Object} client - Supabase client.
  * @param {string[]} orderIds
  * @param {{chunkSize?: number, pageSize?: number}} [opts]
@@ -2020,7 +2061,7 @@ window.fetchBillingLedgerRows = async function(client, orderIds, opts = {}) {
     for (let i = 0; i < ids.length; i += chunkSize) {
         const chunk = ids.slice(i, i + chunkSize);
         const res = await window.fetchAllRowsByKeyset((afterKey, size) => {
-            let q = client.from('sales_ledger').select('id, order_id, actual_shipping_cost').in('order_id', chunk);
+            let q = client.from('sales_ledger').select('id, order_id, actual_shipping_cost, postage_source').in('order_id', chunk);
             if (afterKey !== null) q = q.gt('id', afterKey);
             return q.order('id', { ascending: true }).limit(size);
         }, { pageSize, maxPages: 1000, key: 'id' });
@@ -2032,8 +2073,10 @@ window.fetchBillingLedgerRows = async function(client, orderIds, opts = {}) {
 
 /**
  * Rollback CSV for a Billing import (downloaded before the first write): id, order_id, old and new
- * cost. Text cells starting with = + - @ (or full-width), tab or CR get a leading quote; no hash columns.
- * @param {Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number}>} updates
+ * cost, then old and new postage source (appended, so the first four column positions never move;
+ * an empty source cell means NULL). Text cells starting with = + - @ (or full-width), tab or CR get
+ * a leading quote; no hash columns.
+ * @param {Array<{id: string, order_id: string, actual_shipping_cost: number, old_shipping_cost: number, postage_source: (string|null), old_postage_source: (string|null)}>} updates
  * @returns {string} CRLF-separated CSV text.
  */
 window.buildBillingRollbackCsv = function(updates) {
@@ -2043,9 +2086,12 @@ window.buildBillingRollbackCsv = function(updates) {
         return '"' + guarded.replace(/"/g, '""') + '"';
     };
     const money = (v) => window.quantizeEngineMoney(v).toFixed(2);
-    const lines = ['"id","order_id","old_actual_shipping_cost","new_actual_shipping_cost"'];
+    const lines = ['"id","order_id","old_actual_shipping_cost","new_actual_shipping_cost","old_postage_source","new_postage_source"'];
     (Array.isArray(updates) ? updates : []).forEach(u => {
-        lines.push([text(u.id), text(u.order_id), money(u.old_shipping_cost), money(u.actual_shipping_cost)].join(','));
+        lines.push([
+            text(u.id), text(u.order_id), money(u.old_shipping_cost), money(u.actual_shipping_cost),
+            text(u.old_postage_source), text(u.postage_source)
+        ].join(','));
     });
     return lines.join('\r\n');
 };
