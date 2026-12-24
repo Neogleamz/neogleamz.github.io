@@ -1,6 +1,6 @@
 # SK8Lytz Application Changelog
 
-## [Unreleased]
+## [1.6.5] - 2026-12-24
 
 ### ✨ Features & Bug Fixes
 - `fix/orderz-live-sync-followups` : **ORDERZ Live-Sync Follow-ups** — Closed the gaps left in the live-update path after `fix/orderz-missing-latest-orders`: task and work-order DELETE misses now refetch (dead refetch names removed); task comment and activity realtime events land in the right caches; a failed ORDERZ load shows a fixed-text "couldn't load" state on the `#liveSyncStatus` label and keeps the last table with one notice; queued renders and timers are discarded on sign-out. Shipped in `bdcf850`; merged to main in `1e60ed0`. Verified: 745/745 tests.
@@ -9,7 +9,7 @@
 ### 🧹 Chores & Cleanup
 - `chore/label-cost-review-followups` : **Label-Cost Box Review Follow-ups** — Review fixes to the label-cost box: a partly failed save now logs the before-values to the session System Log; "were refreshed" wording appears only when the refresh succeeded; protection is source-based (Billing CSV and Etsy statement rows stay locked even at $0); zero-cost sibling markers are cleared on save; six design-doc and xss-audit comment lines renamed to the hyphenated command names. Shipped in `b585e22`; merged to main in `1e60ed0`. Verified: 745/745 tests.
 - `chore/workflow-overhaul` : **Workflow & Rules Overhaul** — Fixed the invalid headers on 36 workflow files so trigger phrases and model hints load; rewrote CLAUDE.md with the owner's pipeline, the HYBRID database/deploy rule, the no-orphaned-findings rule and plugin precedence; rebuilt /ship-it, /bucketlist, /release, /wind-down, /idea-intake and /whiteboard; added the follow-up audit, workflow config test, commit guards and the repo-root/nul guard hook; project settings pre-approve routine pipeline commands and block db push, force push and .env reads. Shipped in `2fe3d85` (9 commits); verified 1114/1114 tests, ESLint 0, XSS 0 blocking.
-- `chore/backend-security-hardening` (progress: Batch 1 of 5 — logged to Unreleased, pass 1 in `fe4053a`) : **Backend Security Hardening** — Pass 1 server-side lockdown: exact-match origin allowlist on both edge functions (no wildcard), fail-closed replay audit row, and anonymous read/insert policies on telemetry tables closed. Deployed `shopify-webhook` v56 and `shopify-force-sync` v16; manual tests passed (Force Sync both origins, webhook replay, catalog sync, mobile telemetry). Batches 2–5 remain open.
+- `chore/backend-security-hardening` (progress: Batches 1–2 of 5 — passes in `fe4053a` and `8fb31b5`) : **Backend Security Hardening** — Pass 1 server-side lockdown: exact-match origin allowlist on both edge functions (no wildcard), fail-closed replay audit row, and anonymous read/insert policies on telemetry tables closed. Deployed `shopify-webhook` v56 and `shopify-force-sync` v16; manual tests passed (Force Sync both origins, webhook replay, catalog sync, mobile telemetry). Pass 2 database hardening: the database functions that run with full rights lost logged-out access or gained caller, leader and ownership checks, the scene counters change only public scenes, logged-out telemetry over 16 KB is refused, and every such function now has a fixed search path; the Hub backup export is now admin-only. No edge-function deploy. Batches 3–5 remain open.
 
 ## [1.6.4] - 2026-12-23
 
