@@ -108,6 +108,9 @@
         no_active_line: 'Every line on this order is cancelled, returned or exchanged, so there is nothing to attach a label cost to.',
         no_rows: 'This order was not found in the ledger. Reload and try again.',
         stale: 'This order changed while you were working (probably a new update from Shopify). The numbers were refreshed. Check them and try again.',
+        stale_unrefreshed: 'This order changed while you were working (probably a new update from Shopify). The numbers on screen may be out of date. Close this panel and open the order again to see the latest, then try again.',
+        partial_refreshed: 'The numbers on screen were refreshed. Check the order, then save again.',
+        partial_unrefreshed: 'The numbers on screen may be out of date. Close this panel and open the order again, check it, then save again.',
         offline: 'You appear to be offline.',
         unavailable: 'Saving is not available on this page.',
         noop: 'Nothing to change.',
@@ -1770,13 +1773,40 @@
         });
     }
 
+    /** Log-safe token: a short id-like string, else '?' (no markup or free text can reach the log). */
+    function labelLogToken(v) {
+        const s = (v === null || v === undefined) ? '' : String(v);
+        return /^[A-Za-z0-9_-]{1,64}$/.test(s) ? s : '?';
+    }
+    const LABEL_AUDIT_MAX_ROWS = 50;
+
+    /**
+     * Audit trail for a save that wrote rows (saved, or partial): one System Log line with every planned
+     * row's before-value (row id, old cost, allowlisted old source key) and whether it was written, so a
+     * cleared row can be put back while the page stays open. Ids, numbers and fixed keys only. Never throws.
+     */
+    function logLabelBeforeValues(orderId, plan, written, total, complete) {
+        try {
+            const ups = (plan && Array.isArray(plan.updates)) ? plan.updates : [];
+            const parts = ups.slice(0, LABEL_AUDIT_MAX_ROWS).map(function (u, i) {
+                const oc = (u.oldCost === null || u.oldCost === undefined) ? 'null'
+                    : (isFinite(Number(u.oldCost)) ? fmtCents(toCents(u.oldCost)) : '?');
+                return labelLogToken(u.id) + ' was ' + oc + ' [' + postageSourceKey(u.oldSource) + '] ' + (i < written ? 'written' : 'NOT written');
+            });
+            if (ups.length > LABEL_AUDIT_MAX_ROWS) parts.push('(+' + (ups.length - LABEL_AUDIT_MAX_ROWS) + ' more not listed)');
+            log('label cost before-values, order ' + orderId + ' (' + (complete ? 'saved' : 'partial') + ', ' + written + ' of ' + total + ' rows written): ' +
+                parts.join('; '), !complete);
+        } catch (_e) { /* the audit line is best effort; it must never break the save flow */ }
+    }
+
     function finishLabelSave(orderId, kind, pre, outcome) {
         let tone = 'warn';
         let text;
         let changed = true;
         if (outcome.kind === 'saved') {
             const plan = outcome.plan;
-            const cleared = plan.updates.length - 1;
+            // Only siblings that held a cost count as "cleared"; zero-cost marker clears are in the audit log only.
+            const cleared = plan.updates.slice(0, -1).filter(u => Math.round(Number(u.oldCost || 0) * 100) !== 0).length;
             tone = 'ok';
             text = kind === 'set'
                 ? 'Saved. Label cost is now ' + fmtCents(plan.confirm.newTotalCents) + ' (entered by hand). Before: ' + fmtCents(plan.confirm.oldTotalCents) + '.'
@@ -1790,17 +1820,20 @@
             log('label cost saved: order ' + orderId + ' ' + fmtCents(plan.confirm.oldTotalCents) + ' [' + (plan.confirm.oldSourceKeys.join('+') || 'none') + '] -> ' +
                 fmtCents(plan.confirm.newTotalCents) + ' [' + (kind === 'set' ? 'manual' : 'not_required') + '], ' + plan.updates.length + ' row(s) written');
         } else if (outcome.kind === 'stale') {
-            text = LABEL_MSG.stale;
+            text = outcome.refreshed ? LABEL_MSG.stale : LABEL_MSG.stale_unrefreshed;
         } else if (outcome.kind === 'partial') {
-            text = 'Part of the change was saved (' + outcome.written + ' of ' + outcome.total + ' lines). The numbers on screen were refreshed. Check the order, then save again.';
+            text = 'Part of the change was saved (' + outcome.written + ' of ' + outcome.total + ' lines). ' +
+                (outcome.refreshed ? LABEL_MSG.partial_refreshed : LABEL_MSG.partial_unrefreshed);
         } else {
             changed = false;
             text = 'Could not save. Nothing was changed. The label cost on file is still ' + fmtCents(pre.confirm.oldTotalCents) + '.';
         }
         if (outcome.kind !== 'saved') {
-            const detail = outcome.error && outcome.error.message ? String(outcome.error.message) : outcome.kind;
+            // The System Log gets the DB error code only (never the DB message text); full detail stays in the console.
+            const code = outcome.error && outcome.error.code !== undefined && outcome.error.code !== null && outcome.error.code !== ''
+                ? 'error code ' + labelLogToken(outcome.error.code) : 'no code';
             console.error('[PROFIT FORENSICZ] label cost save did not complete (' + outcome.kind + ')', outcome.error || '');
-            log('label cost save for order ' + orderId + ' did not complete (' + outcome.kind + '): ' + detail, true);
+            log('label cost save for order ' + orderId + ' did not complete (' + outcome.kind + '): ' + code, true);
         }
         labelNote = { orderId: orderId, tone: tone, text: text };
         if (changed) repaintAfterLabelSave();
@@ -1851,10 +1884,12 @@
                 throw new Error('Not saved');
             }
             const res = await window.commitOrderPostagePlan(client, plan);
+            // Audit first, before anything else can throw (the later refresh/repaint must not lose it).
+            if (res && res.written > 0) logLabelBeforeValues(orderId, plan, res.written, res.total, !!res.ok);
             if (!res || !res.ok) {
                 const written = res ? res.written : 0;
                 outcome = written > 0
-                    ? { kind: 'partial', written: written, total: res.total, error: res.error }
+                    ? { kind: 'partial', written: written, total: res.total, error: res.error, plan: plan }
                     : { kind: res && res.conflict ? 'stale' : 'failed', error: res ? res.error : null };
                 throw new Error('Not saved');
             }
@@ -1870,8 +1905,16 @@
             } catch (e) {
                 if (!outcome) outcome = { kind: 'failed', error: e }; // typed outcomes (incl. a completed save) are kept
             }
-            if ((outcome.kind === 'stale' || outcome.kind === 'partial') && typeof window.refreshSalesLedger === 'function') {
-                try { await window.refreshSalesLedger({ reason: 'label-cost' }); } catch (_e) { /* never rejects; belt and braces */ }
+            if (outcome.kind === 'stale' || outcome.kind === 'partial') {
+                // "Refreshed" is claimed only when the ledger reload reports ok === true.
+                let refreshed = false;
+                if (typeof window.refreshSalesLedger === 'function') {
+                    try {
+                        const rr = await window.refreshSalesLedger({ reason: 'label-cost' });
+                        refreshed = !!(rr && rr.ok === true);
+                    } catch (_e) { refreshed = false; /* never rejects; belt and braces */ }
+                }
+                outcome.refreshed = refreshed;
             }
         } finally {
             labelBusy = false;

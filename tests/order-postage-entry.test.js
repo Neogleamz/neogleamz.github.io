@@ -167,10 +167,49 @@ describe('buildOrderPostagePlan (target row, refusals, confirm, sibling clears)'
         });
     });
 
-    test('a billing_csv marker with cost 0 is not protected (nothing to replace)', () => {
+    test('a zero-cost billing_csv row is protected too (source-only rule, follow-up item 3)', () => {
         const p = window.buildOrderPostagePlan([prow('a', { postage_source: 'billing_csv' })], { kind: 'set', cents: 100 });
-        expect(p.refuse).toBeNull();
-        expect(p.updates[0]).toMatchObject({ id: 'a', source: 'manual', oldSource: 'billing_csv' });
+        expect(p.ok).toBe(false);
+        expect(p.refuse).toEqual({ code: 'protected_invoice' });
+        expect(p.updates).toEqual([]);
+    });
+
+    // Decision table (plan chore-label-cost-review-followups-2.md 4.4): [cost, source, refused, needsConfirm].
+    test.each([
+        [0, null, false, false], [0, 'label_tag', false, false], [0, 'manual', false, false], [0, 'not_required', false, false],
+        [0, 'billing_csv', true, false], [0, 'etsy_statement', true, false], [0, 'something_new', true, false], [0, 'MANUAL', true, false], [0, '', true, false],
+        [null, null, false, false], [null, 'billing_csv', true, false],
+        [4.55, null, false, true], [4.55, 'label_tag', false, true], [4.55, 'manual', false, true], [4.55, 'not_required', false, true],
+        [4.55, 'billing_csv', true, false], [4.55, 'etsy_statement', true, false], [4.55, 'something_new', true, false], [4.55, '', true, false]
+    ])('decision table: a row at cost %p with source %p -> refused %p, confirm %p (both actions)', (cost, src, refused, confirm) => {
+        const rows = [prow('a', { actual_shipping_cost: cost, postage_source: src })];
+        ['set', 'none'].forEach((kind) => {
+            const p = window.buildOrderPostagePlan(rows, kind === 'set' ? { kind, cents: 100 } : { kind });
+            if (refused) {
+                expect(p.refuse).toEqual({ code: 'protected_invoice' });
+                expect(p.updates).toEqual([]);
+                expect(p.ok).toBe(false);
+                return;
+            }
+            expect(p.refuse).toBeNull();
+            if (p.noop) { expect(kind).toBe('none'); return; } // a lone not_required row at 0 is already "no label"
+            expect(p.needsConfirm).toBe(confirm);
+        });
+    });
+
+    test.each(['billing_csv', 'etsy_statement', 'zz', ''])('a zero-cost %p row on a voided, donor or sibling row refuses the whole order', (src) => {
+        const variants = [
+            [prow('t', { line_item_id: '1', isFirstRow: true }), prow('v', { line_item_id: '2', transaction_type: 'Cancelled', postage_source: src })],
+            [prow('t', { line_item_id: '1', isFirstRow: true }), prow('d', { line_item_id: '2', transaction_type: 'Pre-Ship Exchange', postage_source: src })],
+            [prow('t', { line_item_id: '1', isFirstRow: true, actual_shipping_cost: 3, postage_source: 'label_tag' }), prow('s', { line_item_id: '2', postage_source: src })]
+        ];
+        variants.forEach((rows) => {
+            ['set', 'none'].forEach((kind) => {
+                const p = window.buildOrderPostagePlan(rows, kind === 'set' ? { kind, cents: 455 } : { kind });
+                expect(p.refuse).toEqual({ code: 'protected_invoice' });
+                expect(p.updates).toEqual([]);
+            });
+        });
     });
 
     test.each([[null, 'not_recorded'], ['label_tag', 'label_tag'], ['manual', 'manual']])('a recorded cost with source %p needs a "Replace it?" confirm', (src, key) => {
@@ -191,17 +230,76 @@ describe('buildOrderPostagePlan (target row, refusals, confirm, sibling clears)'
             prow('t', { line_item_id: '1', isFirstRow: true }),
             prow('s1', { line_item_id: '2', actual_shipping_cost: 3, postage_source: 'label_tag' }),
             prow('s2', { line_item_id: '3', actual_shipping_cost: 2, postage_source: null }),
-            prow('s3', { line_item_id: '4', postage_source: 'not_required' }) // cost 0: untouched
+            prow('s3', { line_item_id: '4', postage_source: 'not_required' }) // cost 0 marker: cleared too (follow-up item 4)
         ];
         const p = window.buildOrderPostagePlan(rows, { kind: 'set', cents: 650 });
         expect(p.needsConfirm).toBe(true);
+        // The zero-cost marker does not change the confirm (no recorded money is lost by clearing it).
         expect(p.confirm).toEqual({ oldTotalCents: 500, oldSourceKeys: ['label_tag', 'not_recorded'], newTotalCents: 650 });
         expect(p.updates).toEqual([
             { id: 's1', cost: 0, source: null, oldCost: 3, oldSource: 'label_tag' },
             { id: 's2', cost: 0, source: null, oldCost: 2, oldSource: null },
+            { id: 's3', cost: 0, source: null, oldCost: 0, oldSource: 'not_required' },
             { id: 't', cost: 6.5, source: 'manual', oldCost: 0, oldSource: null }
         ]);
-        expect(totalCents(applyPlan(rows, p))).toBe(650);
+        const after = applyPlan(rows, p);
+        expect(totalCents(after)).toBe(650);
+        expect(after.some((r) => r.postage_source === 'not_required')).toBe(false);
+    });
+
+    test.each(['not_required', 'label_tag'])('"set": a zero-cost %p sibling marker is cleared in sibling position, target last, confirm unchanged', (src) => {
+        const rows = [prow('t', { line_item_id: '1', isFirstRow: true }), prow('m', { line_item_id: '2', postage_source: src })];
+        const p = window.buildOrderPostagePlan(rows, { kind: 'set', cents: 455 });
+        expect(p.needsConfirm).toBe(false);
+        expect(p.confirm).toEqual({ oldTotalCents: 0, oldSourceKeys: [], newTotalCents: 455 });
+        expect(p.updates).toEqual([
+            { id: 'm', cost: 0, source: null, oldCost: 0, oldSource: src },
+            { id: 't', cost: 4.55, source: 'manual', oldCost: 0, oldSource: null }
+        ]);
+        const after = applyPlan(rows, p);
+        expect(totalCents(after)).toBe(455);
+        expect(after.some((r) => r.postage_source === 'not_required' || (r.postage_source === 'label_tag' && totalCents([r]) === 0))).toBe(false);
+    });
+
+    test('a marker row with a NULL raw cost is carried as oldCost null (IS NULL compare)', () => {
+        const rows = [prow('t', { line_item_id: '1', isFirstRow: true }), prow('m', { line_item_id: '2', actual_shipping_cost: null, postage_source: 'label_tag' })];
+        const p = window.buildOrderPostagePlan(rows, { kind: 'set', cents: 100 });
+        expect(p.updates[0]).toEqual({ id: 'm', cost: 0, source: null, oldCost: null, oldSource: 'label_tag' });
+    });
+
+    test('"none": a zero-cost label_tag sibling is cleared; a zero-cost not_required sibling is left alone', () => {
+        const rows = [
+            prow('t', { line_item_id: '1', isFirstRow: true }),
+            prow('lt', { line_item_id: '2', postage_source: 'label_tag' }),
+            prow('nr', { line_item_id: '3', postage_source: 'not_required' })
+        ];
+        const p = window.buildOrderPostagePlan(rows, { kind: 'none' });
+        expect(p.noop).toBe(false);
+        expect(p.needsConfirm).toBe(false);
+        expect(p.updates).toEqual([
+            { id: 'lt', cost: 0, source: null, oldCost: 0, oldSource: 'label_tag' },
+            { id: 't', cost: 0, source: 'not_required', oldCost: 0, oldSource: null }
+        ]);
+        // Same order without the label_tag marker stays "Nothing to change" (the existing noop case).
+        expect(window.buildOrderPostagePlan([rows[0], rows[2]], { kind: 'none' }).noop).toBe(true);
+    });
+
+    test('"set" noop: same manual cost + a sibling marker is NOT noop and asks no confirm; without the marker it is noop', () => {
+        const t = prow('t', { line_item_id: '1', isFirstRow: true, actual_shipping_cost: 4.55, postage_source: 'manual' });
+        ['not_required', 'label_tag'].forEach((src) => {
+            const p = window.buildOrderPostagePlan([t, prow('m', { line_item_id: '2', postage_source: src })], { kind: 'set', cents: 455 });
+            expect(p.noop).toBe(false);
+            expect(p.needsConfirm).toBe(false);
+            expect(p.updates).toEqual([
+                { id: 'm', cost: 0, source: null, oldCost: 0, oldSource: src },
+                { id: 't', cost: 4.55, source: 'manual', oldCost: 4.55, oldSource: 'manual' }
+            ]);
+        });
+        const q = window.buildOrderPostagePlan([t, prow('m', { line_item_id: '2' })], { kind: 'set', cents: 455 });
+        expect(q.noop).toBe(true);
+        expect(q.updates).toEqual([]);
+        // A different amount on the manual target still asks "Replace it?".
+        expect(window.buildOrderPostagePlan([t, prow('m', { line_item_id: '2', postage_source: 'label_tag' })], { kind: 'set', cents: 500 }).needsConfirm).toBe(true);
     });
 
     test('"No label was needed" over a cost: confirm, every cost cleared, marker on the target, total 0', () => {
@@ -249,19 +347,31 @@ describe('buildOrderPostagePlan (target row, refusals, confirm, sibling clears)'
         const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
         const TYPES = ['Standard', 'Standard', 'Gift', 'Warranty', 'Exchange Replacement', 'Cancelled', 'IGNORE', 'Pre-Ship Exchange', 'Post-Ship Exchange'];
         const SOURCES = [null, null, 'label_tag', 'manual', 'not_required'];
+        const PROTECTED = ['billing_csv', 'etsy_statement', 'zz'];
+        const REPLACEABLE = new Set([null, 'label_tag', 'manual', 'not_required']);
         let planned = 0;
-        for (let n = 0; n < 400; n++) {
+        let protectedSeen = 0;
+        for (let n = 0; n < 600; n++) {
             const count = 1 + Math.floor(rnd() * 5);
             const rows = [];
             for (let k = 0; k < count; k++) {
                 rows.push(prow('r' + n + '-' + k, {
                     line_item_id: rnd() < 0.3 ? null : String(Math.floor(rnd() * 200)),
                     transaction_type: pick(TYPES), isFirstRow: rnd() < 0.3,
-                    actual_shipping_cost: rnd() < 0.5 ? 0 : Math.floor(rnd() * 2000) / 100, postage_source: pick(SOURCES)
+                    actual_shipping_cost: rnd() < 0.5 ? 0 : Math.floor(rnd() * 2000) / 100,
+                    postage_source: rnd() < 0.08 ? pick(PROTECTED) : pick(SOURCES)
                 }));
             }
             const cents = 1 + Math.floor(rnd() * 50000);
             const p = window.buildOrderPostagePlan(rows, { kind: 'set', cents });
+            const anyProtected = rows.some((r) => !REPLACEABLE.has(r.postage_source));
+            if (anyProtected) {
+                protectedSeen++;
+                expect(p.refuse).toEqual({ code: 'protected_invoice' });
+                expect(p.updates).toEqual([]);
+                expect(window.buildOrderPostagePlan(rows, { kind: 'none' }).refuse).toEqual({ code: 'protected_invoice' });
+                continue;
+            }
             if (p.refuse) { expect(p.refuse.code).toBe('no_active_line'); continue; }
             planned++;
             p.updates.forEach((u) => expect(['manual', 'not_required', null]).toContain(u.source));
@@ -269,12 +379,16 @@ describe('buildOrderPostagePlan (target row, refusals, confirm, sibling clears)'
             const after = applyPlan(rows, p);
             expect(after.filter((r) => Math.round(Number(r.actual_shipping_cost) * 100) !== 0)).toHaveLength(1);
             expect(totalCents(after)).toBe(cents);
+            // Item 4: no stale "no label" marker or zero-cost tag marker survives a "set" save.
+            expect(after.some((r) => r.postage_source === 'not_required')).toBe(false);
+            expect(after.some((r) => r.postage_source === 'label_tag' && Math.round(Number(r.actual_shipping_cost || 0) * 100) === 0)).toBe(false);
             const target = after.find((r) => r.id === p.targetId);
             expect(['Cancelled', 'IGNORE', 'Partial Refund', 'Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange']).not.toContain(target.transaction_type);
             const none = window.buildOrderPostagePlan(rows, { kind: 'none' });
             if (!none.noop) expect(totalCents(applyPlan(rows, none))).toBe(0);
         }
         expect(planned).toBeGreaterThan(200);
+        expect(protectedSeen).toBeGreaterThan(20);
     });
 });
 
@@ -346,6 +460,22 @@ describe('commitOrderPostagePlan (compare-and-set per row, stop on first failure
         expect(window.salesDB).toEqual(rows());
     });
 
+    test.each(['not_required', 'label_tag'])('a zero-cost %p marker clear is a compare-and-set write; 0 rows matched is a conflict that stops the plan', async (src) => {
+        const mrows = () => [prow('t', { line_item_id: '1', isFirstRow: true }), prow('m', { line_item_id: '2', postage_source: src })];
+        window.salesDB = mrows();
+        const plan = window.buildOrderPostagePlan(mrows(), { kind: 'set', cents: 455 });
+        const c = mockClient();
+        expect(await window.commitOrderPostagePlan(c, plan)).toEqual({ ok: true, written: 2, total: 2, conflict: false, error: null });
+        expect(updatesOf(c)[0].ops).toEqual([
+            ['update', { actual_shipping_cost: 0, postage_source: null }], ['eq', 'id', 'm'], ['eq', 'actual_shipping_cost', 0], ['eq', 'postage_source', src], ['select', 'id']
+        ]);
+        window.salesDB = mrows();
+        const c2 = mockClient({ updateResults: [{ data: [], error: null }] });
+        expect(await window.commitOrderPostagePlan(c2, plan)).toEqual({ ok: false, written: 0, total: 2, conflict: true, error: null });
+        expect(updatesOf(c2)).toHaveLength(1);
+        expect(window.salesDB).toEqual(mrows());
+    });
+
     test('a source or cost outside the allowed set throws BEFORE any write', async () => {
         const bad = [
             { id: 'a', cost: 4.55, source: 'billing_csv', oldCost: 0, oldSource: null },
@@ -382,6 +512,8 @@ describe('Static guard: the engine entry block', () => {
             if (!literals.length) expect(rhs).toBe('null');
         });
         expect(code).toContain("const ENTRY_WRITABLE_SOURCES = new Set(['manual', 'not_required', null]);");
+        // Source-only protection rule (any cost, any row).
+        expect(code).toContain('const isProtected = (r) => sourceOf(r) !== null && !ENTRY_REPLACEABLE_SOURCES.has(sourceOf(r));');
         // The only update payload carries exactly the two columns.
         const payloads = code.match(/\.update\(\{[^}]*\}\)/g) || [];
         expect(payloads).toEqual(['.update({ actual_shipping_cost: u.cost, postage_source: u.source })']);
@@ -780,6 +912,231 @@ describe('ORDER X-RAY Label cost box', () => {
         expect(msg().textContent).toBe('Saving is not available on this page.');
         expect(client.calls).toHaveLength(0);
         expect(window.executeWithButtonAction).not.toHaveBeenCalled();
+    });
+
+    // ---------- follow-ups (plan chore-label-cost-review-followups-2.md section 7) ----------
+    function useClient(orderId, opts) {
+        currentOrder = orderId;
+        client = mockClient({ selectRows: () => window.salesDB.filter((r) => r.order_id === orderId).map(LIVE_PICK), ...(opts || {}) });
+        window.supabaseClient = client;
+    }
+    const logs = () => window.sysLog.mock.calls;
+    const beforeLines = () => logs().filter((c) => c[0].includes('before-values'));
+
+    test('item 1: a saved change logs every planned row\'s before-value (ids, cents, source keys); the summary line is unchanged', async () => {
+        const a = line({ order_id: '#S2', line_item_id: '1', actual_shipping_cost: 3, postage_source: 'label_tag' });
+        const b = line({ order_id: '#S2', line_item_id: '2', actual_shipping_cost: 2, postage_source: null });
+        useClient('#S2');
+        load([a, b]);
+        openOrder('#S2');
+        typeAmount('4.00');
+        await window.click_pfSaveLabelCost();
+        expect(msg().textContent).toBe('Saved. Label cost is now $4.00 (entered by hand). Before: $5.00. 1 other line was cleared so the order is counted once.');
+        const bl = beforeLines();
+        expect(bl).toHaveLength(1);
+        expect(bl[0][1]).toBe(false);
+        expect(bl[0][0]).toBe('[PROFIT FORENSICZ] label cost before-values, order #S2 (saved, 2 of 2 rows written): ' +
+            b.id + ' was $2.00 [not_recorded] written; ' + a.id + ' was $3.00 [label_tag] written');
+        const summary = logs().map((c) => c[0]).find((m) => m.includes('label cost saved'));
+        expect(summary).toBe('[PROFIT FORENSICZ] label cost saved: order #S2 $5.00 [label_tag+not_recorded] -> $4.00 [manual], 2 row(s) written');
+    });
+
+    test('item 1: a partial save logs written / NOT written per row as an error line, before the refresh (even when it rejects)', async () => {
+        const t = line({ order_id: '#Q2', line_item_id: '1', actual_shipping_cost: null });
+        const s = line({ order_id: '#Q2', line_item_id: '2', actual_shipping_cost: 2, postage_source: 'label_tag' });
+        useClient('#Q2', { updateResults: [{ data: [{ id: 'x' }], error: null }, { data: [], error: null }] });
+        load([t, s]);
+        window.refreshSalesLedger = jest.fn(async () => { throw new Error('refresh <b>secret</b>'); });
+        openOrder('#Q2');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+        const bl = beforeLines();
+        expect(bl).toHaveLength(1);
+        expect(bl[0][1]).toBe(true);
+        expect(bl[0][0]).toBe('[PROFIT FORENSICZ] label cost before-values, order #Q2 (partial, 1 of 2 rows written): ' +
+            s.id + ' was $2.00 [label_tag] written; ' + t.id + ' was null [not_recorded] NOT written');
+        expect(bl[0][0]).not.toContain('4.55');
+        expect(msg().textContent).toBe('Part of the change was saved (1 of 2 lines). The numbers on screen may be out of date. Close this panel and open the order again, check it, then save again.');
+        expect(dlg().innerHTML).not.toContain('secret');
+    });
+
+    test('item 1: log hygiene - a markup row id becomes "?", the DB error is reduced to its code', async () => {
+        const t = line({ order_id: '#HY', line_item_id: '1' });
+        const s = line({ order_id: '#HY', line_item_id: '2', id: 'a<img src=x onerror=1>', actual_shipping_cost: 2, postage_source: 'manual' });
+        useClient('#HY');
+        load([t, s]);
+        openOrder('#HY');
+        typeAmount('7.77');
+        await window.click_pfSaveLabelCost();
+        const text = beforeLines()[0][0];
+        expect(text).toContain('? was $2.00 [manual] written');
+        expect(text).not.toMatch(/[<>]|onerror|7\.77/);
+
+        const e = line({ order_id: '#HE', actual_shipping_cost: 3, postage_source: 'manual' });
+        useClient('#HE', { updateResults: [{ data: null, error: { code: '42501', message: 'secret <b>' } }] });
+        load([e]);
+        window.sysLog.mockClear();
+        openOrder('#HE');
+        typeAmount('5');
+        await window.click_pfSaveLabelCost();
+        const fail = logs().map((c) => c[0]).find((m) => m.includes('did not complete'));
+        expect(fail).toBe('[PROFIT FORENSICZ] label cost save for order #HE did not complete (failed): error code 42501');
+        expect(logs().map((c) => c[0]).join('\n')).not.toContain('secret');
+        expect(dlg().innerHTML).not.toContain('secret');
+        expect(beforeLines()).toHaveLength(0);
+    });
+
+    test('item 1: no before-values line when nothing was written (first-write conflict, first-write DB error)', async () => {
+        useClient('#K2', { updateResults: [{ data: [], error: null }] });
+        load([line({ order_id: '#K2' })]);
+        openOrder('#K2');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+        expect(msg().textContent).toContain('This order changed while you were working');
+        expect(logs().map((c) => c[0]).find((m) => m.includes('did not complete'))).toBe('[PROFIT FORENSICZ] label cost save for order #K2 did not complete (stale): no code');
+
+        useClient('#E2', { updateResults: [{ data: null, error: { message: 'boom' } }] });
+        load([line({ order_id: '#E2', actual_shipping_cost: 3, postage_source: 'manual' })]);
+        openOrder('#E2');
+        typeAmount('5');
+        await window.click_pfSaveLabelCost();
+        expect(msg().textContent).toBe('Could not save. Nothing was changed. The label cost on file is still $3.00.');
+        expect(beforeLines()).toHaveLength(0);
+        expect(logs().map((c) => c[0]).join('\n')).not.toContain('boom');
+    });
+
+    test('item 1: the audit line is capped at 50 rows', async () => {
+        const rows = [];
+        for (let k = 0; k < 60; k++) rows.push(line({ order_id: '#BIG', line_item_id: String(k + 1), actual_shipping_cost: 1, postage_source: 'label_tag' }));
+        useClient('#BIG');
+        load(rows);
+        openOrder('#BIG');
+        typeAmount('9');
+        await window.click_pfSaveLabelCost();
+        const text = beforeLines()[0][0];
+        expect(text).toContain('(saved, 60 of 60 rows written)');
+        expect((text.match(/ was \$1\.00 \[label_tag\] written/g) || [])).toHaveLength(50);
+        expect(text.endsWith('; (+10 more not listed)')).toBe(true);
+    });
+
+    const REFRESHED = [
+        ['ok, unchanged', () => jest.fn(async () => ({ ok: true, changed: false, added: 0, removed: 0 }))],
+        ['ok, changed', () => jest.fn(async () => ({ ok: true, changed: true, added: 1, removed: 0 }))],
+        ['ok, superseded', () => jest.fn(async () => ({ ok: true, changed: false, skipped: 'superseded' }))]
+    ];
+    const UNREFRESHED = [
+        ['shrink refused', () => jest.fn(async () => ({ ok: false, refused: 'shrink', error: new Error('refresh-secret') }))],
+        ['fetch error', () => jest.fn(async () => ({ ok: false, error: new Error('refresh-secret') }))],
+        ['not loaded', () => jest.fn(async () => ({ skipped: 'not-loaded' }))],
+        ['rejects', () => jest.fn(async () => { throw new Error('refresh-secret'); })],
+        ['missing', () => undefined]
+    ];
+    const setRefresh = (make) => { const f = make(); if (f) window.refreshSalesLedger = f; else delete window.refreshSalesLedger; };
+    const STALE_OK = 'This order changed while you were working (probably a new update from Shopify). The numbers were refreshed. Check them and try again.';
+    const STALE_NO = 'This order changed while you were working (probably a new update from Shopify). The numbers on screen may be out of date. Close this panel and open the order again to see the latest, then try again.';
+    const PART_OK = 'Part of the change was saved (1 of 2 lines). The numbers on screen were refreshed. Check the order, then save again.';
+    const PART_NO = 'Part of the change was saved (1 of 2 lines). The numbers on screen may be out of date. Close this panel and open the order again, check it, then save again.';
+
+    async function runStale(make) {
+        useClient('#K3', { updateResults: [{ data: [], error: null }] });
+        load([line({ order_id: '#K3' })]);
+        setRefresh(make);
+        openOrder('#K3');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+    }
+    async function runPartial(make) {
+        useClient('#Q3', { updateResults: [{ data: [{ id: 'x' }], error: null }, { data: [], error: null }] });
+        load([line({ order_id: '#Q3', line_item_id: '1' }), line({ order_id: '#Q3', line_item_id: '2', actual_shipping_cost: 2, postage_source: 'label_tag' })]);
+        setRefresh(make);
+        openOrder('#Q3');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+    }
+    async function runFingerprint(make) {
+        currentOrder = '#F3';
+        client = mockClient({ selectRows: () => window.salesDB.filter((r) => r.order_id === '#F3').map((r) => ({ ...LIVE_PICK(r), actual_shipping_cost: 6, postage_source: 'label_tag' })) });
+        window.supabaseClient = client;
+        load([line({ order_id: '#F3' })]);
+        setRefresh(make);
+        openOrder('#F3');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+    }
+
+    test.each(REFRESHED)('item 2: refresh %s -> the "were refreshed" wording (stale and partial)', async (_name, make) => {
+        await runStale(make);
+        expect(msg().textContent).toBe(STALE_OK);
+        await runPartial(make);
+        expect(msg().textContent).toBe(PART_OK);
+        expect(msg().getAttribute('data-pf-tone')).toBe('warn');
+    });
+
+    test.each(UNREFRESHED)('item 2: refresh %s -> "may be out of date" (stale, partial, fingerprint stale), never "were refreshed"', async (_name, make) => {
+        for (const [run, expected] of [[runStale, STALE_NO], [runPartial, PART_NO], [runFingerprint, STALE_NO]]) {
+            await run(make);
+            expect(msg().textContent).toBe(expected);
+            expect(msg().textContent).not.toContain('were refreshed');
+            expect(msg().getAttribute('data-pf-tone')).toBe('warn');
+            expect(dlg().innerHTML).not.toContain('refresh-secret');
+        }
+    });
+
+    test('item 3: a zero-cost billing_csv row locks the order (both buttons), no confirm, no query or write', async () => {
+        useClient('#L0');
+        load([line({ order_id: '#L0', line_item_id: '1' }), line({ order_id: '#L0', line_item_id: '2', postage_source: 'billing_csv' })]);
+        openOrder('#L0');
+        typeAmount('5.00');
+        await window.click_pfSaveLabelCost();
+        expect(msg().textContent).toBe('This order’s label cost came from an invoice or statement, so it is locked here. To change it, import a corrected file or ask for help.');
+        await window.click_pfMarkNoLabel();
+        expect(msg().textContent).toContain('locked here');
+        expect(window.confirm).not.toHaveBeenCalled();
+        expect(window.executeWithButtonAction).not.toHaveBeenCalled();
+        expect(client.calls).toHaveLength(0);
+    });
+
+    test('item 4: a marker-only clear says nothing about "other lines"; a cost sibling plus a marker counts only the cost row', async () => {
+        const t = line({ order_id: '#MK', line_item_id: '1' });
+        const m = line({ order_id: '#MK', line_item_id: '2', postage_source: 'not_required' });
+        useClient('#MK');
+        load([t, m]);
+        openOrder('#MK');
+        typeAmount('4.00');
+        await window.click_pfSaveLabelCost();
+        expect(window.confirm).not.toHaveBeenCalled();
+        expect(updatesOf(client).map((u) => u.ops[0][1])).toEqual([
+            { actual_shipping_cost: 0, postage_source: null },
+            { actual_shipping_cost: 4, postage_source: 'manual' }
+        ]);
+        expect(msg().textContent).toBe('Saved. Label cost is now $4.00 (entered by hand). Before: $0.00.');
+        expect(beforeLines()[0][0]).toContain(m.id + ' was $0.00 [not_required] written');
+
+        useClient('#MC');
+        load([
+            line({ order_id: '#MC', line_item_id: '1' }),
+            line({ order_id: '#MC', line_item_id: '2', actual_shipping_cost: 2, postage_source: 'label_tag' }),
+            line({ order_id: '#MC', line_item_id: '3', postage_source: 'label_tag' })
+        ]);
+        openOrder('#MC');
+        typeAmount('4.00');
+        await window.click_pfSaveLabelCost();
+        expect(updatesOf(client)).toHaveLength(3);
+        expect(msg().textContent).toBe('Saved. Label cost is now $4.00 (entered by hand). Before: $2.00. 1 other line was cleared so the order is counted once.');
+    });
+
+    test('item 4: same manual cost already saved + a stale marker: no "Nothing to change", no confirm, marker cleared', async () => {
+        useClient('#NM');
+        load([
+            line({ order_id: '#NM', line_item_id: '1', actual_shipping_cost: 4.55, postage_source: 'manual' }),
+            line({ order_id: '#NM', line_item_id: '2', postage_source: 'label_tag' })
+        ]);
+        openOrder('#NM');
+        typeAmount('4.55');
+        await window.click_pfSaveLabelCost();
+        expect(window.confirm).not.toHaveBeenCalled();
+        expect(updatesOf(client)).toHaveLength(2);
+        expect(msg().textContent).toBe('Saved. Label cost is now $4.55 (entered by hand). Before: $4.55.');
     });
 
     test('module source: the Label cost code uses textContent only and never showToast', () => {

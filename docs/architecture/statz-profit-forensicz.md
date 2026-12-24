@@ -1,6 +1,6 @@
 # ADR: STATZ Profit Forensicz — Penny-Exact P&L Bridge, Order Ledger & Order X-Ray
 
-*Whiteboard session — 2026-12-23 · Status: **Proposed** (awaiting `/idea_intake`)*
+*Whiteboard session — 2026-12-23 · Status: **Proposed** (awaiting `/idea-intake`)*
 
 - **Clickable prototype (synthetic data, private):** https://claude.ai/artifact/MbtXzFuk9v4QeQtArGy5sc
 - **Locked owner decisions (2026-12-23):** sales tax excluded from Gross · COGS frozen at sale · net per unit **sold** · fees from actual payouts **where trusted**, estimated otherwise, every fee badged.

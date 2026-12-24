@@ -50,7 +50,7 @@ flowchart LR
 
 - **Registry** (`tools/nomenclature-registry.json`): the single machine-readable naming authority. Holds: canonical L1 labels per hub/pane; legacy-alias history (`Salez→ORDERZ`, `Nexl→NEXUZ`, `neogleamz→sk8lytz`, `Salz→(retire)`, `Bridge→ORDERZ`, `ProdBuilder→RECIPEZ`, `ProdControl→BATCHEZ`, `ProdPrint→LAYERZ`…); **rename-forbidden tags** for DB-coupled and persistence-coupled identifiers; dynamic-id allowlist patterns (`paneSalez*`, `pipe-P-*`, `ldProp*`, `btnCompleteAssembly_*`).
 - **Scanner** (`scripts/nomenclature-audit.js`): Node, zero new runtime deps, modeled on xss-audit.js conventions (WARN mode, report format, exit codes). Runs in pre-commit alongside xss-audit + version bump (budget confirmed: <1.5s of a 2–3s allowance).
-- **Ecosystem fit:** findings flow into the Bucket List §🧹 Technical Debt via `/health_check`; remediation ships via `/bucketlist` batches; the advisory→blocking flip is a one-line hook change, same as the XSS gate's.
+- **Ecosystem fit:** findings flow into the Bucket List §🧹 Technical Debt via `/health-check`; remediation ships via `/bucketlist` batches; the advisory→blocking flip is a one-line hook change, same as the XSS gate's.
 
 ### Scanner checks
 | ID | Check | Gate level |
@@ -104,7 +104,7 @@ flowchart LR
 | D8 | Legacy localStorage keys are frozen (N5 governs new keys only) | Migrate all keys to `sk8lytz_` | Migration wipes user state for zero user value; not worth a shim for a solo-operator tool |
 | D9 | Brand-term cleanup (`neogleamz`→`sk8lytz`, 88 refs) is its own Phase-4 epic, mostly comments/paths/keys — file renames (e.g. neogleamz-engine.js) need script-tag + cache-buster coordination | Bundle into Tier 1 | Touches script URLs (deploy-visible); deserves its own plan and test pass |
 
-### Phased delivery plan (for /idea_intake)
+### Phased delivery plan (for /idea-intake)
 - **Phase 0 — `fix/dead-ui-wiring` (P1, immediate):** fix 3 dead-button emissions + guard/remove the unguarded ghost lookups (`batchProductSelect` inventory-module.js:417, `packerzAdminRecipeSelect` ×5, `regex*` family, `backupModal`). These are live bugs found during recon, ship before/independent of the engine.
 - **Phase 1 — `feat/nomenclature-registry`:** extract inventory (agent-assisted), user ratifies canonical names + rename-forbidden tags + allowlist; generate dictionary; Master Reference §sync.
 - **Phase 2 — `feat/nomenclature-audit-engine`:** build scanner (N1–N7, three-way model, baseline mechanics); wire into pre-commit as `--warn`; baseline the LARGE backlog.

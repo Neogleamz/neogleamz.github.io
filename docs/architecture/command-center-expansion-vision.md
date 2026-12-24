@@ -32,7 +32,7 @@ only access boundary.
 
 **A note on what this document is not:** it is a menu and a set of sequencing decisions, not a
 sprint plan. Nothing here is implemented. Per the whiteboard protocol, the next step (if desired)
-is `/idea_intake` to formally log selected items to the bucket list for real planning.
+is `/idea-intake` to formally log selected items to the bucket list for real planning.
 
 ---
 
@@ -280,6 +280,6 @@ touched. Every claim above is grounded in file:line evidence gathered by the res
 cross-checked by the two validation agents; none of it should be treated as a committed roadmap
 until it's run through real planning.
 
-**Are we ready to initiate `/idea_intake` to officially log this idea?** If so, tell me which
+**Are we ready to initiate `/idea-intake` to officially log this idea?** If so, tell me which
 pass(es) — or individual items — you want logged to the bucket list first; given the sequencing
 above, Pass 1 (debt paydown) is the natural starting point since everything else builds on it.
