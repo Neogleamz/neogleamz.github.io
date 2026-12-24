@@ -2165,7 +2165,9 @@ window.buildBillingRollbackCsv = function(updates) {
      * Builds the per-order postage write plan (pure; plan section 3.3-3.4).
      * Target = the allowed (not voided, not donor) row flagged isFirstRow (lowest line_item_id, id),
      * else the first allowed row by (line_item_id, id). Every other row holding a cost is cleared to
-     * cost 0 / source null so the order total equals the entered value. Siblings first, target LAST.
+     * cost 0 / source null so the order total equals the entered value; zero-cost sibling markers
+     * (label_tag, and not_required on a "set") are cleared the same way. Siblings first, target LAST.
+     * Any row whose source is not label_tag / manual / not_required / NULL refuses the whole order.
      * @param {Array<Object>} rows - The order's ledger rows (fresh or cached).
      * @param {{kind: 'set', cents: number}|{kind: 'none'}} action
      * @returns {{ok: boolean, refuse: (null|{code: string}), noop: boolean, needsConfirm: boolean,
@@ -2188,7 +2190,9 @@ window.buildBillingRollbackCsv = function(updates) {
         if (list.length === 0) return refuse('no_rows');
 
         // Invoice / statement / unrecognised values are the highest authority: never replaced here (Q-B3-2).
-        const isProtected = (r) => costCentsOf(r) !== 0 && sourceOf(r) !== null && !ENTRY_REPLACEABLE_SOURCES.has(sourceOf(r));
+        // Source-only rule: such a row is protected at ANY cost, including 0 and NULL, and on ANY row of the
+        // order (voided and donor rows too), so one protected row refuses the whole order (fail closed).
+        const isProtected = (r) => sourceOf(r) !== null && !ENTRY_REPLACEABLE_SOURCES.has(sourceOf(r));
         if (list.some(isProtected)) return refuse('protected_invoice');
 
         const sorted = list.slice().sort(cmpRows);
@@ -2205,18 +2209,27 @@ window.buildBillingRollbackCsv = function(updates) {
 
         const others = sorted.filter(r => r !== target);
         const othersWithCost = others.filter(r => costCentsOf(r) !== 0);
+        // Zero-cost sibling markers that no longer match the order once it is saved: a stale label_tag
+        // (both actions) and, when a cost is set, a not_required "no label" marker. Cleared to 0 / NULL.
+        const isMarker = (r) => costCentsOf(r) === 0 && (sourceOf(r) === 'label_tag' || (kind === 'set' && sourceOf(r) === 'not_required'));
+        const othersMarker = others.filter(isMarker);
+        // Target already holds exactly this hand-entered cost and no sibling holds a cost.
+        const sameManual = kind === 'set' && othersWithCost.length === 0 && costCentsOf(target) === cents && sourceOf(target) === 'manual';
         if (kind === 'set') {
-            out.noop = othersWithCost.length === 0 && costCentsOf(target) === cents && sourceOf(target) === 'manual';
+            out.noop = sameManual && othersMarker.length === 0;
         } else {
-            out.noop = withCost.length === 0 && list.some(r => sourceOf(r) === 'not_required');
+            out.noop = withCost.length === 0 && list.some(r => sourceOf(r) === 'not_required') &&
+                !list.some(r => costCentsOf(r) === 0 && sourceOf(r) === 'label_tag');
         }
         out.ok = true;
         if (out.noop) return out;
 
-        // Something recorded would be replaced or removed (legacy NULL, label_tag or manual).
-        out.needsConfirm = withCost.length > 0;
+        // Something recorded would be replaced or removed (legacy NULL, label_tag or manual). Clearing a
+        // zero-cost marker loses no recorded money, so a marker-only cleanup never asks "Replace it?".
+        out.needsConfirm = withCost.length > 0 && !sameManual;
         const rawCost = (r) => (r.actual_shipping_cost === undefined || r.actual_shipping_cost === null) ? null : r.actual_shipping_cost;
-        othersWithCost.forEach(r => {
+        others.forEach(r => {
+            if (costCentsOf(r) === 0 && !isMarker(r)) return;
             out.updates.push({ id: r.id, cost: 0, source: null, oldCost: rawCost(r), oldSource: sourceOf(r) });
         });
         out.updates.push({

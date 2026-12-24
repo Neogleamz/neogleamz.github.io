@@ -2,7 +2,7 @@
 /**
  * xss-audit.js — Deterministic XSS scanner for Neogleamz OS.
  *
- * Replaces grep-based health_check scans that fail on long lines and
+ * Replaces grep-based health-check scans that fail on long lines and
  * produce false negatives with negative-lookahead regex.
  *
  * Usage:

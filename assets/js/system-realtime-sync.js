@@ -27,7 +27,8 @@
         reconnecting: Object.freeze({ text: 'Live updates paused, reconnecting...', cls: 'mod-working' }),
         refreshing: Object.freeze({ text: 'Refreshing orders...', cls: 'mod-working' }),
         error: Object.freeze({ text: 'Live updates offline, still retrying. Orders may be out of date.', cls: 'mod-error' }),
-        offline: Object.freeze({ text: 'Offline. Will reconnect when the network returns.', cls: 'mod-error' })
+        offline: Object.freeze({ text: 'Offline. Will reconnect when the network returns.', cls: 'mod-error' }),
+        loadError: Object.freeze({ text: "Couldn't load the latest data. Showing what was loaded earlier. Reload the page to try again.", cls: 'mod-error' })
     });
     NeoRealtimeSync.INDICATOR_STATES = INDICATOR_STATES;
 
@@ -207,10 +208,8 @@
             if (name === 'teOpenTaskContext') return () => {
                 if (typeof window.teOpenTaskContext === 'function' && window.currentOpenTaskId) window.teOpenTaskContext(window.currentOpenTaskId);
             };
-            if (name === 'teFetchTaskEngineData') return typeof window.teFetchTaskEngineData === 'function' ? window.teFetchTaskEngineData : null;
+            if (name === 'teFetchAllData') return typeof window.teFetchAllData === 'function' ? window.teFetchAllData : null;
             if (name === 'refreshPrintQueue') return typeof window.refreshPrintQueue === 'function' ? window.refreshPrintQueue : null;
-            if (name === 'fetchWorkOrders') return typeof window.fetchWorkOrders === 'function' ? window.fetchWorkOrders : null;
-            if (name === 'fetchInventoryData') return typeof window.fetchInventoryData === 'function' ? window.fetchInventoryData : null;
             if (name === 'loadData' || name === 'fetchSalesData') return typeof window.loadData === 'function' ? () => window.loadData(true) : null;
             if (name === 'fetchWebhookLogs') return typeof window.fetchWebhookLogs === 'function' ? () => window.fetchWebhookLogs({ silent: true }) : null;
 
@@ -277,6 +276,11 @@
     const TIER2_REASONS = ['visible', 'online', 'resubscribed', 'token', 'retry'];
     const CAP_EXEMPT_RENDERS = ['loadData', 'fetchSalesData']; // full reloads never interrupt typing (Q2)
     const REMOVE_CHANNEL_TIMEOUT_MS = 3000;
+    // DB table name -> taskEngineDB cache key (task-engine.js:15).
+    const TASK_CACHE_KEYS = Object.freeze({
+        taskz: 'taskz', cyclez: 'cyclez', projectz: 'projectz', teams: 'teams',
+        task_comments: 'comments', task_activity: 'activity', tagz: 'tagz'
+    });
 
     const state = {
         channel: null,
@@ -296,7 +300,9 @@
         lastSyncAt: 0,
         catchUpFailed: false,
         catchUpAttempt: 0,
-        catchUpRetryTimer: null
+        catchUpRetryTimer: null,
+        loadFailed: false,   // set by the neogleamz:ledger-load-failed event from loadData (index.html)
+        authEpoch: 0         // bumped on sign-out so a catch-up that started before it cannot touch state afterwards
     };
 
     const errMsg = (e) => (e && e.message) ? e.message : String(e || 'unknown error');
@@ -392,7 +398,17 @@
     // ACTIVE FOCUS GUARD (bounded)
     // Prevents UI focus stealing if a user is currently typing in a grid or pane. Deferred renders flush on
     // blur, on the next unfocused queueRender, or after FOCUS_GUARD_CAP_MS at the latest (full reloads excepted).
+    // Drops every queued/deferred repaint and its timers (sign-out and test dispose share this one sequence).
+    function discardQueuedRenders() {
+        pendingRenders.clear();
+        Object.keys(debounceTimers).forEach(k => clearTimeout(debounceTimers[k]));
+        debounceTimers = {};
+        clearWatchdog();
+        detachBlur();
+    }
+
     function queueRender(renderFnStr) {
+        if (!state.signedIn) return; // signed out: nothing may repaint (events only arrive on a joined, signed-in channel)
         const active = document.activeElement;
         if (isGuardedFocus(active)) {
             pendingRenders.add(renderFnStr);
@@ -406,7 +422,11 @@
             delete debounceTimers[renderFnStr];
             const renderFn = getGlobal(renderFnStr);
             if (typeof renderFn === 'function') {
-                renderFn();
+                try {
+                    renderFn();
+                } catch (e) {
+                    console.error(`[Realtime Sync] Queued render ${renderFnStr} failed:`, e);
+                }
             }
         }, 50);
     }
@@ -437,11 +457,22 @@
         const salesDB = getGlobal('salesDB');
 
         // 1. Task Engine Cache Updates
-        const taskTables = ['taskz', 'cyclez', 'projectz', 'teams', 'task_comments', 'task_activity', 'tagz'];
-        if (taskTables.includes(table) && taskEngineDB && taskEngineDB[table]) {
-            const dbArray = taskEngineDB[table];
+        // The DB table name and the taskEngineDB cache key differ for comments/activity (task-engine.js:15).
+        const cacheKey = Object.prototype.hasOwnProperty.call(TASK_CACHE_KEYS, table) ? TASK_CACHE_KEYS[table] : null;
+        if (cacheKey && taskEngineDB && taskEngineDB[cacheKey]) {
+            const dbArray = taskEngineDB[cacheKey];
             if (eventType === 'INSERT') {
-                if (!dbArray.some(r => r.id === newRecord.id)) dbArray.push(newRecord);
+                if (!dbArray.some(r => r.id === newRecord.id)) {
+                    // Comments/activity are fetched newest first, so a live row goes to the front; other tables append.
+                    const newestFirst = table === 'task_comments' || table === 'task_activity';
+                    // The acting tab pushed an id-less activity line locally before saving; adopt the echoed row instead of duplicating it.
+                    const localIdx = table === 'task_activity'
+                        ? dbArray.findIndex(r => (r.id === undefined || r.id === null) && r.task_id === newRecord.task_id && r.action_text === newRecord.action_text)
+                        : -1;
+                    if (localIdx !== -1) dbArray[localIdx] = newRecord;
+                    else if (newestFirst) dbArray.unshift(newRecord);
+                    else dbArray.push(newRecord);
+                }
             } else if (eventType === 'UPDATE') {
                 const idx = dbArray.findIndex(r => r.id === newRecord.id);
                 if (idx !== -1) dbArray[idx] = newRecord;
@@ -451,7 +482,7 @@
                 if (idx !== -1) {
                     dbArray.splice(idx, 1);
                 } else {
-                    queueRender('teFetchTaskEngineData');
+                    queueRender('teFetchAllData');
                 }
             }
             queueRender('teRenderTaskGrid');
@@ -493,7 +524,7 @@
                 if (idx !== -1) {
                     workOrdersDB.splice(idx, 1);
                 } else {
-                    queueRender('fetchWorkOrders');
+                    queueRender('loadData');
                 }
             }
             queueRender('renderWOList');
@@ -855,6 +886,7 @@
     function setIndicator(stateName, opts = {}) {
         const def = INDICATOR_STATES[stateName] || INDICATOR_STATES.initial;
         const hide = !!opts.hidden;
+        if (!hide && !state.signedIn) return; // the login screen must never show a live-sync label
         state.indicator = INDICATOR_STATES[stateName] ? stateName : 'initial';
         state.indicatorHidden = hide;
         const el = document.getElementById('liveSyncStatus');
@@ -869,11 +901,18 @@
     }
 
     // Re-derive the label from current state (after a catch-up or a transient label).
+    // Label for a healthy channel, in precedence order: catch-up failed, then loadData failed, then connected.
+    function connectedIndicator() {
+        if (state.catchUpFailed) return 'error';
+        if (state.loadFailed) return 'loadError';
+        return 'connected';
+    }
+
     function settleIndicator() {
         if (!state.signedIn) return;
         if (navigator.onLine === false) return setIndicator('offline');
+        if (state.lastStatus === 'SUBSCRIBED') return setIndicator(connectedIndicator());
         if (state.catchUpFailed) return setIndicator('error');
-        if (state.lastStatus === 'SUBSCRIBED') return setIndicator('connected');
         if (state.attempt >= 3) return setIndicator('error');
         if (state.attempt > 0) return setIndicator('reconnecting');
         return setIndicator('initial');
@@ -982,6 +1021,7 @@
     }
 
     function scheduleRetry() {
+        if (!state.signedIn) return;             // signed out: no channel to rebuild
         if (state.retryTimer) return;            // one retry timer at a time
         if (navigator.onLine === false) return;  // wait for the 'online' event instead of hammering
         const delay = NeoRealtimeSync.nextBackoffMs(Math.max(0, state.attempt - 1));
@@ -1015,7 +1055,7 @@
         }
         if (action.resetBackoff) state.attempt = 0;
         if (action.cancelRetry) clearRetry();
-        setIndicator(action.indicator === 'connected' && state.catchUpFailed ? 'error' : action.indicator);
+        if (state.signedIn) setIndicator(action.indicator === 'connected' ? connectedIndicator() : action.indicator);
         if (action.scheduleRetry) scheduleRetry();
         if (action.catchUp) scheduler.request('resubscribed');
     }
@@ -1037,6 +1077,7 @@
     }
 
     function scheduleCatchUpRetry() {
+        if (!state.signedIn) return;
         if (state.catchUpRetryTimer) return;
         state.catchUpAttempt += 1;
         const delay = NeoRealtimeSync.nextBackoffMs(state.catchUpAttempt - 1);
@@ -1050,6 +1091,7 @@
         if (!state.signedIn) return;
         if (navigator.onLine === false) return settleIndicator();
         if (typeof window.refreshSalesLedger !== 'function') return;
+        const epoch = state.authEpoch;
         const reasonList = Array.from(reasons || []);
         const gapMs = state.lostAt ? Date.now() - state.lostAt : 0;
         const longGap = gapMs >= TIER2_GAP_MS;
@@ -1062,6 +1104,8 @@
         } catch (e) {
             res = { ok: false, error: e };
         }
+        // Signed out (or out and back in) while the fetch was in flight: its result belongs to the old session.
+        if (!state.signedIn || epoch !== state.authEpoch) return;
         if (res && res.skipped) return settleIndicator(); // boot: loadData has not stamped the ledger yet
         if (!res || res.ok === false) {
             state.catchUpFailed = true;
@@ -1099,8 +1143,18 @@
     function handleAuthEvent(event, session) {
         if (event === 'SIGNED_OUT') {
             state.signedIn = false;
+            state.authEpoch += 1;
+            // Synchronous cleanup (teardown below is async and can take seconds): nothing may fire after logout.
+            discardQueuedRenders();
             scheduler.cancel();
+            clearRetry();
             clearCatchUpRetry();
+            state.catchUpFailed = false;
+            state.catchUpAttempt = 0;
+            state.loadFailed = false;
+            state.attempt = 0;
+            state.lostAt = 0;
+            state.lastSyncAt = 0;
             enqueue(async () => {
                 await teardown(true);
                 state.joinedTokenHash = null;
@@ -1174,6 +1228,19 @@
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
+    // loadData (index.html) reports its outcome with fixed-name events that carry no error text.
+    const onLedgerLoadFailed = () => {
+        state.loadFailed = true;
+        settleIndicator();
+    };
+    const onLedgerLoaded = () => {
+        if (!state.loadFailed) return;
+        state.loadFailed = false;
+        settleIndicator();
+    };
+    window.addEventListener('neogleamz:ledger-load-failed', onLedgerLoadFailed);
+    window.addEventListener('neogleamz:ledger-loaded', onLedgerLoaded);
+
     let authSubscription = null;
     try {
         // Deferred: supabase-js can deadlock if the callback awaits other auth calls synchronously.
@@ -1204,11 +1271,9 @@
         if (authSubscription && typeof authSubscription.unsubscribe === 'function') authSubscription.unsubscribe();
         scheduler.cancel();
         clearCatchUpRetry();
-        clearWatchdog();
-        detachBlur();
-        pendingRenders.clear();
-        Object.keys(debounceTimers).forEach(k => clearTimeout(debounceTimers[k]));
-        debounceTimers = {};
+        window.removeEventListener('neogleamz:ledger-load-failed', onLedgerLoadFailed);
+        window.removeEventListener('neogleamz:ledger-loaded', onLedgerLoaded);
+        discardQueuedRenders();
         state.signedIn = false;
         await teardown(true);
         window.__neoRealtimeSyncBooted = false;
