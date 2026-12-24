@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [Unreleased]
+
+### 🧹 Chores & Cleanup
+- `chore/workflow-polish` (progress — hand-off routing pass in `589d074`) : **Workflow Polish** — Closing next-step offers are now clickable questions in CLAUDE.md, /bucketlist, /ship-it and /release (the options are the commands, for example Run /ship-it). Strict-policy walkthrough and close-gate lessons recorded alongside. The task stays open for its remaining items.
+
 ## [1.6.6] - 2026-12-24
 
 ### ✨ Features & Bug Fixes
