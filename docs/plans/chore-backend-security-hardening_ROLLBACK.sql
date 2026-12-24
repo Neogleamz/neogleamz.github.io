@@ -1,3 +1,11 @@
+-- Rollback for chore/backend-security-hardening Batch 1 of 5 (logging-table limits, summary views, anonymous-facing policies).
+-- Plan:      docs/plans/chore-backend-security-hardening-pass1.md
+-- Migration: supabase/migrations/20261224120000_harden_remaining_anon_policies.sql
+-- Restores the size limits, view settings and view grants, and the policy set that were live on
+-- 2026-12-24 (captured read-only before apply). Apply only on the owner's say-so:
+--   npx supabase db query --linked -f docs/plans/chore-backend-security-hardening_ROLLBACK.sql
+-- Runs as one transaction. No data change.
+
 BEGIN;
 -- constraints
 ALTER TABLE public.telemetry_errors DROP CONSTRAINT IF EXISTS ck_telemetry_errors_size;
