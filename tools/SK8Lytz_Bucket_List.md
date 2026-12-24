@@ -109,6 +109,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Anything noticed and not fixed lands here (one bullet per item) unless it fits an open task. `/wind-down` triages it into tasks — see CLAUDE.md § No orphaned findings.*
 
 - 📥 2026-12-24 · Low · from /ship-it tests gate (chore/workflow-overhaul) · the passing test run prints error noise such as "Print Queue Error: supabaseClient.from(...).select(...).order is not a function", meaning one test's database stand-in is incomplete; complete the mock or silence the expected log so real errors stand out [Files: tests/]
+- 📥 2026-12-24 · Low · from /ship-it live smoke check (chore/workflow-overhaul) · the public site calls the local backup service at 127.0.0.1 port 4000 on page load, before login, so every visitor without the local engine gets a console error; only call it when the owner opens the backup tools or the local engine ping succeeds [Files: assets/js/system-tools-module.js]
 
 
 ---
