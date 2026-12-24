@@ -1723,6 +1723,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Enter-key actions. Non-Enter keys and IME-confirm Enter return before any logging.
     document.body.addEventListener('keydown', function(event) {
+        // Enter-only by design: a data-keydown token for any other key never fires here; widen this guard first.
         if (event.key !== 'Enter' || event.isComposing) return;
         if (!event.target || typeof event.target.closest !== 'function') return;
         const el = event.target.closest('[data-keydown]');
