@@ -574,11 +574,21 @@ Hardened 2026-12-24 by migration `20261224120000_harden_remaining_anon_policies.
 
 ### Database Functions: Execute Rights (migration `20261224180000_harden_definer_function_access.sql`, 2026-12-24)
 `chore/backend-security-hardening` Batch 2; rollback `docs/plans/chore-backend-security-hardening-pass2_ROLLBACK.sql`.
-- Every owner-rights (SECURITY DEFINER) function we own has a fixed `search_path = ''` with schema-qualified names, and none is executable by `PUBLIC`.
+- The owner-rights (SECURITY DEFINER) functions rewritten in that migration have a fixed `search_path = ''` with schema-qualified names, and only the logged-out-callable ones below stay executable by everyone, on purpose. Older owner-rights functions keep their earlier settings; their review is tracked in the ledger. (Corrected 2026-12-24: this line used to say "every" and "none".)
 - Logged-out callable by design: `increment_scene_download` / `increment_scene_upvote` (public scenes only) and `flush_telemetry` (logged-out payloads up to 16 KB; the logged-in branch updates the caller's own stats). One further function is unchanged for now (tracked in the ledger). Three PostGIS built-ins are vendor-owned.
 - Logged-in only: `delete_account()` (self only), `is_admin()` (used by authenticated-only policies), `resolve_crash_signature` / `resolve_telemetry_error` (admin check; the resolver is always the caller), `get_nearby_push_tokens` (crew session leader only, at most 200 rows), `get_active_schema_tables()` (admin only; Hub backup export), `upsert_group_with_devices` (login plus group-owner check).
 - Trigger helpers `handle_new_user`, `handle_auto_promotion` and the event-trigger helper `rls_auto_enable`: executable by `service_role` only; triggers fire regardless of execute rights.
-- Rule for new functions in `public`: state execute rights explicitly (`REVOKE EXECUTE ... FROM PUBLIC, anon` unless logged-out access is intended).
+- Rule for new functions in `public`: state execute rights explicitly (`REVOKE EXECUTE ... FROM PUBLIC, anon` unless logged-out access is intended). The platform default is left as it is (decided 2026-12-24, `chore/backend-security-followups` Batch 2), so the revoke belongs in the same migration that creates the function. Check with `scripts/db-rights-audit.sql` (section 4 lists every function open to everyone or to logged-out callers; compare it with this section).
+
+### Table Rights & Defaults (migration `20261224230000_tighten_default_rights.sql`, 2026-12-24)
+`chore/backend-security-followups` Batch 2; plan `docs/plans/chore-backend-security-followups-pass2.md`; rollback: Batch 2 section of `docs/plans/chore-backend-security-followups_ROLLBACK.sql` (owner only).
+- **Never-used rights removed:** the logged-out (`anon`) and logged-in (`authenticated`) roles hold no `TRUNCATE`, `REFERENCES`, `TRIGGER` or `MAINTAIN` on any app table owned by the migration role.
+- **Logged-out writes follow the rules:** `anon` keeps `INSERT`/`UPDATE`/`DELETE` on a table only where a row-security rule for that command names `anon` or `public` (or covers all commands). Wherever `anon` keeps `INSERT`, it also keeps `UPDATE`, because an insert-or-update (upsert) request needs the update right even when no row conflicts.
+- **Defaults for new tables** the migration role creates in `public`: `anon` read only; `authenticated` read, insert, update, delete; `service_role` and the owner keep every right. A new table that logged-out callers must write therefore needs an explicit `GRANT INSERT [, UPDATE] ... TO anon` next to its policy in the same migration (otherwise the write fails with a permission error).
+- **Unchanged:** `SELECT` for both roles, the service and owner roles, every policy, every row-security flag, views, sequences and functions. Logged-in write rights are unchanged (their review is tracked in the ledger).
+- **Platform-owned relations** (owned by a platform role, not ours) cannot be changed by the migration role; this is recorded as an accepted limit.
+- **Extensions:** two platform extensions are registered in `public` and cannot be relocated in place; decision: leave them where they are (accepted advisor note).
+- **Check:** `npx supabase db query --linked -f scripts/db-rights-audit.sql` (read-only). Section 1 (rule-backed rights missing) must be `0`; sections 2 (never-used rights held) and 3 (logged-out write right without a rule) must be empty; section 0 prints the policy count and fingerprint.
 
 ### Task Engine (ERP Command Center)
 - `projectz`: Top-level Asana-style hierarchical container for tracking initiatives. Fields: `title`, `color_hex`, `visibility`, `health_status`, `is_archived`.
