@@ -571,6 +571,14 @@ Hardened 2026-12-24 by migration `20261224120000_harden_remaining_anon_policies.
 - `feature_flags`: public SELECT (unchanged, owner default 2026-12-24); admin manage policy `feature_flags_admin_manage` (ALL, `TO authenticated`, admin role check).
 - `admin_audit_logs`: written by the `shopify-webhook` replay branch (`action = 'webhook_replay'`, `admin_id = target_user_id = <admin id>`, `reason = <shopify_event_id>`); see §7.E.
 
+### Database Functions: Execute Rights (migration `20261224180000_harden_definer_function_access.sql`, 2026-12-24)
+`chore/backend-security-hardening` Batch 2; rollback `docs/plans/chore-backend-security-hardening-pass2_ROLLBACK.sql`.
+- Every owner-rights (SECURITY DEFINER) function we own has a fixed `search_path = ''` with schema-qualified names, and none is executable by `PUBLIC`.
+- Logged-out callable by design: `increment_scene_download` / `increment_scene_upvote` (public scenes only) and `flush_telemetry` (logged-out payloads up to 16 KB; the logged-in branch updates the caller's own stats). One further function is unchanged for now (tracked in the ledger). Three PostGIS built-ins are vendor-owned.
+- Logged-in only: `delete_account()` (self only), `is_admin()` (used by authenticated-only policies), `resolve_crash_signature` / `resolve_telemetry_error` (admin check; the resolver is always the caller), `get_nearby_push_tokens` (crew session leader only, at most 200 rows), `get_active_schema_tables()` (admin only; Hub backup export), `upsert_group_with_devices` (login plus group-owner check).
+- Trigger helpers `handle_new_user`, `handle_auto_promotion` and the event-trigger helper `rls_auto_enable`: executable by `service_role` only; triggers fire regardless of execute rights.
+- Rule for new functions in `public`: state execute rights explicitly (`REVOKE EXECUTE ... FROM PUBLIC, anon` unless logged-out access is intended).
+
 ### Task Engine (ERP Command Center)
 - `projectz`: Top-level Asana-style hierarchical container for tracking initiatives. Fields: `title`, `color_hex`, `visibility`, `health_status`, `is_archived`.
 - `teams`, `team_members`: Identity architecture grouping users for assignments. (`is_archived` flags soft-deleted states).
@@ -624,8 +632,9 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
 #### 1. NEXUZ (The Command Center)
 > Pane ids corrected 2026-07-17 — see tools/nomenclature-registry.json for the full
 > legacy-alias record (these ids carry the legacy "Nexl" term by design; see D2).
-- **`paneNexlBrainz` (A.I. Terminal)**:
-  - Houses the `#agentTerminal` text UI. Controls strict system commands via `.btn-green` `EXECUTE` and `.btn-blue` `EXPORT BACKUP`.
+- **`paneNexlBrainz` (on-screen header and landing card: BRAINZ, "System Operations: Vault backups and force calc."; formerly described here as "A.I. Terminal")**:
+  - Houses the `#agentTerminal` text UI (`.btn-green` `EXECUTE`).
+  - **☁️ Backup & Restore card**: **⬇️ EXPORT BACKUP (XLSX)** (`btnExportBackup`, `click_executeExport`) first calls `get_active_schema_tables()`, which is **admin-only** since 2026-12-24 (a non-admin gets the existing "Export Error" path); **FULL SQL BACKUP** (`btnSqlBackup`) uses the local engine.
 - **`paneNexlImportz` (Data Sync)**:
   - Contains distinct `.import-card` blocks. Forces uploaded payload data strings sequentially into the `sandboxDataModal` for deduplication.
 - **`paneNexlSalez` (Ledger)**:
