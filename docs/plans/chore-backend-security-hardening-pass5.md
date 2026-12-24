@@ -259,28 +259,25 @@ None. No table, column, policy, grant or view is added or changed; no rollback S
 
 ## Out-of-scope findings
 This is the plan's single leftovers list (Roadmap and follow-ups included). The dispatcher gives each line a ledger tag; suggested tags follow the arrow. Line numbers are as of before Batch 5.
-- An unescaped print-document write in one tool (category: markup written into a print frame without escaping; fix: escape text, coerce numbers, allow-list keywords; the scanner also misses it because of a variable name). Fixed in this batch if Question 1 is "include" [Files: one print-tool source file under assets/js, named privately until fixed] → pending (suggested: ✅ Fixed (<sha>) if included; otherwise 📥 its own P1 ledger task in neutral wording)
-- If the print fix is included: swap its private escape helper for the shared `window.escHTML` once `chore/security-debt-b8` adds it [Files: the same print-tool file] → pending (suggested: 📌 Tracked in chore/security-debt-b8)
-- A preview frame may lose its sandbox attribute (to be confirmed read-only in Step 7; fix is to set it after insertion) [Files: one internal-tool source file under assets/js] → pending (suggested: 📥 Logged to Inbox, or ✅ Fixed if Question 5 says fix now)
-- `style-src` still allows inline styles; removing `'unsafe-inline'` there is a separate, larger decision because inline `style="..."` is used throughout [Files: index.html] → pending (suggested: 📥 Logged to Inbox as the next CSP step)
-- The IDE Live Server's injected reload script is blocked on port 5500, so auto-reload stops there; documented in the Master Reference (Question 2) [Files: tools/SK8Lytz_App_Master_Reference.md] → pending (suggested: 🚫 No task: by design, if Question 2 = accept; otherwise ✅ Fixed)
-- Three inline handlers inside run-time templates are stripped by the HTML cleaner and never work (alias barcode Enter, tip editor blur and focus, one inventory hover); now pinned so the count cannot grow [Files: assets/js/inventory-module.js, assets/js/system-app-core.js, assets/js/tipz-module.js] → pending (suggested: 📌 Tracked (already in the Follow-up Inbox from Batch 4))
-- `scripts/xss-audit.js` inline-handler rules only match `onclick|onchange|onsubmit|oninput`, and its sink rules miss writes through a variable named `doc` [Files: scripts/xss-audit.js] → pending (suggested: 📌 Tracked (the handler part is already in the Inbox from Batch 4); log the `doc`-variable gap in the same item)
-- The three converted buttons carry inline `background`/`border` colors that the `!important` class rules always override (dead style text) [Files: index.html] → pending (suggested: 📥 Logged to Inbox)
-- `qa-dashboard.html`, `tools/remote-capture.html` and `tools/remote-scanner.html` have no CSP at all [Files: qa-dashboard.html, tools/remote-capture.html, tools/remote-scanner.html] → pending (suggested: 📥 Logged to Inbox)
-- A dev-only script under `scripts/` (`scripts/test-render.js:44`) contains an inline hover attribute in a test string; it is never loaded by a page [Files: scripts/test-render.js] → pending (suggested: 🚫 No task: false positive (not loaded by any page))
-- jsPDF 4.2.1 is loaded but never called, and can create a script in a popup [Files: index.html] → pending (suggested: 📌 Tracked in chore/cdn-library-tidy)
-- DOMPurify is 3.0.5 on the CDN but `^3.4.5` in `package.json` (production and tests differ) [Files: index.html, package.json] → pending (suggested: 📌 Tracked in chore/cdn-library-tidy)
-- Meta-tag CSP cannot carry `frame-ancestors`, `report-uri` or `sandbox`, and GitHub Pages cannot set headers [Files: index.html] → pending (suggested: 🚫 No task: by design (documented limitation))
-- The camera scanner cannot be driven by Claude; the owner checks it by hand [Files: none] → pending (suggested: 🚫 No task: one-off owner action)
-- Sweep records from Batch 3 existed only in gitignored `scratch/` and were lost; this batch keeps a one-page summary in this plan's Follow-ups [Files: docs/plans/chore-backend-security-hardening-pass5.md] → pending (suggested: ✅ Fixed (this batch's ledger commit))
-- Master Reference drift: `:278` and `:417` prescribe an inline `onmousedown` on `.h-resizer`; `:754-756` describe `'unsafe-inline'` as still present; `:753` may overstate what the sanitizer preserves [Files: tools/SK8Lytz_App_Master_Reference.md] → pending (suggested: ✅ Fixed (this batch's ledger commit))
-- `CLAUDE.md` still says `index.html` is "very large, inline `<script>`/`<style>`"; after Batch 4 it has inline styles only [Files: CLAUDE.md] → pending (suggested: 📌 Tracked (Batch 4 disposition already named this wording fix; confirm it landed, else 📥 Logged to Inbox))
+- An unescaped print-document write in one tool (category: markup written into a print frame without escaping; fix: escape text, coerce numbers, allow-list keywords; the scanner also misses it because of a variable name). Fixed in this batch if Question 1 is "include" [Files: one print-tool source file under assets/js, named privately until fixed] → ✅ Fixed (b6fb551)
+- If the print fix is included: swap its private escape helper for the shared `window.escHTML` once `chore/security-debt-b8` adds it [Files: the same print-tool file] → 📥 Logged to chore/security-debt-b8
+- A preview frame may lose its sandbox attribute (to be confirmed read-only in Step 7; fix is to set it after insertion) [Files: one internal-tool source file under assets/js] → 📥 Logged to chore/security-debt-b8
+- `style-src` still allows inline styles; removing `'unsafe-inline'` there is a separate, larger decision because inline `style="..."` is used throughout [Files: index.html] → 📥 Logged to chore/csp-tightening
+- The IDE Live Server's injected reload script is blocked on port 5500, so auto-reload stops there; documented in the Master Reference (Question 2) [Files: tools/SK8Lytz_App_Master_Reference.md] → 🚫 No task: by design (owner chose manual refresh 2026-12-24)
+- Three inline handlers inside run-time templates are stripped by the HTML cleaner and never work (alias barcode Enter, tip editor blur and focus, one inventory hover); now pinned so the count cannot grow [Files: assets/js/inventory-module.js, assets/js/system-app-core.js, assets/js/tipz-module.js] → 📌 Tracked in the Follow-up Inbox (Batch 4 bullets)
+- `scripts/xss-audit.js` inline-handler rules only match `onclick|onchange|onsubmit|oninput`, and its sink rules miss writes through a variable named `doc` [Files: scripts/xss-audit.js] → 📌 Tracked in the Follow-up Inbox (Batch 4 scanner bullet); the variable-name write gap is 📥 Logged to Inbox (Batch 5 bullet)
+- The three converted buttons carry inline `background`/`border` colors that the `!important` class rules always override (dead style text) [Files: index.html] → 📥 Logged to Inbox
+- `qa-dashboard.html`, `tools/remote-capture.html` and `tools/remote-scanner.html` have no CSP at all [Files: qa-dashboard.html, tools/remote-capture.html, tools/remote-scanner.html] → 📥 Logged to chore/csp-tightening
+- A dev-only script under `scripts/` (`scripts/test-render.js:44`) contains an inline hover attribute in a test string; it is never loaded by a page [Files: scripts/test-render.js] → 🚫 No task: false positive (not loaded by any page)
+- jsPDF 4.2.1 is loaded but never called, and can create a script in a popup [Files: index.html] → 📌 Tracked in chore/cdn-library-tidy
+- DOMPurify is 3.0.5 on the CDN but `^3.4.5` in `package.json` (production and tests differ) [Files: index.html, package.json] → 📌 Tracked in chore/cdn-library-tidy
+- Meta-tag CSP cannot carry `frame-ancestors`, `report-uri` or `sandbox`, and GitHub Pages cannot set headers [Files: index.html] → 🚫 No task: by design (documented limitation)
+- The camera scanner cannot be driven by Claude; the owner checks it by hand [Files: none] → 🚫 No task: one-off owner action
+- Sweep records from Batch 3 existed only in gitignored `scratch/` and were lost; this batch keeps a one-page summary in this plan's Follow-ups [Files: docs/plans/chore-backend-security-hardening-pass5.md] → ✅ Fixed (sweep summary in this plan's Follow-ups)
+- Master Reference drift: `:278` and `:417` prescribe an inline `onmousedown` on `.h-resizer`; `:754-756` describe `'unsafe-inline'` as still present; `:753` may overstate what the sanitizer preserves [Files: tools/SK8Lytz_App_Master_Reference.md] → ✅ Fixed (this batch's ledger commit)
+- `CLAUDE.md` still says `index.html` is "very large, inline `<script>`/`<style>`"; after Batch 4 it has inline styles only [Files: CLAUDE.md] → ✅ Fixed (c631af6)
 
-## Follow-ups
-Build and validation findings (including the one-page browser sweep summary) are appended here by the dispatcher after the batch runs; this planning stage has none. Leftovers and Roadmap items are in the Out-of-scope list above, which is the single leftovers list.
-
-### Browser sweep summary (2026-12-24, owner logged in, http://127.0.0.1:5500, strict script-src live)
+## Browser Sweep Summary (2026-12-24, owner logged in, http://127.0.0.1:5500, strict script-src live)
 - Step 0 (before any edit): computed styles under dispatched hover confirmed the three class-forced buttons never changed visibly; the nine others changed exactly as mapped. Evidence kept privately.
 - Page load: exactly one violation, the Live Server's own injected reload script (`script-src-elem`); the local backup service "connection refused" line is the known unrelated noise. 0 inline handlers in the DOM.
 - Positive controls: an injected inline script and an injected `onclick` attribute were both blocked and reported (`script-src-elem`, `script-src-attr`); neither ran.
@@ -289,17 +286,20 @@ Build and validation findings (including the one-page browser sweep summary) are
 - Hover: under a real hover the audit stepper shows exactly the Step 0 colours (verified with the 0.2 s fade disabled for the reading; the automated browser did not advance the fade).
 - 390 px: no sideways scroll. Camera scanner, real print and the webcam/phone SOP capture are owner-only.
 
+## Follow-ups
+Build and validation findings (including the one-page browser sweep summary) are appended here by the dispatcher after the batch runs; this planning stage has none. Leftovers and Roadmap items are in the Out-of-scope list above, which is the single leftovers list.
+
 ### Dispositions after Batch 5 (owner "proceed", all defaults, 2026-12-24)
 - Print-document write without escaping → ✅ Fixed (this batch's code commit)
 - Swap the private print escape helper for the shared one → 📥 Logged to chore/security-debt-b8
 - Preview frame loses its sandbox attribute when inserted (confirmed read-only: the page's sanitizer drops it) → 📥 Logged to chore/security-debt-b8
 - Other markup in one tool built from stored values through the sanitizer without escaping (several render paths) → 📥 Logged to chore/security-debt-b8
-- `style-src 'unsafe-inline'` as the next policy step → 📥 Logged to Inbox
+- `style-src 'unsafe-inline'` as the next policy step → 📥 Logged to chore/csp-tightening
 - Live Server reload script blocked on port 5500 → 🚫 No task: by design (owner chose manual refresh 2026-12-24)
 - Three dead handlers in run-time templates → 📌 Tracked in Inbox (Batch 4 bullets)
-- XSS scanner misses writes through a variable named `doc` → 📥 Logged to Inbox (inline-handler coverage part is 📌 Tracked in the Batch 4 Inbox bullet)
+- XSS scanner misses writes through some variable names → 📥 Logged to Inbox (inline-handler coverage part is 📌 Tracked in the Batch 4 Inbox bullet)
 - Dead inline colour text on the three class-forced buttons → 📥 Logged to Inbox
-- Three internal tool pages have no CSP → 📥 Logged to Inbox
+- Three internal tool pages have no CSP → 📥 Logged to chore/csp-tightening
 - Inline hover attribute in a test-only script string → 🚫 No task: false positive
 - Unused PDF library and the sanitizer version gap → 📌 Tracked in chore/cdn-library-tidy
 - Meta-tag CSP cannot carry frame-ancestors / report-uri / sandbox → 🚫 No task: by design
