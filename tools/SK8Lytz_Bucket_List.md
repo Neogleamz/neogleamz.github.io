@@ -20,13 +20,13 @@ This document acts as the permanent, living task tracker integrated directly wit
 ### 🟢 P3 Backlog (Ideas & Sandbox)
 ### Target: `main`
 **Epic: PROFIT FORENSICZ Phase 3 (roadmap batch B9) (branch `feat/profit-forensicz-phase-3`)**
-*(Recovered by the 2026-12-24 follow-up audit — roadmap batch never logged)*
+*(Recovered by the 2026-12-24 lost-items audit — roadmap batch never logged)*
 
 - [ ] `feat/profit-forensicz-phase-3` : **PROFIT FORENSICZ Phase 3** - A `sales_orders` header table, a `v_profit_journal` security-invoker view, period-over-period comparison, tax by state and saved views. Needs owner approval for the schema changes at the plan stop. (Plan: [docs/plans/feat-profit-forensicz-phase-3.md](../docs/plans/feat-profit-forensicz-phase-3.md)) [Type: numbers, backend, ui] [Files: supabase/migrations/, assets/js/profit-forensicz-module.js, assets/js/neogleamz-engine.js, index.html, tests/profit-journal.test.js, tools/SK8Lytz_App_Master_Reference.md]
 
 ### Target: `main`
 **Epic: Webhook Math Test Harness (roadmap batch B10) (branch `chore/webhook-math-test-harness`)**
-*(Recovered by the 2026-12-24 follow-up audit — roadmap batch never logged)*
+*(Recovered by the 2026-12-24 lost-items audit — roadmap batch never logged)*
 
 - [ ] `chore/webhook-math-test-harness` : **Webhook Math Test Harness** - A Deno test harness for the Shopify webhook's money math, and a shared pure-math module used by both the webhook and the browser engine so the two can never drift. (Plan: [docs/plans/chore-webhook-math-test-harness.md](../docs/plans/chore-webhook-math-test-harness.md)) [Type: backend, numbers, tooling] [Files: supabase/functions/shopify-webhook/index.ts, supabase/functions/_shared/, assets/js/neogleamz-engine.js, tests/]
 
@@ -45,13 +45,13 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### Target: `main`
 **Epic: Realtime Sync Hardening (branch `fix/realtime-sync-hardening`)**
-*(Recovered by the 2026-12-24 follow-up audit — these leftovers were only written in the archived `fix/orderz-live-sync-followups` note and two ship reviews, never on an open task)*
+*(Recovered by the 2026-12-24 lost-items audit — these leftovers were only written in the archived `fix/orderz-live-sync-followups` note and two ship reviews, never on an open task)*
 
 - [ ] `fix/realtime-sync-hardening` : **Realtime Sync Hardening** - Close the live-update gaps left after the ORDERZ live-sync fixes: cached order data (salesDB and friends) stays in browser memory after sign-out; TASKZ has no catch-up after a long absence; a sales delete that misses the cache triggers a full reload; cascade deletes cause reload bursts; a quick sign-out/in can leave a stale red "load error" label; no sign-out → sign-in test exists. (Plan: [docs/plans/fix-realtime-sync-hardening.md](../docs/plans/fix-realtime-sync-hardening.md)) [Type: bug, backend, security] [Files: assets/js/system-realtime-sync.js, index.html, assets/js/sales-module.js, assets/js/task-engine.js, tests/realtime-sync.test.js]
 
 ### Target: `main`
 **Epic: Backend Security Hardening (branch `chore/backend-security-hardening`)**
-*(Recovered by the 2026-12-24 follow-up audit — these items lived only in security notes and an archived plan's recommendation. Neutral wording on purpose: details stay out of the public ledger until fixed.)*
+*(Recovered by the 2026-12-24 lost-items audit — these items lived only in security notes and an archived plan's recommendation. Neutral wording on purpose: details stay out of the public ledger until fixed.)*
 
 - [ ] `chore/backend-security-hardening` : **Backend Security Hardening** - Tighten the server side: the Shopify webhook's admin replay path (chosen from the request body and skipping the signature step; verify and narrow it), the wildcard allowed-origins setting on both edge functions (the signature check itself is already constant-time and force-sync already requires an admin login — confirm with regression tests), the few tables that still accept anonymous reads or inserts (decide per table), server-side authorization for the phone-to-PC scanner bridge channel, and the long-term Content-Security-Policy plan. Needs owner approval for RLS SQL and function deploys at the plan stop. (Plan: [docs/plans/chore-backend-security-hardening.md](../docs/plans/chore-backend-security-hardening.md)) [Type: security, backend] [Files: supabase/functions/shopify-webhook/index.ts, supabase/functions/shopify-force-sync/index.ts, supabase/migrations/, assets/js/inventory-module.js, index.html, tools/remote-scanner.html]
 
@@ -64,19 +64,19 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### Target: `main`
 **Epic: Profit Engine Corrections (roadmap batch B7) (branch `feat/profit-engine-corrections`)**
-*(Recovered by the 2026-12-24 follow-up audit — the PROFIT FORENSICZ roadmap said "each its own ledger item" but B7 was never logged)*
+*(Recovered by the 2026-12-24 lost-items audit — the PROFIT FORENSICZ roadmap said "each its own ledger item" but B7 was never logged)*
 
 - [ ] `feat/profit-engine-corrections` : **Profit Engine Corrections** - Engine behavior fixes from the PROFIT FORENSICZ roadmap (D19/D20/D21): refund-loss zeroing, replacements valued at list price, a donor label counted twice, the lineRevenue=total fallback, cost-only line revenue inside net; plus a replay of refund-bearing orders. Owner's locked accounting rules apply; every change starts with a failing test. (Plan: [docs/plans/feat-profit-engine-corrections.md](../docs/plans/feat-profit-engine-corrections.md)) [Type: numbers] [Files: assets/js/neogleamz-engine.js, assets/js/profit-forensicz-module.js, tests/profit-journal.test.js, tests/forensic-engine.test.js]
 
 ### Target: `main`
 **Epic: PACKERZ SOP Upload Product Id (branch `fix/packerz-sop-upload-product-id`)**
-*(Recovered by the 2026-12-24 follow-up audit — nomenclature remediation Batch 6 said "needs its own fix/* task", never logged)*
+*(Recovered by the 2026-12-24 lost-items audit — nomenclature remediation Batch 6 said "needs its own fix/* task", never logged)*
 
 - [ ] `fix/packerz-sop-upload-product-id` : **PACKERZ SOP Upload Product Id** - Media uploaded from a PACKERZ SOP step is filed under `sops/packerz/unknown/` because the upload button never carries its product id and the fallback looks up a dropdown that no longer exists. Also decide whether the dormant inline SOP QA preview feature is finished or removed. (Plan: [docs/plans/fix-packerz-sop-upload-product-id.md](../docs/plans/fix-packerz-sop-upload-product-id.md)) [Type: bug, ui] [Files: assets/js/production-module.js, assets/js/packerz-module.js, scripts/nomenclature-baseline.json]
 
 ### Target: `main`
 **Epic: Remote Tools Follow-ups (branch `fix/remote-tools-followups`)**
-*(Recovered by the 2026-12-24 follow-up audit — listed as "Follow-ups (not fixed)" in the archived `chore/remote-tools-inline-handlers` note)*
+*(Recovered by the 2026-12-24 lost-items audit — listed as not fixed in the archived `chore/remote-tools-inline-handlers` note)*
 
 - [ ] `fix/remote-tools-followups` : **Remote Tools Follow-ups** - Remote scanner page fixes: a duplicated element id, a "✕ Close" label that breaks the Close-button rule, 45px steppers under the 48px minimum and tabs that cannot take keyboard focus, a phone-to-PC planning update that never arrives (wrong channel variable), a Close that may not work on phones opened from the QR code; plus teach the naming scanner the el() pattern and make tools/ XSS findings blocking. (Plan: [docs/plans/fix-remote-tools-followups.md](../docs/plans/fix-remote-tools-followups.md)) [Type: ui, security] [Files: tools/remote-scanner.html, assets/js/inventory-module.js, scripts/nomenclature-audit.js, scripts/xss-audit.js]
 
@@ -89,7 +89,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### Target: `main`
 **Epic: Security Debt Cluster b9 (b8's out-of-scope list) (branch `chore/security-debt-b9`)**
-*(Recovered by the 2026-12-24 follow-up audit — b8's plan said "log as new ledger items, owner to prioritise", never logged)*
+*(Recovered by the 2026-12-24 lost-items audit — b8's plan said "log as new ledger items, owner to prioritise", never logged)*
 
 - [ ] `chore/security-debt-b9` : **Security Debt Cluster b9** - The items b8's plan left out of scope: social card/table renderers and avatar attributes, the full SOP viewer and rich-text rendering, a manual taint review of the labelz/ceo/bom/task-engine modules, the alias-modal SKU bug, the displayName global, 4-state error gaps in sales/analytics catch blocks, and teaching the XSS scanner its multi-line-ternary and bare-variable blind spots. (Plan: [docs/plans/chore-security-debt-b9.md](../docs/plans/chore-security-debt-b9.md)) [Type: security] [Files: assets/js/socialz-module.js, assets/js/production-module.js, assets/js/labelz-module.js, assets/js/ceo-module.js, assets/js/bom-module.js, assets/js/task-engine.js, assets/js/sales-module.js, assets/js/analytics-module.js, scripts/xss-audit.js]
 
@@ -101,7 +101,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### Target: `main`
 **Epic: Docs & Audit Baseline Hygiene (branch `chore/docs-and-audit-baseline-hygiene`)**
-*(Recovered by the 2026-12-24 follow-up audit — from the PROFIT FORENSICZ plan and nomenclature remediation Batch 4)*
+*(Recovered by the 2026-12-24 lost-items audit — from the PROFIT FORENSICZ plan and nomenclature remediation Batch 4)*
 
 - [ ] `chore/docs-and-audit-baseline-hygiene` : **Docs & Audit Baseline Hygiene** - Remove the duplicated Master Reference blocks (the whole §2 appears twice, plus repeated Event Delegation, Real-Time Sync, DOM Security, Caching Matrix, live-sync hardening and version-bumping blocks), add the missing §10.D "Known deviation" paragraph, correct the "remote migration history is empty" wording, and refresh the naming-scanner baseline (still its first capture; includes a stale entry for a dropdown that no longer exists). The earlier wrong §10.B/§10.C sections and the close-button standard were already fixed. (Plan: [docs/plans/chore-docs-and-audit-baseline-hygiene.md](../docs/plans/chore-docs-and-audit-baseline-hygiene.md)) [Type: tooling] [Files: tools/SK8Lytz_App_Master_Reference.md, scripts/nomenclature-baseline.json]
 
