@@ -90,8 +90,8 @@ Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`
 3. Run only **[READ-ONLY]** steps: navigation, filters, opening/closing modals, Cancel paths, client-side validation. Per step: find the label → click/type → `browser_wait_for` the expected text; handle dialogs.
 4. Evidence: console errors, `supabase.co` requests that are not 2xx, screenshots at 1280 and 390 px saved as `scratch/walkthrough/<slug>-<n>.png`.
 - Never type credentials, never `browser_run_code_unsafe`, never write data unless the owner says so, never touch the live site.
-- **Live Server reloads the page whenever any file in the workspace changes** (including screenshots saved under `scratch/`). Element refs go stale after a reload: re-run `browser_find`, and take screenshots between flows, not in the middle of one. The login session survives a reload.
-- **CSP probes:** the Playwright evaluate call itself can run `eval`, so it proves nothing. To test whether the page's policy blocks `eval`, `new Function` or a `fetch`, schedule the probe with `setTimeout` and read the result in a second call, and listen for `securitypolicyviolation` events. Use real clicks for UI steps.
+- **Live Server can reload the page when a file in the workspace changes** (observed 2026-12-24, including screenshots saved under `scratch/`). Element refs go stale after a reload: re-run `browser_find`, and take screenshots between flows, not in the middle of one. The login session survives a reload.
+- **CSP probes:** the Playwright evaluate call itself can run `eval`, so it proves nothing. To test whether the page's policy blocks `eval`, `new Function` or a `fetch`, schedule the probe with `setTimeout` and read the result in a second call, and listen for `securitypolicyviolation` events. Use real clicks for UI steps. `browser_evaluate` is outside this file's pre-approved tools, so each probe goes through the owner's normal permission prompt.
 - A failed step is a bug: fix it if in scope (then re-run step 6), otherwise put it on the Follow-ups list.
 
 ## 6c. Numbers check (numbers tasks only)
