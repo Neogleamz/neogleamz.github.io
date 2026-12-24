@@ -53,6 +53,6 @@ When presenting the Dependency Proposal (step 2), render exactly this structure.
 ```
 
 #### 🎯 Approval Gate
-`> [!IMPORTANT]` block: "Do I have permission to add `<package-name>` to the project? Type **'approved'** or suggest an alternative."
+`> [!IMPORTANT]` block: "Do I have permission to add `<package-name>` to the project? Approve it, or suggest an alternative." Then ask it as a clickable question: "Approve (Recommended)" / "Suggest an alternative" (typed replies still work).
 
 After approval, finish with a short table: pinned version, SRI hash added, CSP changed (yes/no), `npm audit` result, Master Reference note, and a "🧷 Follow-ups: N found · N fixed · N logged · N no-task" row.

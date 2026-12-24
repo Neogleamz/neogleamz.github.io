@@ -52,4 +52,4 @@ For each 🔴 Critical flaw, a `> [!CAUTION]` block with:
 A `> [!TIP]` block with the safer approach in 3-5 sentences.
 
 #### 🎯 Decision Gate
-A `> [!IMPORTANT]` block: "**[A]** Proceed with original idea | **[B]** Adopt the mitigation | **[C]** Scrap entirely". After the answer, show each flaw's follow-up tag and a `🧷 Follow-ups: N found · N fixed · N logged · N no-task` line.
+A `> [!IMPORTANT]` block: "**[A]** Proceed with original idea | **[B]** Adopt the mitigation | **[C]** Scrap entirely", then the same three as a clickable question. After the answer, show each flaw's follow-up tag and a `🧷 Follow-ups: N found · N fixed · N logged · N no-task` line.

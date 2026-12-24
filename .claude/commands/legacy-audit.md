@@ -75,4 +75,4 @@ When presenting the Audit Report (step 2), render exactly this structure. Do not
 ```
 
 #### 🎯 Refactoring Plan Preview
-A `> [!NOTE]` block with a 2-3 sentence summary of the strategy, then a `> [!IMPORTANT]` block: "Type **'proceed'** to execute the cleanup."
+A `> [!NOTE]` block with a 2-3 sentence summary of the strategy, then a `> [!IMPORTANT]` block: "Proceed with the cleanup?" Then ask it as a clickable question (`AskUserQuestion`; typed replies still work).

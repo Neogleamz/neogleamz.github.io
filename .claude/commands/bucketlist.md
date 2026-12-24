@@ -61,7 +61,7 @@ Present the combined plan, then **stop**. End with exactly these parts:
 2. **Kit per task**, plain English, e.g. "Numbers task: a stronger model builds it, tests are written first, and I recheck the totals against the database."
 3. **Questions** (numbered, each with a default) if anything is unclear — "defaults" accepts them all. Show them in the text, then ask them with `AskUserQuestion` (clickable question, CLAUDE.md § The owner's pipeline): each default is the first option, marked "(Recommended)".
 4. **What your "proceed" approves:** every SQL step ("adds a nullable `postage_source` column to `sales_ledger`; safe for the current code"), every edge-function deploy ("redeploys `shopify-webhook`; runs at the end of `/ship-it`"), every production data write (with its backup). Write "No database changes, deploys or data writes" when there are none.
-5. A clickable approval question, "Build Batch N?": "Proceed with all defaults (Recommended)" / "Hold, I have feedback" (typed "proceed" / "defaults" still works). With more than 3 numbered questions, follow the "Accept all defaults?" pattern in CLAUDE.md.
+5. A clickable approval question, "Build Batch N?": "Proceed with all defaults (Recommended)" / "Hold, I have feedback" (typed "proceed" / "defaults" still works). Ask the numbered questions and this approval in one `AskUserQuestion` call (approval last). With more than 3 numbered questions, follow the "Accept all defaults?" pattern in CLAUDE.md.
 
 One "proceed"/"defaults" covers everything listed — never ask again for those items (CLAUDE.md § Database changes & deploys). Anything new that appears later and is not on the list needs its own yes.
 

@@ -23,7 +23,7 @@ button, svg { outline: 1px solid rgba(255, 255, 0, 0.8) !important; }
    - `browser_resize` to **1280** and **390** wide; `browser_take_screenshot` each to `scratch/ui_xray/<slug>-<width>.png`; `browser_snapshot` with boxes to check 48px tap zones and horizontal overflow at 390.
    - **Fallback** (Playwright unavailable or the owner declines): give the owner this DevTools console line to paste, then ask for full screenshots at desktop and phone width:
      `document.head.insertAdjacentHTML('beforeend', '<style id="ui-xray-debugger">*{outline:1px solid rgba(255,0,0,.5)!important;background:rgba(0,255,0,.05)!important}div{outline:1px solid rgba(0,150,255,.8)!important}span{outline:1px solid rgba(255,100,0,.8)!important}button,svg{outline:1px solid rgba(255,255,0,.8)!important}</style>')`
-2. **Diagnose.** From the outlines and measured boxes, name the exact flexbox conflict (e.g. fixed widths fighting `justify-content`, missing `flex-wrap`, no `min-width: 0` on a squeezed title). Present it in the output format below and HALT. Approval: **"proceed"** or **"defaults"**.
+2. **Diagnose.** From the outlines and measured boxes, name the exact flexbox conflict (e.g. fixed widths fighting `justify-content`, missing `flex-wrap`, no `min-width: 0` on a squeezed title). Present it in the output format below and HALT. Approval: **"proceed"** or **"defaults"**, typed or clicked (clickable question).
 3. **Tear down.** Whatever the answer, remove the X-Ray (reload the page, or `document.getElementById('ui-xray-debugger').remove()`). Nothing to remove from files; confirm `git diff` contains no `ui-xray-debugger`.
 4. **Fix on a branch.** Use the current task branch if the layout belongs to it; otherwise `git fetch origin main` then `git checkout -b fix/<slug> origin/main`. Apply fluid Flexbox fixes (`wrap`, `min-content`/`max-content`, `clamp()`, `%`/`vw`) per CLAUDE.md § Hard constraints and § UI design standards — no `position:absolute` hacks, negative margins or new utility classes.
 5. **Validate and prove.** Run CLAUDE.md § Post-task validation swarm. Re-take the 1280 and 390 screenshots without the X-Ray and compare with step 1 (§ Verification mandate).
@@ -65,7 +65,7 @@ A Mermaid `graph TD` of the nested DOM around the conflict, marking where it hap
 A `> [!TIP]` block with the exact CSS changes in fenced code blocks.
 
 #### 🎯 Approval Gate
-A `> [!IMPORTANT]` block: "Reply **proceed** (or **defaults**). Your proceed approves: the CSS change in <files> and one `fix(ui)` commit on `<branch>`."
+A `> [!IMPORTANT]` block: "Your proceed approves: the CSS change in <files> and one `fix(ui)` commit on `<branch>`." Then ask it as a clickable question (`AskUserQuestion`; typed replies still work).
 
 ### ✅ Fix Result (after step 7)
 | Gate | Result |

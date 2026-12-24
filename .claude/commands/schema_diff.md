@@ -61,4 +61,4 @@ Render exactly this structure. Do not summarize as prose.
 For each real drift row, a `> [!WARNING]` block in plain English: what differs, what could break, and its follow-up tag.
 
 #### 🔒 Read-Only Lock
-`> [!IMPORTANT]` block: "Read-only diagnostics complete. Type **'Defibrillate'** to authorize repair (new migration, or an owner-approved history repair)."
+`> [!IMPORTANT]` block: "Read-only diagnostics complete. Choose **Defibrillate** to authorize repair (new migration, or an owner-approved history repair)." Then ask the step 4 clickable question ("Stay read-only (Recommended)" first).

@@ -63,14 +63,14 @@ A `> [!WARNING]` block: why it broke, in plain English first, then the exact var
 A `> [!NOTE]` block saying what changes and why, then the code in a fenced block with the language.
 
 #### 🎯 Approval Gate
-A `> [!IMPORTANT]` block: "Reply **proceed** (or **defaults** / **apply fix**). Your proceed approves: the code change in <files>, a regression test, and one fix commit on `<branch>`."
+A `> [!IMPORTANT]` block: "Your proceed approves: the code change in <files>, a regression test, and one fix commit on `<branch>`." Then ask the clickable approval question from step 4.
 
 ### 🔬 Theory Matrix (deep mode, replaces Proposed Fix)
 
 | sysLog probe | File | Line | Payload tracked |
 |---|---|---|---|
 
-Then one `> [!WARNING]` card per theory: **Theory N: title** · Root cause · Evidence (from the probe output) · Fix approach (one sentence) · Confidence 🔴 High / 🟡 Medium / 🟢 Low. Approval gate: "Reply **1**, **2** or **3**, **defaults** (Theory with highest confidence), or describe your own."
+Then one `> [!WARNING]` card per theory: **Theory N: title** · Root cause · Evidence (from the probe output) · Fix approach (one sentence) · Confidence 🔴 High / 🟡 Medium / 🟢 Low. Approval gate: a clickable question with one option per theory (highest confidence first, "(Recommended)"; "Other" lets the owner describe their own). Typed **1** / **2** / **3** / **defaults** still works.
 
 ### ✅ Fix Result (after step 9)
 

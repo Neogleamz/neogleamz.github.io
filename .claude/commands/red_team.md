@@ -24,7 +24,7 @@ When the owner invokes `/red_team` (or asks for a security audit or "attack surf
    - **Confirmed exploitable** → its own task under `### 🔴 P0 Critical (Blockers & Hotfixes)` (never inside an Epic block, which archiving can bury). **Neutral wording only, for every security entry (P0 and Technical Debt alike):** e.g. "Security hardening: unescaped database value in <module>", `[Type: security] [Files: …]`. No payload, exploit steps or exploitability detail.
    - **Warnings and plausible-but-unproven vectors** → `## 🧹 Technical Debt` (Target/Epic format, `[Files:]` tag), with the same neutral wording (the ledger is public).
    - Commit only the ledger as `chore(ledger): log red-team findings`.
-5. **Debrief halt.** Present the report below, then ask whether the owner authorizes patches (a `/bucketlist` task with `[Type: security]`, built on opus). Record the owner's answer: append `{FU: owner chose patch or defer for this finding (from red_team) → open}` to the P0 line (hydrate again if needed), then commit the ledger as `chore(ledger): record red-team decision`.
+5. **Debrief halt.** Present the report below, then ask, as a clickable question ("Patch it (Recommended)" / "Defer"), whether the owner authorizes patches (a `/bucketlist` task with `[Type: security]`, built on opus). Record the owner's answer: append `{FU: owner chose patch or defer for this finding (from red_team) → open}` to the P0 line (hydrate again if needed), then commit the ledger as `chore(ledger): record red-team decision`.
 
 Link files with relative markdown links, e.g. [ship-it.md](.claude/commands/ship-it.md); never `file:///`.
 

@@ -12,7 +12,7 @@ Step 1 of the owner's pipeline (CLAUDE.md § The owner's pipeline). When the own
 
 1. **Swarm Architect persona:** act as a Lead Systems Architect for Vanilla JS, Supabase and Web Bluetooth. Explore theories, weigh trade-offs and map the logic against CLAUDE.md § Hard constraints and the [Master Reference](tools/SK8Lytz_App_Master_Reference.md).
 
-2. **Questioning method:** use the `superpowers:brainstorming` method only — one question at a time, play back what you understood, then 2–3 approaches with a recommendation. Ask each question and the approach choice as a clickable question (clickable question, CLAUDE.md § The owner's pipeline) whenever the answer can be offered as options. Do NOT let it write `docs/superpowers/specs/`, commit, or hand off to `superpowers:writing-plans`.
+2. **Questioning method:** use the `superpowers:brainstorming` method only — one question at a time, play back what you understood, then 2–3 approaches with a recommendation. Ask each question and the approach choice as a clickable question (CLAUDE.md § The owner's pipeline) whenever the answer can be offered as options. Do NOT let it write `docs/superpowers/specs/`, commit, or hand off to `superpowers:writing-plans`.
 
 3. **Validation (real agents, transparent dispatch):**
    - Dispatch `explore-mapper` (Agent tool, `subagent_type: explore-mapper`) to map where the idea plugs in: files, DOM IDs, delegator tokens, Supabase tables.

@@ -17,8 +17,8 @@ When the owner runs `/panic-button` (or says "PANIC", "everything is broken", "e
    - Then ask the owner for the exact console error or what looks broken, only for what the checks above did not show.
 4. **Safe escape routes.** Give exact commands, what each does in plain English, and what could be lost. Do not run anything destructive yourself. Typical routes:
    - Local only: `git merge --abort` / `git rebase --abort`, or throw the branch away with `/save-point` and say "abort" (Path B).
-   - **Live site broken by a pushed commit:** roll back with `git revert` on `main` (`git revert --no-edit <sha>`, or `git revert -m 1 --no-edit <merge-sha>` for a merge), then `git push origin main`. Run this only after the owner says yes to that exact sha. Never `reset --hard` or force-push `main`.
-   - **Edge function broken:** redeploy the last good version from git (the `/ship-it` deploy step, with its pre-flight checks), only on the owner's yes.
+   - **Live site broken by a pushed commit:** roll back with `git revert` on `main` (`git revert --no-edit <sha>`, or `git revert -m 1 --no-edit <merge-sha>` for a merge), then `git push origin main`. Run this only after the owner says yes to that exact sha (a clickable question naming the sha, "No, keep investigating" first). Never `reset --hard` or force-push `main`.
+   - **Edge function broken:** redeploy the last good version from git (the `/ship-it` deploy step, with its pre-flight checks), only on the owner's yes (clickable question).
    - **Database change broken:** no live SQL from Crisis Mode. Note the rollback SQL needed; it runs later through `/bug-hunter` under CLAUDE.md § Database changes & deploys (HYBRID).
 5. **Hold.** Stay read-only until the owner types **"Crisis Averted"** or aborts through `/save-point` (Path B).
 6. **Exit: no lost lessons.** After "Crisis Averted", summarise the root cause in plain English and propose the permanent fix or guardrail as an `/idea-intake` task, or name the open task it folds into. Handle it per CLAUDE.md § No orphaned findings: if the owner declines, tag `🚫 No task: owner declined <YYYY-MM-DD>`; if they move on without answering, log it to `## 📥 Follow-up Inbox` (hydrate first, own `chore(ledger)` commit). Hand any code fix to `/bug-hunter`.
@@ -59,7 +59,7 @@ One `> [!IMPORTANT]` block per option:
 Live rollback options must say "I run this only if you say yes to this exact commit."
 
 #### 🔒 Read-Only Lock Reminder
-A `> [!NOTE]` block: "I am in **Read-Only Crisis Mode**. I will not edit anything until you type **'Crisis Averted'** or abort with `/save-point` (Path B)."
+A `> [!NOTE]` block: "I am in **Read-Only Crisis Mode**. I will not edit anything until you choose **Crisis Averted** (clickable question at the end of each report; typing it still works) or abort with `/save-point` (Path B)."
 
 ### ✅ Crisis Closed (step 6)
 | Gate | Result |
