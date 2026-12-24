@@ -1,5 +1,13 @@
 # SK8Lytz Application Changelog
 
+## [Unreleased]
+
+### ✨ Features & Bug Fixes
+- `fix/orderz-live-sync-followups` : **ORDERZ Live-Sync Follow-ups** — Closed the gaps left in the live-update path after `fix/orderz-missing-latest-orders`: task and work-order DELETE misses now refetch (dead refetch names removed); task comment and activity realtime events land in the right caches; a failed ORDERZ load shows a fixed-text "couldn't load" state on the `#liveSyncStatus` label and keeps the last table with one notice; queued renders and timers are discarded on sign-out. Shipped in `bdcf850`; merged to main in `1e60ed0`. Verified: 745/745 tests.
+
+### 🧹 Chores & Cleanup
+- `chore/label-cost-review-followups` : **Label-Cost Box Review Follow-ups** — Review fixes to the label-cost box: a partly failed save now logs the before-values to the session System Log; "were refreshed" wording appears only when the refresh succeeded; protection is source-based (Billing CSV and Etsy statement rows stay locked even at $0); zero-cost sibling markers are cleared on save; six design-doc and xss-audit comment lines renamed to the hyphenated command names. Shipped in `b585e22`; merged to main in `1e60ed0`. Verified: 745/745 tests.
+
 ## [1.6.4] - 2026-12-23
 
 ### ✨ Features & Bug Fixes
