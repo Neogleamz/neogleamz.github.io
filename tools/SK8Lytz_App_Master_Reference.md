@@ -560,6 +560,17 @@ Known verified tables currently in active use across the JavaScript modules:
 - `raw_orders`, `raw_parcel_summary`, `raw_parcel_items`: Webhook inbound raw data caches.
 - `socialz_audience`: Outreach CRM for skaters (`name`, `is_favorite`, `avatar_url`).
 
+### Telemetry & Logging (written by the SK8Lytz mobile app and the daemon, not by this repo)
+Hardened 2026-12-24 by migration `20261224120000_harden_remaining_anon_policies.sql` (`chore/backend-security-hardening` Batch 1; rollback `docs/plans/chore-backend-security-hardening_ROLLBACK.sql`). No code in this repository reads or writes these tables; logged-out app/daemon inserts stay allowed by design, bounded by size limits.
+- `telemetry_errors`, `remote_debug_logs`, `discovered_devices_telemetry`: one INSERT policy each, `<table>_insert_clients` (`TO anon, authenticated`). Reads: `telemetry_errors` admin ALL; `discovered_devices_telemetry` admin/moderator SELECT; `remote_debug_logs` has no read policy (service role only).
+- `crash_telemetry` (live-only table, no CREATE in the migrations folder): anon INSERT only with `user_id IS NULL`; authenticated INSERT own id or NULL; admin ALL. Also carries value-list checks on `severity` (FATAL/ERROR/WARN/INFO) and `status` (OPEN/INVESTIGATING/RESOLVED/IGNORED).
+- `telemetry_snapshots`: one INSERT policy, `Enable insert for authenticated users and anon` (`TO anon, authenticated`); no read policy. Actively written by the app.
+- Size limits (CHECK constraints, validated): `ck_telemetry_errors_size` (message ≤ 8,000 chars, stack trace ≤ 32,000, session ≤ 200, event type ≤ 100, raw context ≤ 64 KB); `ck_remote_debug_logs_size` (message ≤ 8,000, session ≤ 200, event type ≤ 100, data ≤ 64 KB, device info ≤ 16 KB); `ck_discovered_devices_telemetry_size` (MAC ≤ 64, product type ≤ 100, manufacturer data ≤ 1,024, rssi −128..127); `ck_crash_telemetry_size` (signature ≤ 1,000, stack trace ≤ 32,000, app version ≤ 64, severity ≤ 32, breadcrumbs ≤ 128 KB, environment ≤ 64 KB); `ck_telemetry_snapshots_size` (session ≤ 200, device ≤ 200, event type ≤ 100, metadata ≤ 64 KB). JSON sizes are `octet_length(col::text)`.
+- Views `view_crash_aggregates`, `view_telemetry_errors_aggregates`: `security_invoker = true` (the underlying admin-only row rules apply to the caller: admins see aggregates, everyone else nothing); no anon privileges; authenticated SELECT only.
+- `daemon_status` (single fixed-id row): anon INSERT/UPDATE limited to id `00000000-0000-0000-0000-000000000000`, public SELECT; unchanged, by design.
+- `feature_flags`: public SELECT (unchanged, owner default 2026-12-24); admin manage policy `feature_flags_admin_manage` (ALL, `TO authenticated`, admin role check).
+- `admin_audit_logs`: written by the `shopify-webhook` replay branch (`action = 'webhook_replay'`, `admin_id = target_user_id = <admin id>`, `reason = <shopify_event_id>`); see §7.E.
+
 ### Task Engine (ERP Command Center)
 - `projectz`: Top-level Asana-style hierarchical container for tracking initiatives. Fields: `title`, `color_hex`, `visibility`, `health_status`, `is_archived`.
 - `teams`, `team_members`: Identity architecture grouping users for assignments. (`is_archived` flags soft-deleted states).
@@ -618,7 +629,9 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
 - **`paneNexlImportz` (Data Sync)**:
   - Contains distinct `.import-card` blocks. Forces uploaded payload data strings sequentially into the `sandboxDataModal` for deduplication.
 - **`paneNexlSalez` (Ledger)**:
-  - Strictly Read-Only interface. Renders inbound logic via collapsible classes: `.salez-record` (Standard), `.replacement-row` (Warranty), and `.refund-row` (Ghost Revenue). 
+  - Strictly Read-Only interface. Renders inbound logic via collapsible classes: `.salez-record` (Standard), `.replacement-row` (Warranty), and `.refund-row` (Ghost Revenue).
+  - **🪝 Webhooks Manager card** (`index.html` ~3047-3053): **⚡ FORCE SYNC** opens `force-sync-modal` ("⚡ FORCE SYNC ORDER": `forceSyncInput` + `btnForceSyncSubmit` "🚀 SYNC NOW" → `shopify-force-sync`); **OPEN MANAGER** opens the "🪝 Webhook Events Log" (`#webhooksModal`, `btnManuallyRunWebhook` "Manually Run Selected" = admin replay through `shopify-webhook`). These live here, not in REVENUEZ → ORDERZ (location documented 2026-12-24).
+  - **🔗 SKU Alias Manager card**: **🔄 SYNC CATALOG** (`btnTriggerShopifyCatalogSync`) calls `shopify-force-sync` with `{ sync_catalog: true }`. 
 
 #### 2. STOCKPILEZ (Inventory Logistics)
 - **`panePipeline` (DATAZ)**:
@@ -704,6 +717,13 @@ To prevent compounding data corruption from Shopify retries, the edge function M
 * **Permission Scopes:** The Custom App must explicitly be granted `read_orders`, `read_fulfillments`, and critically, `read_all_orders` (to access history beyond 60 days).
 * **Payout Logic:** The `actual_payout` extraction specifically searches for `SALE` or `CAPTURE` transaction events within the order's history. It is a calculated field: `(Captured Amount) - (Shopify Payment Fees)`.
 * **The Label Cost Limitation:** Due to structural API limitations, Shopify's public API does NOT expose specific shipping label costs purchased through Shopify Shipping. This is intentionally omitted from the backfill script; label costs must be calculated via internal COGS estimation or manually backfilled via the Shopify Billing CSV Importer in the CEO Dashboard, which maps raw charges to the `sales_ledger`. Since label-cost Batch B4b the importer reads `postage_source`, stamps `billing_csv` on every row that receives a cost (clearing a zeroed sibling's `label_tag`/`billing_csv` source to NULL), skips WHOLE any order holding a `manual`/`etsy_statement`/unrecognised source with cost > 0 and reports it in the trace (owner Q-B2-2; clear the source by SQL to re-open it), overrides a `not_required` marker when the CSV shows a charge (counted in the trace), and its rollback CSV appends `old_postage_source,new_postage_source` after the four cost columns (formula-guarded, downloaded before the first write). The CSV backfill itself (B4c) is parked until the owner supplies the files; Etsy/eBay/TikTok labels still have no importer (B4d).
+
+### E. CORS, Method Guards & Replay Audit (`chore/backend-security-hardening` Batch 1, source 2026-12-24; live after the next `/ship-it` deploy of both functions)
+* **CORS allowlist:** both functions share a byte-identical `CORS ALLOWLIST` sentinel block (`buildCorsHeaders`). Only `https://neogleamz.github.io`, `http://127.0.0.1:5500` and `http://localhost:5500` are echoed in `Access-Control-Allow-Origin`; any other or missing origin gets no allow-origin header (never `*`). Every response carries `Vary: Origin`, `Access-Control-Allow-Headers: authorization, x-client-info, apikey, content-type` and `Access-Control-Allow-Methods: POST, OPTIONS`. `OPTIONS` answers 204 for an allowed origin and 403 otherwise. Server-to-server callers (Shopify, force-sync's proxy call, scripts) send no Origin and are unaffected; CORS is not the auth boundary.
+* **Method guards:** `shopify-webhook` answers 405 for non-POST (unchanged); `shopify-force-sync` now answers 405 for anything other than POST/OPTIONS before reading the body.
+* **JWT flags (decided):** `shopify-webhook` stays `verify_jwt = false` permanently (Shopify signs the body; the replay branch checks the admin token itself), deployed with `--no-verify-jwt`. `shopify-force-sync` stays `verify_jwt = true` (config.toml and live), deployed without that flag, and still re-checks the admin role in code. Pinned by `tests/edge-function-security.test.js`.
+* **Signature check:** `verifyShopifyWebhook` uses `crypto.subtle.verify('HMAC', …)` over the raw body (the platform verification primitive, not a string compare), wrapped in `SIGNATURE VERIFY` sentinels and tested behaviourally with real HMACs.
+* **Admin replay:** reviewed and sound (server-side `auth.getUser`, `user_profiles.role = 'admin'`, fail-closed, payload replaced from the stored log row). Added: `shopify_event_id` must be a string ≤ 200 chars (else 400), and one `admin_audit_logs` row (`webhook_replay`) is written before the log read; if that insert fails the replay is refused with 500.
 
 ---
 
