@@ -119,11 +119,11 @@ This document acts as the permanent, living task tracker integrated directly wit
 ## 📥 Follow-up Inbox
 *Anything noticed and not fixed lands here (one bullet per item) unless it fits an open task. `/wind-down` triages it into tasks — see CLAUDE.md § No orphaned findings.*
 
+- 📥 2026-12-24 · Med · from /wind-down workspace sync · branch `chore/wip-2026-12-24` holds 4 rule and workflow edits from this session (CLAUDE.md public-wording rule, /bucketlist public-wording check, /ship-it rebuild recipe for unpushed commits, test-lint-runner nul rule); it ships via /ship-it and the config test passes 47/47 [Files: CLAUDE.md, .claude/commands/bucketlist.md, .claude/commands/ship-it.md, .claude/agents/test-lint-runner.md]
 - 📥 2026-12-24 · Low · from backend-hardening batch 2 test guide · a refused Hub backup export shows only "Export Error" in the status bar, with no message next to the button [Files: assets/js/system-tools-module.js]
 - 📥 2026-12-24 · Low · from backend-hardening batch 2 test guide · the Backup & Restore button column uses a fixed 220px width instead of responsive sizing [Files: index.html]
 - 📥 2026-12-24 · Low · from backend-hardening batch 1 test guide · the Webhook Events Log close button shows the ✕ symbol instead of the word Close (index.html about line 7587) [Files: index.html]
 - 📥 2026-12-24 · Low · from backend-hardening batch 1 test guide · webhook replay success uses a blocking alert() instead of the status bar (sales-module.js about line 3086) [Files: assets/js/sales-module.js]
-- 📥 2026-12-24 · Low · from backend-hardening batch 1 validation · the tests-and-lint agent sent ESLint JSON output to a file named nul in the repo root (Windows reserved name, needed a long-path delete); its instructions should forbid redirecting to nul [Files: .claude/agents/test-lint-runner.md]
 
 
 
@@ -153,6 +153,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 - 📥 2026-12-24 · Low · from /ship-it gate swarm (chore/workflow-overhaul) · when a gate agent dies mid-run (usage limit or error) /ship-it has no written rule; add "never count it as a pass: re-run after the reset, or review manually and say so in the gate row" [Files: .claude/commands/ship-it.md] — 📥 Logged to chore/workflow-polish
 - 📥 2026-12-24 · Low · from /ship-it live smoke check (chore/workflow-overhaul) · Playwright saves snapshots and console logs into a .playwright-mcp folder in the repo root (gitignored); /wind-down should delete that folder after closing the browser, and the browser steps should mention it [Files: .claude/commands/wind-down.md, .claude/commands/ship-it.md] — 📥 Logged to chore/workflow-polish
 - 📥 2026-12-24 · Med · from the stranded-branch question after /wind-down · a leftover branch can sit for months because /gitcleanup only removes branches git considers merged, and work that was redone on main by another route never counts as merged; make /wind-down's loose-ends scan offer to delete a leftover branch right in its report when nothing unique is on it (owner yes, then a forced delete), instead of only listing it as a trap [Files: .claude/commands/wind-down.md, .claude/commands/gitcleanup.md, .claude/agents/git-cleanup-agent.md] — 📥 Logged to chore/workflow-polish
+- 📥 2026-12-24 · Low · from backend-hardening batch 1 validation · the tests-and-lint agent sent ESLint JSON output to a file named nul in the repo root (Windows reserved name, needed a long-path delete); its instructions should forbid redirecting to nul [Files: .claude/agents/test-lint-runner.md] — ✅ Fixed (test-lint-runner now forbids writing to nul; rides `chore/wip-2026-12-24`, ships via /ship-it)
 
 ### Target: `main`
 **Epic: Workflow & Rules Overhaul (branch `chore/workflow-overhaul`)**
