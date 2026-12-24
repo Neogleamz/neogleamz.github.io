@@ -96,13 +96,14 @@ const MIG_POLICIES = policyOps(MIG_STMTS);
 const RB_POLICIES = policyOps(RB_STMTS);
 
 describe('anonymous-policy hardening migration: files exist', () => {
-    test('exactly one migration file ends with the planned suffix, newer than 20261223071428', () => {
+    test('exactly one migration file ends with the planned suffix, newer than 20261223071428 and uniquely stamped', () => {
         expect(migPath).not.toBeNull();
         const stamp = path.basename(migPath).slice(0, 14);
         expect(/^\d{14}$/.test(stamp)).toBe(true);
         expect(stamp > '20261223071428').toBe(true);
+        // Later batches add newer migrations, so only require that no other file shares this stamp.
         const others = fs.readdirSync(MIG_DIR).filter((f) => f.endsWith('.sql') && !f.endsWith(SUFFIX));
-        others.forEach((f) => expect(stamp > f.slice(0, 14)).toBe(true));
+        others.forEach((f) => expect(f.slice(0, 14)).not.toBe(stamp));
     });
 
     test('the rollback file exists', () => {
