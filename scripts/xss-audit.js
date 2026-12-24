@@ -9,8 +9,9 @@
  *   node scripts/xss-audit.js           — report all violations, exit 1 if any
  *   node scripts/xss-audit.js --warn    — report violations, always exit 0 (CI advisory)
  *
- * Pre-commit wiring: add `node scripts/xss-audit.js` to .githooks/pre-commit
- * AFTER all known violations in tools/SK8Lytz_Bucket_List.md §🧹 are resolved.
+ * Pre-commit wiring: runs as a BLOCKING gate in .githooks/pre-commit (step 2) since
+ * 2026-07-01. Findings in index.html and assets/js/*.js block the commit; findings in
+ * tools/*.html and qa-dashboard.html are reported but ADVISORY-ONLY (never block).
  */
 
 'use strict';
@@ -27,14 +28,19 @@ const WARN_MODE = process.argv.includes('--warn');
 // not remediate. Flip to fully blocking by removing the 'tools' + path.sep entry once that backlog
 // reaches 0 — same lifecycle index.html/assets/js/*.js already completed (see file header).
 const ADVISORY_ONLY_PREFIXES = ['tools' + path.sep];
+// Single advisory files. qa-dashboard.html is a publicly served root QA page that loads neither
+// neogleamz-engine.js nor DOMPurify; it was invisible to this scanner until 2026-12-24 and has a
+// known FORBIDDEN_TERNARY backlog. Advisory until that backlog reaches 0, then remove it here.
+const ADVISORY_ONLY_FILES = new Set(['qa-dashboard.html']);
 function isAdvisoryOnly(relPath) {
-  return ADVISORY_ONLY_PREFIXES.some(p => relPath.startsWith(p));
+  return ADVISORY_ONLY_FILES.has(relPath) || ADVISORY_ONLY_PREFIXES.some(p => relPath.startsWith(p));
 }
 
 // ── Files to scan ─────────────────────────────────────────────────────────────
 
 function collectFiles() {
-  const files = [path.join(ROOT, 'index.html')];
+  // index.html blocks; qa-dashboard.html is advisory-only (ADVISORY_ONLY_FILES above).
+  const files = [path.join(ROOT, 'index.html'), path.join(ROOT, 'qa-dashboard.html')];
   const jsDir = path.join(ROOT, 'assets', 'js');
   if (fs.existsSync(jsDir)) {
     fs.readdirSync(jsDir)
@@ -162,7 +168,6 @@ const RULES = [
     test: (line) => {
       // Only flag HTML attribute context (inside a tag), not JS property assignments
       // Heuristic: line has < before the handler and no = assignment syntax before it
-      const t = line.trim();
       return /^\s*<[^>]*(onclick|onchange|onsubmit|oninput)\s*=/.test(line) ||
              /<[a-zA-Z][^>]*(onclick|onchange|onsubmit|oninput)\s*=\s*"[^"]*"/.test(line);
     },
@@ -232,9 +237,11 @@ for (const v of allFindings) {
 }
 
 console.error(`${'─'.repeat(72)}`);
-console.error(`Fix all violations listed above.`);
+const blocking = allFindings.filter(f => !isAdvisoryOnly(f.file));
+console.error(blocking.length === 0
+  ? '0 blocking violations: the findings above are ADVISORY-ONLY (log them per CLAUDE.md § No orphaned findings).'
+  : 'Fix all blocking violations listed above.');
 console.error(`Tracked in tools/SK8Lytz_Bucket_List.md → ## 🧹 Technical Debt`);
 console.error(`${'─'.repeat(72)}\n`);
 
-const blocking = allFindings.filter(f => !isAdvisoryOnly(f.file));
 process.exit((WARN_MODE || blocking.length === 0) ? 0 : 1);

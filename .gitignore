@@ -34,5 +34,12 @@ supabase/dumps/
 .qa-reports/
 supabase/seed.sql
 
+# Plugin / tool output folders (CLAUDE.md § Plugins & precedence: never commit these)
+.playwright-mcp/
+.superpowers/
+docs/superpowers/
+.worktrees/
+*-workspace/
+
 # Jest coverage reports
 coverage/

@@ -10,6 +10,9 @@
     "generate:nomenclature-dict": "node scripts/generate-nomenclature-dictionary.js",
     "audit:nomenclature": "node scripts/nomenclature-audit.js",
     "audit:nomenclature:baseline": "node scripts/nomenclature-audit.js --update-baseline",
+    "audit:followups": "node scripts/followup-audit.js",
+    "test:config": "jest tests/claude-config.test.js --coverage=false",
+    "prepare": "node scripts/install-git-hooks.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write ."
@@ -31,6 +34,7 @@
     "eslint": "^10.6.0",
     "jest": "^30.3.0",
     "jest-environment-jsdom": "^30.3.0",
+    "js-yaml": "4.1.0",
     "prettier": "^3.9.4",
     "supabase": "^2.109.0"
   },
