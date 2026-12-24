@@ -592,6 +592,27 @@ function ldPointerUp(_e) {
 }
 
 // --- Print Engine ---
+// Values placed into the print document: text values are escaped (they only ever land in text nodes,
+// so quotes stay as typed), numeric layout fields are coerced to numbers, and keyword style fields are
+// limited to the values the designer offers. Private helpers; swap ldPrintText for the shared escape
+// helper once it exists.
+const LD_PRINT_FONT_WEIGHTS = ['normal', 'bold', 'bolder', 'lighter', '100', '200', '300', '400', '500', '600', '700', '800', '900'];
+const LD_PRINT_TEXT_ALIGNS = ['left', 'center', 'right'];
+
+function ldPrintText(value) {
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function ldPrintNumber(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+function ldPrintKeyword(value, allowed, fallback) {
+    const v = String(value);
+    return allowed.includes(v) ? v : fallback;
+}
+
 window.click_ldPrintState = function() {
     let iframe = document.getElementById('ldPrintEngineIframe');
     if (!iframe) {
@@ -608,16 +629,18 @@ window.click_ldPrintState = function() {
     }
     
     const doc = iframe.contentWindow.document;
-    
+    const pageW = ldPrintNumber(window.ldState.widthIn, 2.25);
+    const pageH = ldPrintNumber(window.ldState.heightIn, 1.25);
+
     let printHtml = `
         <html><head>
         <style>
             @media print {
-                @page { size: ${window.ldState.widthIn}in ${window.ldState.heightIn}in; margin: 0; }
+                @page { size: ${pageW}in ${pageH}in; margin: 0; }
                 body { margin: 0; padding: 0; }
             }
             body { margin: 0; background: white; }
-            .ld-page { position: relative; width: ${window.ldState.widthIn}in; height: ${window.ldState.heightIn}in; overflow: hidden; page-break-after: always; }
+            .ld-page { position: relative; width: ${pageW}in; height: ${pageH}in; overflow: hidden; page-break-after: always; }
         </style>
         </head><body>
     `;
@@ -644,10 +667,18 @@ window.click_ldPrintState = function() {
 
             window.ldState.elements.forEach(el => {
                 const parsedValue = parseVal(el.value);
-                
+                const safeText = ldPrintText(parsedValue);
+                const x = ldPrintNumber(el.x, 0);
+                const y = ldPrintNumber(el.y, 0);
+                const w = ldPrintNumber(el.width, 0);
+                const h = ldPrintNumber(el.height, 0);
+                const fontSize = ldPrintNumber(el.fontSize, 10);
+
                 if (el.type === 'text') {
+                    const fontWeight = ldPrintKeyword(el.fontWeight, LD_PRINT_FONT_WEIGHTS, 'normal');
+                    const textAlign = ldPrintKeyword(el.textAlign, LD_PRINT_TEXT_ALIGNS, 'left');
                     printHtml += `
-                        <div style="position:absolute; left:${el.x}in; top:${el.y}in; width:${el.width}in; height:${el.height}in; font-size:${el.fontSize}pt; font-weight:${el.fontWeight}; text-align:${el.textAlign}; font-family:sans-serif; color:black; display:flex; align-items:center; justify-content:${el.textAlign==='center'?'center':el.textAlign==='right'?'flex-end':'flex-start'}; overflow:hidden;"><span>${parsedValue}</span></div>
+                        <div style="position:absolute; left:${x}in; top:${y}in; width:${w}in; height:${h}in; font-size:${fontSize}pt; font-weight:${fontWeight}; text-align:${textAlign}; font-family:sans-serif; color:black; display:flex; align-items:center; justify-content:${textAlign==='center'?'center':textAlign==='right'?'flex-end':'flex-start'}; overflow:hidden;"><span>${safeText}</span></div>
                     `;
                 } else if (el.type === 'barcode') {
                     let imgData = '';
@@ -666,9 +697,9 @@ window.click_ldPrintState = function() {
                     }
                     if (imgData) {
                         printHtml += `
-                            <div style="position:absolute; left:${el.x}in; top:${el.y}in; width:${el.width}in; height:${el.height}in; display:flex; flex-direction:column; justify-content:center; align-items:center;">
+                            <div style="position:absolute; left:${x}in; top:${y}in; width:${w}in; height:${h}in; display:flex; flex-direction:column; justify-content:center; align-items:center;">
                                 <img src="${imgData}" style="width:100%; flex:1; min-height:0; object-fit:fill;" />
-                                <div style="font-family:sans-serif; font-size:${el.fontSize}pt; color:black; text-align:center; padding-top:2px;">${parsedValue}</div>
+                                <div style="font-family:sans-serif; font-size:${fontSize}pt; color:black; text-align:center; padding-top:2px;">${safeText}</div>
                             </div>
                         `;
                     }

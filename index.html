@@ -6,8 +6,8 @@
          per W3C CSP spec §7.1 — they only function in HTTP response headers.
          GitHub Pages has no custom header support, so CSP violation reporting
          is not available without migrating to a host with header control. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:4000 https://qefmeivpjyaukbwadgaz.supabase.co https://*.supabase.co wss://*.supabase.co https://corsproxy.io; img-src 'self' data: https: blob:; child-src 'self' blob:; frame-src 'self' blob: https:; worker-src 'self' blob:; media-src 'self' https://assets.mixkit.co; object-src 'none'; base-uri 'self'; form-action 'self';">
-    <script src="assets/js/system-version.js?v=v.2026.12.24.1400"></script>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:4000 https://qefmeivpjyaukbwadgaz.supabase.co https://*.supabase.co wss://*.supabase.co https://corsproxy.io; img-src 'self' data: https: blob:; child-src 'self' blob:; frame-src 'self' blob: https:; worker-src 'self' blob:; media-src 'self' https://assets.mixkit.co; object-src 'none'; base-uri 'self'; form-action 'self';">
+    <script src="assets/js/system-version.js?v=v.2026.12.24.1434"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Neogleamz Command Center</title>
     <link rel="icon" type="image/png" href="https://neogleamz.com/cdn/shop/files/zlogomark.png?v=1748841111">
@@ -19,9 +19,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.24.1400"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.24.1434"></script>
 
-    <script src="assets/js/system-theme-boot.js?v=v.2026.12.24.1400"></script>
+    <script src="assets/js/system-theme-boot.js?v=v.2026.12.24.1434"></script>
 
     <style>
         :root {
@@ -723,7 +723,7 @@
          * .h-resizer — GLOBAL STANDARD for all split-pane dividers.
          * Color: Teal #2dd4bf (matches Kanban card accent).
          * Icon:  3-dot drag indicator via ::after pseudo-element.
-         * Usage: Apply class="h-resizer" + onmousedown handler.
+         * Usage: Apply class="h-resizer" + a data-mousedown delegator token (never an inline onmousedown).
          * DO NOT add local inline scrollbar or border overrides.
          * ============================================================ */
         .h-resizer {
@@ -1723,6 +1723,14 @@
             color: white !important;
         }
         #stockzAuditLocalReader video, #sopCameraReader video, #barcode-reader video { object-fit: cover !important; width: 100% !important; height: 100% !important; }
+
+        /* Hover states that used to be inline onmouseover/onmouseout; the base look stays inline so these need !important */
+        .sop-source-webcam-card:hover { border-color:#f59e0b !important; }
+        .sop-source-remote-card:hover { border-color:#0ea5e9 !important; }
+        .stockz-audit-stepper-btn:hover { background:rgba(14,165,233,0.1) !important; border-color:#0ea5e9 !important; }
+        .stockz-audit-leadtime-btn:hover { background:rgba(20,184,166,0.15) !important; }
+        .stockz-audit-clear-btn:hover { background:rgba(239,68,68,0.15) !important; }
+        .stockz-audit-refresh-btn:hover { background:rgba(14,165,233,0.1) !important; }
 </style>
 </head>
 <body>
@@ -4639,13 +4647,13 @@
             <div style="font-size:12px; color:rgba(255,255,255,0.6); max-width:400px; margin-bottom:10px; line-height:1.5;">Choose whether to use your PC's webcam (guided from this monitor) or use your phone's native camera remotely.</div>
             <div style="display:flex; gap:16px; flex-wrap:wrap; justify-content:center;">
                 <!-- Card 1: PC Webcam Mode -->
-                <div data-click="click_startSOPWebcamMode" style="background:var(--bg-panel); border:2px solid var(--border-color); border-radius:12px; padding:24px; width:220px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:12px; transition:all 0.2s;" onmouseover="this.style.borderColor='#f59e0b'" onmouseout="this.style.borderColor='var(--border-color)'">
+                <div data-click="click_startSOPWebcamMode" class="sop-source-webcam-card" style="background:var(--bg-panel); border:2px solid var(--border-color); border-radius:12px; padding:24px; width:220px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:12px; transition:all 0.2s;">
                     <span style="font-size:40px;">🖥️</span>
                     <span style="font-weight:900; color:var(--text-heading); font-size:14px;">PC WEBCAM MODE</span>
                     <span style="font-size:11px; color:var(--text-muted); line-height:1.4;">Previews stream on PC. Use mouse click on PC to capture.</span>
                 </div>
                 <!-- Card 2: Remote Mobile Mode -->
-                <div data-click="click_startSOPRemoteMobileMode" style="background:var(--bg-panel); border:2px solid var(--border-color); border-radius:12px; padding:24px; width:220px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:12px; transition:all 0.2s;" onmouseover="this.style.borderColor='#0ea5e9'" onmouseout="this.style.borderColor='var(--border-color)'">
+                <div data-click="click_startSOPRemoteMobileMode" class="sop-source-remote-card" style="background:var(--bg-panel); border:2px solid var(--border-color); border-radius:12px; padding:24px; width:220px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:12px; transition:all 0.2s;">
                     <span style="font-size:40px; animation:pulse 1.5s infinite;">📱</span>
                     <span style="font-weight:900; color:var(--text-heading); font-size:14px;">REMOTE MOBILE</span>
                     <span style="font-size:11px; color:var(--text-muted); line-height:1.4;">Launches native camera app on your phone. Snap on phone to auto-sync.</span>
@@ -4671,7 +4679,7 @@
                 <canvas id="sopSnapshotCanvas" style="display:none;"></canvas>
             </div>
             <div style="display:flex; gap:12px;">
-                <button data-click="click_backToSOPCameraSelection" class="btn-red-muted" style="padding:10px 24px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fca5a5; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(239, 68, 68, 0.1); width: auto !important;" onmouseover="this.style.background='rgba(239,68,68,0.25)'; this.style.borderColor='#ef4444';" onmouseout="this.style.background='rgba(239,68,68,0.15)'; this.style.borderColor='rgba(239, 68, 68, 0.4)';">CLOSE Back</button>
+                <button data-click="click_backToSOPCameraSelection" class="btn-red-muted" style="padding:10px 24px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fca5a5; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(239, 68, 68, 0.1); width: auto !important;">CLOSE Back</button>
                 <button id="btnSOPSnapshotCapture" data-click="click_captureSOPSnapshot" class="btn-orange-neon" style="padding:10px 30px; border-radius:6px; font-weight:900; letter-spacing:1px;">📸 CAPTURE</button>
             </div>
         </div>
@@ -4708,8 +4716,8 @@
             </div>
 
             <div style="display:flex; gap:12px; align-items:center; margin-top:4px;">
-                <button data-click="click_discardRemoteMobileStagedPhotos" class="btn-red-muted" style="padding:10px 20px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fca5a5; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(239, 68, 68, 0.1); width: auto !important;" onmouseover="this.style.background='rgba(239,68,68,0.25)'; this.style.borderColor='#ef4444';" onmouseout="this.style.background='rgba(239,68,68,0.15)'; this.style.borderColor='rgba(239, 68, 68, 0.4)';">CLOSE Discard & Back</button>
-                <button data-click="click_saveRemoteMobileStagedPhotos" class="btn-green" style="padding:10px 24px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #a7f3d0; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.1); width: auto !important;" onmouseover="this.style.background='rgba(16,185,129,0.25)'; this.style.borderColor='#10b981';" onmouseout="this.style.background='rgba(16, 185, 129, 0.15)'; this.style.borderColor='rgba(16, 185, 129, 0.4)';">✓ Save & Close</button>
+                <button data-click="click_discardRemoteMobileStagedPhotos" class="btn-red-muted" style="padding:10px 20px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fca5a5; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(239, 68, 68, 0.1); width: auto !important;">CLOSE Discard & Back</button>
+                <button data-click="click_saveRemoteMobileStagedPhotos" class="btn-green" style="padding:10px 24px; border-radius:8px; font-weight:800; font-size:12px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #a7f3d0; transition: all 0.3s ease; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.1); width: auto !important;">✓ Save & Close</button>
             </div>
         </div>
     </div>
@@ -4745,7 +4753,7 @@
     </div>
 
     </body>
-<script src="assets/js/system-app-core.js?v=v.2026.12.24.1400"></script>
+<script src="assets/js/system-app-core.js?v=v.2026.12.24.1434"></script>
     </div>
 </div>
 
@@ -4776,22 +4784,22 @@
         </div>
     </div>
 </div>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.24.1400"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.24.1400"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.24.1434"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.24.1434"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -5034,8 +5042,8 @@
                                     <span style="position:absolute; right:15px; font-size:12px; font-weight:bold; color:var(--text-muted); pointer-events:none;">Offset Units</span>
                                 </div>
                                 <div style="display:flex; gap:4px; flex-shrink:0;">
-                                    <button type="button" data-click="click_decrementStockzAuditDelta" class="btn-clean" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='rgba(14,165,233,0.1)'; this.style.borderColor='#0ea5e9'" onmouseout="this.style.background='rgba(0,0,0,0.3)'; this.style.borderColor='rgba(14,165,233,0.3)'">-</button>
-                                    <button type="button" data-click="click_incrementStockzAuditDelta" class="btn-clean" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='rgba(14,165,233,0.1)'; this.style.borderColor='#0ea5e9'" onmouseout="this.style.background='rgba(0,0,0,0.3)'; this.style.borderColor='rgba(14,165,233,0.3)'">+</button>
+                                    <button type="button" data-click="click_decrementStockzAuditDelta" class="btn-clean stockz-audit-stepper-btn" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;">-</button>
+                                    <button type="button" data-click="click_incrementStockzAuditDelta" class="btn-clean stockz-audit-stepper-btn" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;">+</button>
                                 </div>
                             </div>
                             <div style="font-size:11px; color:var(--text-muted);">Directly enter positive or negative adjustment values to calibrate the stock level.</div>
@@ -5050,8 +5058,8 @@
                                     <span style="position:absolute; right:15px; font-size:12px; font-weight:bold; color:var(--text-muted); pointer-events:none;">Units</span>
                                 </div>
                                 <div style="display:flex; gap:4px; flex-shrink:0;">
-                                    <button type="button" data-click="click_decrementStockzAuditCount" class="btn-clean" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='rgba(14,165,233,0.1)'; this.style.borderColor='#0ea5e9'" onmouseout="this.style.background='rgba(0,0,0,0.3)'; this.style.borderColor='rgba(14,165,233,0.3)'">-</button>
-                                    <button type="button" data-click="click_incrementStockzAuditCount" class="btn-clean" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;" onmouseover="this.style.background='rgba(14,165,233,0.1)'; this.style.borderColor='#0ea5e9'" onmouseout="this.style.background='rgba(0,0,0,0.3)'; this.style.borderColor='rgba(14,165,233,0.3)'">+</button>
+                                    <button type="button" data-click="click_decrementStockzAuditCount" class="btn-clean stockz-audit-stepper-btn" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;">-</button>
+                                    <button type="button" data-click="click_incrementStockzAuditCount" class="btn-clean stockz-audit-stepper-btn" style="width:40px; border-radius:6px; border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#fff; font-size:20px; font-weight:bold; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all 0.2s;">+</button>
                                 </div>
                             </div>
                             <div style="font-size:11px; color:var(--text-muted);">Enter the exact total quantity of physical items counted on the warehouse shelves.</div>
@@ -5122,7 +5130,7 @@
                             </div>
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; width:100%; gap:10px;">
                                 <span id="stockzAuditGlobalLeadValPreview" style="font-size:11px; font-weight:bold; color:var(--text-muted); font-family:monospace; text-transform:uppercase; letter-spacing:0.5px;">Global Default: 5 days</span>
-                                <button class="btn-clean" data-click="click_window_editGlobalLeadTime" style="border:1px solid #14b8a6; color:#14b8a6; border-radius:6px; padding:6px 12px; font-size:10px; font-weight:800; cursor:pointer; background:rgba(20,184,166,0.05); text-transform:uppercase; transition:all 0.2s;" onmouseover="this.style.background='rgba(20,184,166,0.15)'" onmouseout="this.style.background='rgba(20,184,166,0.05)'">⏱️ EDIT GLOBAL DEFAULT</button>
+                                <button class="btn-clean stockz-audit-leadtime-btn" data-click="click_window_editGlobalLeadTime" style="border:1px solid #14b8a6; color:#14b8a6; border-radius:6px; padding:6px 12px; font-size:10px; font-weight:800; cursor:pointer; background:rgba(20,184,166,0.05); text-transform:uppercase; transition:all 0.2s;">⏱️ EDIT GLOBAL DEFAULT</button>
                             </div>
                         </div>
                     </div>
@@ -5164,8 +5172,8 @@
                     <div style="display:flex; justify-content:space-between; align-items:center;">
                         <span style="font-size:12px; font-weight:900; color:#0ea5e9; text-transform:uppercase; letter-spacing:1px;">📋 RECENT STOCK ADJUSTMENTS LOG</span>
                         <div style="display:flex; gap:8px;">
-                            <button data-click="click_clearStockzAuditHistory" class="btn-clean" style="border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.05); color:#ef4444; font-size:10px; font-weight:800; border-radius:6px; padding:6px 12px; cursor:pointer; text-transform:uppercase; transition:all 0.2s;" onmouseover="this.style.background='rgba(239,68,68,0.15)';" onmouseout="this.style.background='rgba(239,68,68,0.05)';">⚠️ Clear Logs</button>
-                            <button data-click="click_refreshStockzAuditHistory" class="btn-clean" style="border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#0ea5e9; font-size:10px; font-weight:800; border-radius:6px; padding:6px 12px; cursor:pointer; text-transform:uppercase; transition:all 0.2s;" onmouseover="this.style.background='rgba(14,165,233,0.1)';" onmouseout="this.style.background='rgba(0,0,0,0.3)';">🔄 Refresh Log</button>
+                            <button data-click="click_clearStockzAuditHistory" class="btn-clean stockz-audit-clear-btn" style="border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.05); color:#ef4444; font-size:10px; font-weight:800; border-radius:6px; padding:6px 12px; cursor:pointer; text-transform:uppercase; transition:all 0.2s;">⚠️ Clear Logs</button>
+                            <button data-click="click_refreshStockzAuditHistory" class="btn-clean stockz-audit-refresh-btn" style="border:1px solid rgba(14,165,233,0.3); background:rgba(0,0,0,0.3); color:#0ea5e9; font-size:10px; font-weight:800; border-radius:6px; padding:6px 12px; cursor:pointer; text-transform:uppercase; transition:all 0.2s;">🔄 Refresh Log</button>
                         </div>
                     </div>
                     <div id="stockzAuditHistoryContent" style="display:flex; flex-direction:column; gap:12px; flex-grow:1; min-height:0; overflow-y:auto; padding-right:5px;">
@@ -5360,7 +5368,7 @@
     </div>
 </div>
 
-<script src="assets/js/tipz-module.js?v=v.2026.12.24.1400"></script>
+<script src="assets/js/tipz-module.js?v=v.2026.12.24.1434"></script>
     <!-- JsBarcode (MIT) — Code128 + other formats, client-side only -->
     <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js" integrity="sha384-Kk5SjBOKprEnGfyBWfD2zROFd1Cu8kwOXxG2GIhYPcoDL2rBJS9P8Ud1ZMy4412a" crossorigin="anonymous"></script>
     <!-- QRCode.js (MIT) — Canvas-based QR generation, client-side only -->
@@ -5372,9 +5380,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.24.1400"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.24.1434"></script>
     <script src="assets/js/label-designer.js?v=1"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.24.1400"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.24.1434"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
@@ -5914,7 +5922,7 @@
     </div>
 
     <!-- Universal Horizontal Scroll Indicators -->
-    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.24.1400"></script>
+    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.24.1434"></script>
     <!-- Snapshot Manager Modal -->
     <div id="snapshotManagerModal" style="display:none; position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(0,0,0,0.95); z-index:10006; justify-content:center; align-items:center; backdrop-filter: blur(12px);">
         <div style="background:var(--bg-panel); border-radius:0; width:100%; height:100%; display:flex; flex-direction:column; box-shadow:0 0 100px rgba(0,0,0,0.8); overflow:hidden;">
@@ -5943,7 +5951,7 @@
                 </div>
 
                 <!-- Resizer Handle -->
-                <div id="snapshotDashboardResizer" class="h-resizer" onmousedown="window.initSnapshotDashboardResize(event)"></div>
+                <div id="snapshotDashboardResizer" class="h-resizer" data-mousedown="mousedown_initSnapshotDashboardResize_event"></div>
 
                 <!-- Right Pane: Sandbox Preview -->
                 <div id="snapshotRightPane" style="flex:1; display:flex; flex-direction:column; background:#0b1121;">
@@ -6021,7 +6029,7 @@
         </div>
     </div>
 
-<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.24.1400"></script>
+<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.24.1434"></script>
 
 <!-- Asynchronous Mobile Remote Shutter Overlay & Hidden Native Input -->
 <style>

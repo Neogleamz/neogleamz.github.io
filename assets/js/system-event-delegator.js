@@ -1769,6 +1769,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'mousedown_initFlyoutResizer_event':
                     if (typeof initFlyoutResizer === 'function') initFlyoutResizer(event);
                     break;
+                case 'mousedown_initSnapshotDashboardResize_event':
+                    if (typeof window.initSnapshotDashboardResize === 'function') window.initSnapshotDashboardResize(event);
+                    break;
                 case 'mousedown_smartPhotoPaste':
                     event.preventDefault();
                     if (typeof window.click_openSOPSnapshotCamera_smart === 'function') window.click_openSOPSnapshotCamera_smart(el);
