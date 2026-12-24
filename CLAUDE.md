@@ -5,7 +5,7 @@ Internal business-ops platform for Neogleamz / SK8Lytz (skate LED hardware). Pur
 > This file is the source of truth for Claude Code. The Gemini ruleset in [.agents/](.agents) is a **frozen legacy archive** (pre-rename command names, `file:///` links, Gemini tool names) — do not follow it or sync to it unless the owner asks.
 
 ## Architecture
-- [index.html](index.html) (very large, inline `<script>`/`<style>`) — shell, login, Supabase init; loads the `*-module.js` files from [assets/js/](assets/js) plus pinned CDN libs (with SRI hashes).
+- [index.html](index.html) (very large, inline `<style>`; no inline `<script>` blocks since 2026-12-24) — markup shell; the core app (Supabase init, login, tab switching) lives in [assets/js/system-app-core.js](assets/js/system-app-core.js), loaded in a fixed order with the `*-module.js` files from [assets/js/](assets/js) plus pinned CDN libs (with SRI hashes). Script order is pinned by [tests/csp-policy.test.js](tests/csp-policy.test.js).
 - Backend: Supabase (60+ tables, RLS-gated — RLS is the only security boundary because the anon key is public). Edge functions: `shopify-webhook` (HMAC order ingest → `sales_ledger`), `shopify-force-sync`.
 - **Source-of-truth docs** (read these; do not assume): [tools/SK8Lytz_App_Master_Reference.md](tools/SK8Lytz_App_Master_Reference.md) (schemas, BLE payloads, canonical UI labels/DOM targets, Mermaid blueprint) and [tools/SK8Lytz_Bucket_List.md](tools/SK8Lytz_Bucket_List.md) (task ledger — the only task tracker).
 

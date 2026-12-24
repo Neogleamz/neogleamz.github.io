@@ -860,6 +860,30 @@
       "example_line": 2973
     },
     {
+      "fp": "assets/js/system-app-core.js|N4_LEGACY_TERM|Prod",
+      "file": "assets/js/system-app-core.js",
+      "ruleId": "N4_LEGACY_TERM",
+      "identifier": "Prod",
+      "severity": "MODERATE",
+      "example_line": 338
+    },
+    {
+      "fp": "assets/js/system-app-core.js|N4_LEGACY_TERM|Salez",
+      "file": "assets/js/system-app-core.js",
+      "ruleId": "N4_LEGACY_TERM",
+      "identifier": "Salez",
+      "severity": "MODERATE",
+      "example_line": 339
+    },
+    {
+      "fp": "assets/js/system-app-core.js|N4_LEGACY_TERM|Nexl",
+      "file": "assets/js/system-app-core.js",
+      "ruleId": "N4_LEGACY_TERM",
+      "identifier": "Nexl",
+      "severity": "MODERATE",
+      "example_line": 340
+    },
+    {
       "fp": "assets/js/barcodz-module.js|N4_LEGACY_TERM|Salez",
       "file": "assets/js/barcodz-module.js",
       "ruleId": "N4_LEGACY_TERM",

@@ -1721,6 +1721,28 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }, false);
 
+    // Enter-key actions. Non-Enter keys and IME-confirm Enter return before any logging.
+    document.body.addEventListener('keydown', function(event) {
+        // Enter-only by design: a data-keydown token for any other key never fires here; widen this guard first.
+        if (event.key !== 'Enter' || event.isComposing) return;
+        if (!event.target || typeof event.target.closest !== 'function') return;
+        const el = event.target.closest('[data-keydown]');
+        if (!el) return;
+        const action = el.getAttribute('data-keydown');
+
+        try {
+            if (typeof window.sysLog === 'function') { window.sysLog(`[Telemetry] ${event.type.toUpperCase()}: ${action}`, false, null, true); }
+            switch(action) {
+                case 'keydown_enter_triggerForceSync':
+                    if (typeof window.triggerForceSync === 'function') window.triggerForceSync();
+                    break;
+            }
+        } catch (error) {
+            console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
+            if (typeof window.sysLog === 'function') { window.sysLog(`[Event Delegator] Error: ${action} - ${error.message}`, true, error.stack); }
+        }
+    }, false);
+
     document.body.addEventListener('mousedown', function(event) {
         if (!event.target || typeof event.target.closest !== 'function') return;
         const el = event.target.closest('[data-mousedown]');
@@ -1747,6 +1769,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 case 'mousedown_initFlyoutResizer_event':
                     if (typeof initFlyoutResizer === 'function') initFlyoutResizer(event);
+                    break;
+                case 'mousedown_initSnapshotDashboardResize_event':
+                    if (typeof window.initSnapshotDashboardResize === 'function') window.initSnapshotDashboardResize(event);
                     break;
                 case 'mousedown_smartPhotoPaste':
                     event.preventDefault();

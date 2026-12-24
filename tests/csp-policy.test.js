@@ -8,9 +8,14 @@
  *
  * Batch 3 adds object-src, base-uri and form-action (they do not fall back to default-src), removes
  * 'unsafe-eval' from script-src and removes four unused connect-src entries.
+ * Batch 4 (section "script placement") pins zero inline <script> blocks, the policy tag before every
+ * script, and the exact local script load order. Plan: docs/plans/chore-backend-security-hardening-pass4.md.
+ * Batch 5 removes 'unsafe-inline' from script-src, pins zero inline handlers, and pins the absence of
+ * other inline-script routes. Plan: docs/plans/chore-backend-security-hardening-pass5.md.
  */
 const fs = require('fs');
 const path = require('path');
+const { Buffer } = require('buffer');
 
 const ROOT = path.join(__dirname, '..');
 const INDEX_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -23,8 +28,10 @@ const JS_FILES = fs
 // Ratchet pins. If the browser sweep ever proves a library needs 'unsafe-eval', flip this to true and
 // name the library and version in this comment.
 const EXPECT_UNSAFE_EVAL = false;
-// Batch 5 removes this and flips the pin.
-const EXPECT_UNSAFE_INLINE = true;
+// Removed in Batch 5; re-adding it must fail this test.
+const EXPECT_UNSAFE_INLINE = false;
+// Hash sources allowed in script-src. Empty: no inline script is allowed by hash either.
+const EXPECTED_SCRIPT_HASHES = [];
 // The local engine host is an allowed connect-src entry (NEXUZ -> BRAINZ).
 const EXPECT_LOCAL_ENGINE = true;
 // SOCIALZ -> ROSTER uses this host; it stays an allowed connect-src entry.
@@ -186,6 +193,26 @@ function checkScriptSrc(map, loadedOrigins) {
     return problems;
 }
 
+/**
+ * Batch 5: apart from 'self' and the pinned hash list, script-src carries no keyword or hash source that
+ * would let inline script back in. ('unsafe-inline' and 'unsafe-eval' are covered by checkPins.)
+ */
+function checkScriptKeywordSources(map, allowedHashes) {
+    const script = map.get('script-src');
+    if (!script) return ['script-src missing'];
+    const problems = [];
+    for (const s of script.filter((x) => x.startsWith("'"))) {
+        const lower = s.toLowerCase();
+        if (lower === "'self'" || lower === "'unsafe-inline'" || lower === "'unsafe-eval'") continue;
+        if (/^'sha(?:256|384|512)-/.test(lower)) {
+            if (!allowedHashes.includes(s)) problems.push(`script-src keyword/hash source ${s} is not in the pinned hash list`);
+        } else {
+            problems.push(`script-src keyword/hash source ${s} is not allowed`);
+        }
+    }
+    return problems;
+}
+
 function checkConnectSrc(map, fetchOrigins, expect) {
     const connect = map.get('connect-src');
     if (!connect) return ['connect-src missing'];
@@ -254,6 +281,10 @@ describe('CSP meta tag (index.html)', () => {
         expect(checkScriptSrc(POLICY, LOADED_ORIGINS)).toEqual([]);
     });
 
+    test("script-src keyword/hash sources: only 'self' and the pinned hash list (no nonce, strict-dynamic or unsafe-hashes)", () => {
+        expect(checkScriptKeywordSources(POLICY, EXPECTED_SCRIPT_HASHES)).toEqual([]);
+    });
+
     test('connect-src: required sources present, removed hosts absent, every literal fetch() origin allowed', () => {
         expect(checkConnectSrc(POLICY, FETCH_ORIGINS, EXPECT)).toEqual([]);
     });
@@ -279,9 +310,303 @@ describe('directive justification guards', () => {
     });
 });
 
+// ---------------------------------------------------------------------------------------------------
+// Batch 4: script placement. index.html holds no inline <script> blocks; every script is an external
+// classic file in a pinned order, and the CSP tag comes before the first script.
+// Plan: docs/plans/chore-backend-security-hardening-pass4.md (Step 1).
+// ---------------------------------------------------------------------------------------------------
+const EXPECTED_SCRIPT_TOTAL = 39; // 13 CDN + 26 local
+const EXPECTED_CDN_COUNT = 13;
+const EXPECTED_LOCAL_ORDER = [
+    'system-version', 'system-event-delegator', 'system-theme-boot', 'system-app-core',
+    'neogleamz-engine', 'kpi-reports-module', 'profit-forensicz-module', 'system-realtime-sync',
+    'system-tools-module', 'bom-module', 'inventory-module', 'packerz-module', 'production-module',
+    'sales-module', 'analytics-module', 'ceo-module', 'task-engine', 'print-module', 'scraper-module',
+    'socialz-module', 'tipz-module', 'barcodz-module', 'label-designer', 'labelz-module',
+    'system-nav-scroll', 'editz-dispatch-module',
+];
+// Known odd stamp (not bumped by the version script); tracked as a follow-up.
+const VERSION_STAMP_EXCEPTIONS = { 'label-designer': '1' };
+// Lines in index.html that hold an on<event>= attribute. Batch 5 took this from 13 to 0 (hover moved to
+// stylesheet classes, the snapshot resizer to a data-mousedown token); script-src no longer allows them.
+const MAX_INLINE_HANDLER_LINES = 0;
+const CHARSET_BYTE_LIMIT = 1024;
+
+function scriptTagsOf(html) {
+    const stripped = stripHtmlComments(html);
+    return [...stripped.matchAll(/<script\b[^>]*>/gi)].map((m) => ({ tag: m[0], index: m.index, src: srcOf(m[0]) }));
+}
+
+function isLocalSrc(src) {
+    return Boolean(src) && !/^(?:https?:)?\/\//i.test(src);
+}
+
+function localNameOf(src) {
+    return path.basename(src.split('?')[0], '.js');
+}
+
+function checkNoInlineScripts(html) {
+    return scriptTagsOf(html)
+        .filter((t) => !t.src)
+        .map((t) => `inline <script> block at offset ${t.index}`);
+}
+
+function checkCspFirst(html) {
+    const stripped = stripHtmlComments(html);
+    const csp = findCspMetaTags(html);
+    if (csp.length !== 1) return [`expected exactly one CSP tag, found ${csp.length}`];
+    const cspAt = stripped.indexOf(csp[0]);
+    const firstScript = stripped.search(/<script\b/i);
+    if (firstScript !== -1 && firstScript < cspAt) return ['a <script> tag appears before the CSP meta tag'];
+    return [];
+}
+
+function checkCharset(html) {
+    const m = html.match(/<meta\s+charset\s*=\s*["']?utf-8["']?\s*\/?>/i);
+    if (!m) return ['no <meta charset="UTF-8"> tag'];
+    const problems = [];
+    const endBytes = Buffer.byteLength(html.slice(0, m.index + m[0].length), 'utf8');
+    if (endBytes > CHARSET_BYTE_LIMIT) problems.push(`charset tag ends at byte ${endBytes}, beyond ${CHARSET_BYTE_LIMIT}`);
+    const csp = findCspMetaTags(html);
+    if (csp.length && html.indexOf(csp[0]) < m.index) problems.push('charset tag must come before the CSP tag');
+    return problems;
+}
+
+function checkLocalOrder(html, expected) {
+    const got = scriptTagsOf(html).filter((t) => isLocalSrc(t.src)).map((t) => localNameOf(t.src));
+    return JSON.stringify(got) === JSON.stringify(expected) ? [] : [`local script order is ${got.join(', ')}`];
+}
+
+function checkClassicScripts(html) {
+    return scriptTagsOf(html)
+        .filter((t) => isLocalSrc(t.src))
+        .filter((t) => /\stype\s*=\s*["']module["']/i.test(t.tag) || /\s(?:async|defer)\b/i.test(t.tag))
+        .map((t) => `local script is not a classic blocking script: ${t.src}`);
+}
+
+function definitionCount(src, name) {
+    const re = new RegExp(`(?:^|[^\\w.$])(?:window\\.)?${name}\\s*=\\s*(?:async\\s+)?function\\b|function\\s+${name}\\s*\\(`, 'g');
+    return (src.match(re) || []).length;
+}
+
+function inlineHandlerLineCount(html) {
+    return html.split(/\r?\n/).filter((line) => /\son[a-z]+\s*=\s*["']/i.test(line)).length;
+}
+
+describe('script placement (Batch 4)', () => {
+    const TAGS = scriptTagsOf(INDEX_HTML);
+    const LOCAL = TAGS.filter((t) => isLocalSrc(t.src));
+    const CDN = TAGS.filter((t) => t.src && !isLocalSrc(t.src));
+
+    test('index.html holds no inline <script> blocks; 39 script tags (13 CDN + 26 local)', () => {
+        expect(checkNoInlineScripts(INDEX_HTML)).toEqual([]);
+        expect(TAGS).toHaveLength(EXPECTED_SCRIPT_TOTAL);
+        expect(CDN).toHaveLength(EXPECTED_CDN_COUNT);
+        expect(LOCAL).toHaveLength(EXPECTED_LOCAL_ORDER.length);
+    });
+
+    test('the CSP meta tag comes before the first <script>', () => {
+        expect(checkCspFirst(INDEX_HTML)).toEqual([]);
+    });
+
+    test('charset comes before the CSP tag and within the first 1024 bytes', () => {
+        expect(checkCharset(INDEX_HTML)).toEqual([]);
+    });
+
+    test('local scripts load in the pinned order', () => {
+        expect(checkLocalOrder(INDEX_HTML, EXPECTED_LOCAL_ORDER)).toEqual([]);
+    });
+
+    test('system-app-core loads after the supabase-js and DOMPurify tags; system-theme-boot sits in <head> before the first <style>', () => {
+        const at = (pred) => TAGS.findIndex(pred);
+        const core = at((t) => isLocalSrc(t.src) && localNameOf(t.src) === 'system-app-core');
+        const supa = at((t) => /@supabase\/supabase-js@/.test(t.src || ''));
+        const purify = at((t) => /dompurify/i.test(t.src || ''));
+        expect(core).toBeGreaterThan(-1);
+        expect(supa).toBeGreaterThan(-1);
+        expect(purify).toBeGreaterThan(-1);
+        expect(core).toBeGreaterThan(supa);
+        expect(core).toBeGreaterThan(purify);
+
+        const stripped = stripHtmlComments(INDEX_HTML);
+        const boot = TAGS.find((t) => isLocalSrc(t.src) && localNameOf(t.src) === 'system-theme-boot');
+        expect(boot).toBeDefined();
+        expect(boot.index).toBeLessThan(stripped.search(/<\/head>/i));
+        expect(boot.index).toBeLessThan(stripped.search(/<style\b/i));
+    });
+
+    test('local scripts are classic, exist on disk and carry a version stamp', () => {
+        expect(checkClassicScripts(INDEX_HTML)).toEqual([]);
+        for (const t of LOCAL) {
+            const [file, query = ''] = t.src.split('?');
+            expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+            const stamp = (query.match(/(?:^|&)v=([^&]+)/) || [])[1];
+            const name = localNameOf(t.src);
+            if (VERSION_STAMP_EXCEPTIONS[name]) expect(stamp).toBe(VERSION_STAMP_EXCEPTIONS[name]);
+            else expect(stamp).toMatch(/^v\.\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
+        }
+    });
+
+    test('the snapshot manager functions are defined once, in inventory-module.js only', () => {
+        const inventory = JS_FILES.find((f) => f.name === 'assets/js/inventory-module.js');
+        expect(inventory).toBeDefined();
+        for (const name of ['openSnapshotManager', 'closeSnapshotManager', 'handleCreateSnapshot']) {
+            expect(definitionCount(inventory.src, name)).toBe(1);
+            const elsewhere = [{ name: 'index.html', src: INDEX_HTML }, ...JS_FILES]
+                .filter((f) => f.name !== inventory.name && definitionCount(f.src, name) > 0)
+                .map((f) => f.name);
+            expect(elsewhere).toEqual([]);
+        }
+    });
+
+    test('no inline on<event>= attribute lines remain in index.html', () => {
+        expect(inlineHandlerLineCount(INDEX_HTML)).toBeLessThanOrEqual(MAX_INLINE_HANDLER_LINES);
+    });
+
+    test('the Force Sync input uses the delegator token, not an inline key handler', () => {
+        const tag = (INDEX_HTML.match(/<input\b[^>]*\sid="forceSyncInput"[^>]*>/) || [])[0];
+        expect(tag).toBeDefined();
+        expect(/\sonkey(?:press|down|up)\s*=/i.test(tag)).toBe(false);
+        expect(tag).toContain('data-keydown="keydown_enter_triggerForceSync"');
+    });
+
+    describe('rule self-tests (each Batch 4 rule bites on a bad fixture)', () => {
+        const CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">';
+        const GOOD = `<html><head><meta charset="UTF-8">${CSP}<script src="assets/js/a.js?v=1"></script></head><body><script src="assets/js/b.js?v=1"></script></body></html>`;
+
+        test('the good fixture is clean', () => {
+            expect(checkNoInlineScripts(GOOD)).toEqual([]);
+            expect(checkCspFirst(GOOD)).toEqual([]);
+            expect(checkCharset(GOOD)).toEqual([]);
+            expect(checkLocalOrder(GOOD, ['a', 'b'])).toEqual([]);
+            expect(checkClassicScripts(GOOD)).toEqual([]);
+        });
+
+        test('an inline script block is caught', () => {
+            expect(checkNoInlineScripts(GOOD.replace('</body>', '<script>let x = 1;</script></body>'))).toHaveLength(1);
+        });
+
+        test('an inline script inside an HTML comment is ignored', () => {
+            expect(checkNoInlineScripts(GOOD.replace('</body>', '<!-- <script>x()</script> --></body>'))).toEqual([]);
+        });
+
+        test('a CSP tag after a script is caught', () => {
+            const bad = GOOD.replace(CSP, '').replace('</head>', `${CSP}</head>`);
+            expect(checkCspFirst(bad).some((p) => p.includes('before the CSP'))).toBe(true);
+        });
+
+        test('charset pushed past 1024 bytes or after the CSP tag is caught', () => {
+            const late = GOOD.replace('<meta charset="UTF-8">', `<!-- ${'x'.repeat(1100)} --><meta charset="UTF-8">`);
+            expect(checkCharset(late).some((p) => p.includes('beyond'))).toBe(true);
+            const after = GOOD.replace('<meta charset="UTF-8">', '').replace(CSP, `${CSP}<meta charset="UTF-8">`);
+            expect(checkCharset(after).some((p) => p.includes('before the CSP'))).toBe(true);
+        });
+
+        test('a swapped local load order is caught', () => {
+            expect(checkLocalOrder(GOOD, ['b', 'a'])).toHaveLength(1);
+        });
+
+        test('a module, async or defer local script is caught', () => {
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" type="module"'))).toHaveLength(1);
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" defer'))).toHaveLength(1);
+            expect(checkClassicScripts(GOOD.replace('a.js?v=1"', 'a.js?v=1" async'))).toHaveLength(1);
+        });
+
+        test('definition counting sees window.x = function, function x( and ignores calls', () => {
+            expect(definitionCount('window.foo = function() {}', 'foo')).toBe(1);
+            expect(definitionCount('function foo() {}', 'foo')).toBe(1);
+            expect(definitionCount('foo(); window.foo(); other.foo = function() {}', 'foo')).toBe(0);
+        });
+
+        test('inline handler lines are counted', () => {
+            expect(inlineHandlerLineCount('<div onmouseover="a()"></div>\n<p data-click="x"></p>\r\n<i onblur=\'b()\'></i>')).toBe(2);
+        });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Batch 5: no other inline-script routes. With 'unsafe-inline' gone from script-src these would be
+// refused by the browser anyway; the pins keep the source from growing new ones.
+// Plan: docs/plans/chore-backend-security-hardening-pass5.md (Step 1).
+// ---------------------------------------------------------------------------------------------------
+// The three known on<event>= lines inside run-time templates (inventory-module, system-app-core,
+// tipz-module): tracked in the Follow-up Inbox; the sanitizer strips them. The count must not grow.
+const MAX_JS_INLINE_HANDLER_LINES = 3;
+const INLINE_SCRIPT_ROUTES = [
+    ['setAttribute(on...)', /setAttribute\(\s*['"`]on/i],
+    ["createElement('script')", /createElement\(\s*['"`]script['"`]/i],
+    ['new Function(', /\bnew\s+Function\s*\(/],
+    ['eval(', /\beval\s*\(/],
+    ['string argument to setTimeout/setInterval', /\bset(?:Timeout|Interval)\s*\(\s*['"`]/],
+    ['<script inside a template', /<script\b/i],
+];
+
+function checkNoJavascriptUrls(html) {
+    return /javascript:/i.test(stripHtmlComments(html)) ? ['index.html contains a javascript: URL'] : [];
+}
+
+function checkInlineScriptRoutes(files) {
+    const problems = [];
+    for (const { name, src } of files) {
+        for (const [label, re] of INLINE_SCRIPT_ROUTES) {
+            if (re.test(src)) problems.push(`${name} contains ${label}`);
+        }
+    }
+    return problems;
+}
+
+function jsInlineHandlerLineCount(files) {
+    return files.reduce((sum, { src }) => sum + inlineHandlerLineCount(src), 0);
+}
+
+describe('no other inline-script routes (Batch 5)', () => {
+    test('index.html has no javascript: URL', () => {
+        expect(checkNoJavascriptUrls(INDEX_HTML)).toEqual([]);
+    });
+
+    test('assets/js has no setAttribute(on...), script element creation, new Function, eval, string timers or <script in templates', () => {
+        expect(checkInlineScriptRoutes(JS_FILES)).toEqual([]);
+    });
+
+    test('inline on<event>= attribute lines in assets/js do not grow past the 3 known dead template handlers', () => {
+        expect(jsInlineHandlerLineCount(JS_FILES)).toBeLessThanOrEqual(MAX_JS_INLINE_HANDLER_LINES);
+    });
+
+    describe('rule self-tests (each Batch 5 route rule bites on a bad fixture)', () => {
+        test('a javascript: URL is caught, but not inside an HTML comment', () => {
+            expect(checkNoJavascriptUrls('<a href="javascript:void(0)">x</a>')).toHaveLength(1);
+            expect(checkNoJavascriptUrls('<!-- javascript:x --><p></p>')).toEqual([]);
+        });
+
+        test.each([
+            ['setAttribute(on...)', "el.setAttribute('onclick', 'x()');"],
+            ["createElement('script')", "const s = document.createElement('script');"],
+            ['new Function(', "const f = new Function('return 1');"],
+            ['eval(', "window.eval('1');"],
+            ['string argument to setTimeout/setInterval', "setTimeout('tick()', 10);"],
+            ['<script inside a template', 'el.innerHTML = `<script>x()</script>`;'],
+        ])('%s is caught', (label, src) => {
+            expect(checkInlineScriptRoutes([{ name: 'fixture.js', src }])).toEqual([`fixture.js contains ${label}`]);
+        });
+
+        test('clean code is not flagged', () => {
+            const src = "setTimeout(() => run(), 10); el.addEventListener('click', go); const scriptName = 'a';";
+            expect(checkInlineScriptRoutes([{ name: 'fixture.js', src }])).toEqual([]);
+        });
+
+        test('inline handler lines in script files are counted across files', () => {
+            const files = [
+                { name: 'a.js', src: 'html += `<i onblur="x()"></i>`;\nconst ok = 1;' },
+                { name: 'b.js', src: "html += '<b onmouseover=\"y()\"></b>';" },
+            ];
+            expect(jsInlineHandlerLineCount(files)).toBe(2);
+        });
+    });
+});
+
 describe('rule self-tests (each rule bites on a known-bad policy)', () => {
     const GOOD =
-        "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.example.test; " +
+        "default-src 'self'; script-src 'self' https://cdn.example.test; " +
         `connect-src 'self' ${PROJECT_HOST} https://*.supabase.co wss://*.supabase.co ${LOCAL_ENGINE_HOST} ${CORS_PROXY_HOST}; ` +
         "object-src 'none'; base-uri 'self'; form-action 'self';";
     const LOADED = ['https://cdn.example.test'];
@@ -297,6 +622,7 @@ describe('rule self-tests (each rule bites on a known-bad policy)', () => {
             ...checkStructure(directives),
             ...checkPins(map, EXPECT),
             ...checkScriptSrc(map, loaded),
+            ...checkScriptKeywordSources(map, EXPECTED_SCRIPT_HASHES),
             ...checkConnectSrc(map, fetched, EXPECT),
         ];
     }
@@ -317,6 +643,11 @@ describe('rule self-tests (each rule bites on a known-bad policy)', () => {
         ['scheme-only script source', (p) => p.replace("script-src 'self'", "script-src 'self' https:"), 'too broad'],
         ['unused script host', (p) => p.replace("script-src 'self'", "script-src 'self' https://unused.example.test"), 'no external script loads'],
         ["'unsafe-eval' re-added", (p) => p.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'"), "'unsafe-eval' should be absent"],
+        ["'unsafe-inline' re-added", (p) => p.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"), "'unsafe-inline' should be absent"],
+        ['script hash added', (p) => p.replace("script-src 'self'", "script-src 'self' 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='"), 'not in the pinned hash list'],
+        ['script nonce added', (p) => p.replace("script-src 'self'", "script-src 'self' 'nonce-abc123'"), 'keyword/hash source'],
+        ["'strict-dynamic' added", (p) => p.replace("script-src 'self'", "script-src 'self' 'strict-dynamic'"), 'keyword/hash source'],
+        ["'unsafe-hashes' added", (p) => p.replace("script-src 'self'", "script-src 'self' 'unsafe-hashes'"), 'keyword/hash source'],
         ['form-action deleted', (p) => p.replace(" form-action 'self';", ''), 'form-action missing'],
         ['object-src loosened', (p) => p.replace("object-src 'none'", "object-src 'self'"), 'object-src is'],
         ['removed host re-added', (p) => p.replace("connect-src 'self'", "connect-src 'self' https://unpkg.com"), 'removed in Batch 3'],
