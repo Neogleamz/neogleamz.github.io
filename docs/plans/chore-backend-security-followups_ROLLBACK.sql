@@ -3,6 +3,39 @@
 -- Apply only on the owner's say-so. One section per batch, newest first.
 --
 -- ===================================================================
+-- Telemetry account trigger removal (2026-12-25 ledger triage)
+-- ===================================================================
+-- Reverses supabase/migrations/20261225150000_remove_telemetry_account_trigger.sql
+-- by recreating the trigger and helper exactly as Batch 3 created them.
+--
+-- Apply only on the owner's say-so. Copy this section alone (from its
+-- BEGIN to its COMMIT) into a file under scratch/ and run:
+--   npx supabase db query --linked -f scratch/<copied-section>.sql
+-- It runs as one transaction and changes no data, rule or right.
+
+BEGIN;
+
+CREATE FUNCTION public.set_telemetry_snapshot_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $rb_fn$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') THEN
+    NEW.user_id := (SELECT auth.uid());
+  END IF;
+  RETURN NEW;
+END
+$rb_fn$;
+
+REVOKE EXECUTE ON FUNCTION public.set_telemetry_snapshot_user() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER telemetry_snapshots_set_user BEFORE INSERT ON public.telemetry_snapshots FOR EACH ROW EXECUTE FUNCTION public.set_telemetry_snapshot_user();
+
+COMMIT;
+
+-- ===================================================================
 -- Batch 3 of 6: read access and telemetry sender
 -- ===================================================================
 -- Reverses supabase/migrations/20261225010000_review_read_access.sql.
