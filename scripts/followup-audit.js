@@ -6,7 +6,7 @@
  * Token grammar:  {FU: <item in words> (from <source>) → open}
  *                 resolved: → done   |   → No task: <reason>      ("->" is accepted as "→")
  *                 reason starts with: by design | false positive | duplicate of |
- *                                     one-off owner action | owner declined
+ *                                     one-off owner action | owner declined | below threshold
  * Inbox:          ## 📥 Follow-up Inbox   with bullets
  *                 - 📥 YYYY-MM-DD · High|Med|Low · from <source> · <item> [Files: …]
  * Plan tags:      a bullet under a plan's "## Follow-ups" / "## Out-of-scope findings" /
@@ -53,7 +53,7 @@ const INBOX_HEADING  = '## 📥 Follow-up Inbox';
 const TASK_RE        = /^\s*- \[( |\/|x|🚀)\] `([^`]+)`/u;
 const INBOX_LINE_RE  = /^\s*- 📥/u;
 const INBOX_BULLET_RE = /^- 📥 (\d{4}-\d{2}-\d{2}) · (High|Med|Low) · from .+ · .+/u;
-const NO_TASK_RE     = /^No task: (by design|false positive|duplicate of|one-off owner action|owner declined)\b/u;
+const NO_TASK_RE     = /^No task: (by design|false positive|duplicate of|one-off owner action|owner declined|below threshold)\b/u;
 const LEFTOVER_RE    = /Remaining:|Accepted:|deferred|follow-?up|carried over|needs its own|not fixed|out of scope|Roadmap|parked/i;
 const STATE_NAMES    = { ' ': 'open', '/': 'inProgress', 'x': 'done', '🚀': 'released' };
 // "Tracked in feat/x" / "Logged to `fix/y`" — slugs always contain "/", so prose and "Logged to Inbox" are skipped.
