@@ -1,6 +1,7 @@
 -- Database rights audit (read-only). One query, one result table.
--- Task: chore/backend-security-followups (Batch 2 of 6)
--- Plan: docs/plans/chore-backend-security-followups-pass2.md
+-- Task: chore/backend-security-followups (Batches 2 and 3 of 6)
+-- Plans: docs/plans/chore-backend-security-followups-pass2.md (sections 0 to 9)
+--        docs/plans/chore-backend-security-followups-pass3.md (sections 10 and 11)
 --
 -- How to run (read-only; it only reads system catalogs):
 --   npx supabase db query --linked -f scripts/db-rights-audit.sql
@@ -27,6 +28,12 @@
 --   7  default rights for objects created later
 --   8  relations in the app schema owned by another role
 --   9  rights counts per role: app tables / all tables in the app schema
+--   10 blanket rules: per table and command, the permissive rules for the logged-in role or
+--      every role whose row condition or check is the literal true, with their role lists
+--      (compare with the documented list; a table on it must say why in the read-access notes)
+--   11 tables readable by logged-out callers: every read rule (or all-commands rule) for the
+--      logged-out role or every role, with its row condition (compare with the register of
+--      tables that are public by design)
 
 WITH app AS (
     SELECT c.oid, c.relname::text AS tbl
@@ -156,5 +163,25 @@ SELECT '9 rights counts', ar.role || ' ' || k.priv,
        || (SELECT count(*) FROM alltab t WHERE pg_catalog.has_table_privilege(ar.role, t.oid, k.priv))::text
 FROM api_roles ar
 CROSS JOIN rights k
+
+UNION ALL
+SELECT '10 blanket rules', p.tablename::text || ' ' || p.cmd::text,
+       count(*)::text || ' rule(s): ' || string_agg(p.roles::text
+           || CASE WHEN p.qual = 'true' THEN ' row=true' ELSE '' END
+           || CASE WHEN p.with_check = 'true' THEN ' check=true' ELSE '' END, ', ' ORDER BY p.policyname)
+FROM pg_catalog.pg_policies p
+WHERE p.schemaname = 'public'
+  AND p.permissive = 'PERMISSIVE'
+  AND p.roles && ARRAY['authenticated', 'public']::name[]
+  AND (p.qual = 'true' OR p.with_check = 'true')
+GROUP BY p.tablename, p.cmd
+
+UNION ALL
+SELECT '11 tables readable by logged-out callers', p.tablename::text,
+       p.cmd::text || ' ' || p.roles::text || ' row=' || coalesce(p.qual, '')
+FROM pg_catalog.pg_policies p
+WHERE p.schemaname = 'public'
+  AND p.cmd IN ('SELECT', 'ALL')
+  AND p.roles && ARRAY['anon', 'public']::name[]
 
 ORDER BY 1, 2;
