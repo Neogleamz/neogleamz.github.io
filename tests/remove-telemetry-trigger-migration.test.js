@@ -8,7 +8,7 @@ const migration = fs.readFileSync(
 const rollbackFile = fs.readFileSync(
   path.join(root, 'docs/plans/chore-backend-security-followups_ROLLBACK.sql'), 'utf8');
 
-const strip = (sql) => sql.replace(/--[^\n]*/g, '');
+const strip = (sql) => sql.replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
 const body = strip(migration);
 const section = rollbackFile.slice(
   rollbackFile.indexOf('-- Telemetry account trigger removal'),
