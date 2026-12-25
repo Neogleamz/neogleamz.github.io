@@ -209,7 +209,7 @@ This section is also the plan's follow-ups list.
 - CONNECT ENGINE success did not refill the backup list → ✅ Fixed (this batch's code commit)
 - Cycle-count placeholder still read "Session Token" → ✅ Fixed (this batch's code commit)
 - Master Reference §7 pairing paragraph and §15 local service out of date → ✅ Fixed (this batch's ledger commit)
-- One security follow-up in the website scope, worded neutrally in the ledger → 📌 Tracked in fix/security-must-fix
+- One security follow-up in the website scope, worded neutrally in the ledger (owner chose to keep it on this task as Batch 3) → 📌 Tracked in fix/security-must-fix
 - Phone scanner valuation preview shows no cost for non-recipe items (pre-existing) → 📥 Logged to fix/hub-bug-fixes
 - Phone planning update and Close Portal wording on the scanner page → 📌 Tracked in fix/hub-bug-fixes
 - One owner-side check outside the code (details in chat) → 🚫 No task: one-off owner action
