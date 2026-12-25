@@ -1328,69 +1328,200 @@ window.runVelocityzExplosion = function() {
 // ========================================================
 // REMOTE MOBILE BARCODE SCANNER BRIDGE
 // ========================================================
+// One-time pairing (window.PairingEngine, assets/js/pairing-engine.js):
+// - Each time the cycle-count modal opens, a fresh random 128-bit pairing id is created from the
+//   browser's secure random source. It lives only in memory here, names the channel and travels
+//   only in the QR link's fragment; the QR is drawn locally. The screen shows the last 4
+//   characters only.
+// - The phone's handshake (MOBILE_CONNECT) carries its device nonce. The first valid device claims
+//   the pairing and gets PAIRING_ACK; any other device gets PAIRING_REFUSED with a reason. The
+//   phone is given nothing but the channel itself.
+// - Every phone message is ignored unless the pairing is claimed, unexpired and the message
+//   carries the claiming device's nonce (ccIsFromPairedPhone).
+// - An unclaimed pairing is replaced after 10 minutes (new id, new QR); a claimed one ends at the
+//   4-hour cap. The channel is removed and the timer cleared on every way out of the modal.
 window.ccSyncChannel = null;
-window.ccSessionId = null;
+let ccPairing = null;       // current pairing record (memory only)
+let ccPairingTimer = null;  // unclaimed renewal or claimed cap
 let currentPreviewMode = 'phone'; // phone | pc | both
 
-window.initializeCcSyncChannel = function() {
-    if (!window.ccSessionId) {
-        window.ccSessionId = (window.currentUser ? window.currentUser.id : 'guest') + '-cc-' + Math.random().toString(36).substring(2, 6);
+const CC_PAIRING_ERROR_TEXT = 'Could not create a secure pairing code. Reload the Hub and try again.';
+const CC_LINK_ERROR_TEXT = 'Could not build the pairing link. Check the IP override and click Update.';
+const CC_FRAME_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const CC_QR_SIZE = 256;
+
+function ccSetPairingStatus(text, color) {
+    const el = document.getElementById('stockzAuditMobileSyncStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = color || 'var(--text-muted)';
+}
+
+function ccShowPairingCode(pairingId) {
+    const el = document.getElementById('stockzAuditMobileSessionDetails');
+    if (el) el.textContent = pairingId ? `Pairing code ends …${pairingId.slice(-4)}` : '';
+}
+
+function ccShowPairingError(text) {
+    ccSetPairingStatus(text || CC_PAIRING_ERROR_TEXT, '#ef4444');
+    ccShowPairingCode(null);
+}
+
+function ccPairingIsClaimed() {
+    return !!(ccPairing && window.PairingEngine && window.PairingEngine.pairingState(ccPairing, Date.now()) === 'claimed');
+}
+
+/** True only for a message on the current pairing's channel from the device that claimed it. */
+function ccIsFromPairedPhone(pairingId, envelope) {
+    if (!ccPairing || ccPairing.id !== pairingId || !ccPairingIsClaimed()) return false;
+    const payload = envelope ? envelope.payload : null;
+    return !!payload && typeof payload === 'object' && payload.deviceNonce === ccPairing.deviceNonce;
+}
+
+/** Sends to the phone only while a claimed, unexpired pairing exists. */
+function ccSendToPhone(event, payload) {
+    if (!window.ccSyncChannel || !ccPairingIsClaimed()) return Promise.resolve();
+    return window.ccSyncChannel.send({ type: 'broadcast', event: event, payload: payload || {} }).catch(() => {});
+}
+
+function ccClearPairingTimer() {
+    if (ccPairingTimer) {
+        clearTimeout(ccPairingTimer);
+        ccPairingTimer = null;
     }
-    
-    if (window.ccSyncChannel) return;
+}
 
-    const channelName = `neogleamz-cc-sync-${window.ccSessionId}`;
-    sysLog(`[Realtime Scanner] Spawning channel sync on: ${channelName}`);
-    
-    if (typeof supabaseClient === 'undefined') {
-        sysLog(`[Realtime Scanner] Error: Supabase client is not initialized yet.`, true);
-        return;
+function ccResetPhonePanel() {
+    currentPreviewMode = 'phone';
+    const statusIndicator = document.getElementById('stockzAuditScannerStatusIndicator');
+    const qrContainer = document.getElementById('stockzAuditMobileQRContainer');
+    const screenContainer = document.getElementById('stockzAuditMobilePreviewContainer');
+    const placeholder = document.getElementById('stockzAuditPhoneOnlyPlaceholder');
+    const screen = document.getElementById('stockzAuditMobilePreviewScreen');
+    if (statusIndicator) {
+        statusIndicator.style.background = '#ef4444';
+        statusIndicator.style.boxShadow = '0 0 10px #ef4444';
     }
+    if (qrContainer) qrContainer.style.display = 'flex';
+    if (screenContainer) screenContainer.style.display = 'none';
+    if (placeholder) placeholder.style.display = 'none';
+    if (screen) screen.removeAttribute('src');
+}
 
-    window.ccSyncChannel = supabaseClient.channel(channelName);
-
-    // Listen for mobile scanner connecting
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_CONNECT' }, () => {
-        sysLog(`[Realtime Scanner] Mobile client handshake ping received. Transmitting auth tokens...`);
-        
-        // Retrieve dynamic session token for secure phone storage RLS authorization
-        let sessionToken = '';
-        let refreshToken = '';
-        try {
-            const session = supabaseClient.auth.session ? supabaseClient.auth.session() : null;
-            if (session) {
-                sessionToken = session.access_token;
-                refreshToken = session.refresh_token;
-            } else {
-                supabaseClient.auth.getSession().then(({ data }) => {
-                    if (data && data.session) {
-                        window.ccSyncChannel.send({
-                            type: 'broadcast',
-                            event: 'SESSION_TRANSFER',
-                            payload: {
-                                accessToken: data.session.access_token,
-                                refreshToken: data.session.refresh_token || ''
-                            }
-                        }).catch(() => {});
-                    }
-                });
-            }
-        } catch (e) { console.warn(e); }
-
-        if (sessionToken) {
-            window.ccSyncChannel.send({
-                type: 'broadcast',
-                event: 'SESSION_TRANSFER',
-                payload: {
-                    accessToken: sessionToken,
-                    refreshToken: refreshToken
-                }
-            }).catch(err => {
-                sysLog(`[Realtime Scanner] SESSION_TRANSFER send failed: ${err.message}`, true);
-            });
+/** Schedules the next lifetime check: 10-minute renewal while waiting, 4-hour cap once claimed. */
+function ccSchedulePairingTimer() {
+    ccClearPairingTimer();
+    const PE = window.PairingEngine;
+    if (!ccPairing || !PE) return;
+    const pairingId = ccPairing.id;
+    const deadline = ccPairing.claimedAt !== null
+        ? ccPairing.claimedAt + PE.CLAIMED_MAX_MS
+        : ccPairing.createdAt + PE.UNCLAIMED_TTL_MS;
+    ccPairingTimer = setTimeout(() => {
+        ccPairingTimer = null;
+        if (!ccPairing || ccPairing.id !== pairingId) return;
+        const modal = document.getElementById('stockzAuditModal');
+        if (modal && modal.style.display === 'none') {
+            window.stopCcPairing();
+            return;
         }
+        if (PE.pairingState(ccPairing, Date.now()) === 'expired') {
+            sysLog('[Realtime Scanner] Pairing expired. Creating a fresh one-time QR code.');
+            window.startCcPairing();
+        } else {
+            ccSchedulePairingTimer();
+        }
+    }, Math.max(0, deadline - Date.now()) + 50);
+}
+
+/** Builds the phone link for this pairing (id in the fragment only), honouring the IP override. */
+function ccBuildPairingUrl(pairingId) {
+    const savedIP = localStorage.getItem('neogleamz_pc_local_ip');
+    let base;
+    if (savedIP && (savedIP.startsWith('http://') || savedIP.startsWith('https://'))) {
+        base = savedIP;
+    } else {
+        let host = window.location.host;
+        if (savedIP) {
+            const port = window.location.port ? `:${window.location.port}` : '';
+            host = `${savedIP}${port}`;
+        }
+        base = `${window.location.protocol}//${host}`;
+    }
+    return window.PairingEngine.buildPairingUrl({ base: base, page: 'tools/remote-scanner.html', id: pairingId });
+}
+
+/** Draws (or redraws) the QR code for the current pairing locally. */
+function ccRenderPairingQr() {
+    const PE = window.PairingEngine;
+    const img = document.getElementById('stockzAuditMobileQRCodeImg');
+    if (!ccPairing || !PE) {
+        if (img) img.removeAttribute('src');
+        ccShowPairingError();
+        return Promise.resolve(false);
+    }
+    const pairingId = ccPairing.id;
+    let url;
+    try {
+        url = ccBuildPairingUrl(pairingId);
+    } catch (err) {
+        sysLog(`[Realtime Scanner] Pairing link could not be built: ${err.message}`, true);
+        if (img) img.removeAttribute('src');
+        ccSetPairingStatus(CC_LINK_ERROR_TEXT, '#ef4444');
+        return Promise.resolve(false);
+    }
+    if (!ccPairingIsClaimed()) ccSetPairingStatus('Generating one-time QR code...');
+    return PE.renderQrToImage(img, url, CC_QR_SIZE, (err) => {
+        sysLog(`[Realtime Scanner] QR code could not be drawn: ${err.message}`, true);
+    }).then((ok) => {
+        if (!ccPairing || ccPairing.id !== pairingId) return false;
+        if (ok) {
+            if (!ccPairingIsClaimed()) ccSetPairingStatus('Waiting for phone to scan...');
+        } else {
+            // No QR, no pairing: fail closed (the modal's Close button stays usable).
+            window.stopCcPairing();
+            ccShowPairingError();
+        }
+        return ok;
+    });
+}
+
+/** Opens the channel for one pairing and wires the handshake plus the guarded phone handlers. */
+function ccOpenPairingChannel(pairingId) {
+    const PE = window.PairingEngine;
+    const channel = supabaseClient.channel(`neogleamz-cc-sync-${pairingId}`);
+    window.ccSyncChannel = channel;
+
+    // Handshake: the phone's ping carries its device nonce; reply with PAIRING_ACK or PAIRING_REFUSED.
+    channel.on('broadcast', { event: 'MOBILE_CONNECT' }, (envelope) => {
+        if (!ccPairing || ccPairing.id !== pairingId) return;
+        const payload = envelope ? envelope.payload : null;
+        const nonce = payload && typeof payload === 'object' ? payload.deviceNonce : null;
+        const result = PE.claimPairing(ccPairing, nonce, Date.now());
+        if (!result.ok) {
+            sysLog(`[Realtime Scanner] Pairing request refused (${result.reason}).`, true);
+            if (PE.isValidDeviceNonce(nonce)) {
+                channel.send({
+                    type: 'broadcast',
+                    event: PE.MESSAGES.PAIRING_REFUSED,
+                    payload: { deviceNonce: nonce, reason: result.reason }
+                }).catch(() => {});
+            }
+            return;
+        }
+        ccPairing = result.pairing;
+        if (!result.reclaimed) {
+            sysLog('[Realtime Scanner] Phone linked to this one-time pairing.');
+            ccSchedulePairingTimer();
+        }
+        channel.send({
+            type: 'broadcast',
+            event: PE.MESSAGES.PAIRING_ACK,
+            payload: { deviceNonce: nonce }
+        }).catch(() => {});
 
         // Update UI states to connected
+        ccSetPairingStatus('Phone Linked', '#10b981');
         const statusIndicator = document.getElementById('stockzAuditScannerStatusIndicator');
         const qrContainer = document.getElementById('stockzAuditMobileQRContainer');
         const screenContainer = document.getElementById('stockzAuditMobilePreviewContainer');
@@ -1404,7 +1535,7 @@ window.initializeCcSyncChannel = function() {
         if (screenContainer) screenContainer.style.display = 'flex';
         if (placeholder) placeholder.style.display = (currentPreviewMode === 'phone') ? 'flex' : 'none';
 
-        // Broadcast the serialized grouped item dropdown directory list to the phone cockpit
+        // Send the grouped item dropdown directory list to the phone cockpit
         const select = document.getElementById('stockzAuditItemSelect');
         const items = [];
         if (select) {
@@ -1415,29 +1546,27 @@ window.initializeCcSyncChannel = function() {
                 }
             }
         }
-        window.ccSyncChannel.send({
-            type: 'broadcast',
-            event: 'ITEM_DIRECTORY',
-            payload: { items: items }
-        }).catch(() => {});
-        
+        ccSendToPhone('ITEM_DIRECTORY', { items: items });
+
         // Push initial stock balances in case an item is already selected
         window.updateCcMngrStock();
     });
 
-    // Listen for phone-side frame stream broadcasts
-    window.ccSyncChannel.on('broadcast', { event: 'REMOTE_FRAME_STREAM' }, (envelope) => {
-        const payload = envelope.payload;
-        if (payload && payload.frame) {
+    // Listen for phone-side frame stream broadcasts (image data URLs only)
+    channel.on('broadcast', { event: 'REMOTE_FRAME_STREAM' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
+        const frame = envelope.payload.frame;
+        if (typeof frame === 'string' && CC_FRAME_RE.test(frame)) {
             const screenNew = document.getElementById('stockzAuditMobilePreviewScreen');
-            if (screenNew) screenNew.src = payload.frame;
+            if (screenNew) screenNew.src = frame;
         }
     });
 
     // Listen for phone-side mode switcher updates
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_PREVIEW_MODE_CHANGED' }, (envelope) => {
+    channel.on('broadcast', { event: 'MOBILE_PREVIEW_MODE_CHANGED' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         const payload = envelope.payload;
-        if (payload && payload.mode) {
+        if (payload.mode === 'phone' || payload.mode === 'pc' || payload.mode === 'both') {
             currentPreviewMode = payload.mode;
 
             const auditModal = document.getElementById('stockzAuditModal');
@@ -1445,71 +1574,67 @@ window.initializeCcSyncChannel = function() {
                 const qrContainer = document.getElementById('stockzAuditMobileQRContainer');
                 const streamContainer = document.getElementById('stockzAuditMobilePreviewContainer');
                 const placeholder = document.getElementById('stockzAuditPhoneOnlyPlaceholder');
-                
+
                 if (qrContainer) qrContainer.style.display = 'none';
-                
-                if (payload.mode === 'phone') {
-                    if (streamContainer) streamContainer.style.display = 'flex';
-                    if (placeholder) placeholder.style.display = 'flex';
-                } else if (payload.mode === 'pc') {
-                    if (streamContainer) streamContainer.style.display = 'flex';
-                    if (placeholder) placeholder.style.display = 'none';
-                } else {
-                    if (streamContainer) streamContainer.style.display = 'flex';
-                    if (placeholder) placeholder.style.display = 'none';
-                }
+                if (streamContainer) streamContainer.style.display = 'flex';
+                if (placeholder) placeholder.style.display = (payload.mode === 'phone') ? 'flex' : 'none';
             }
         }
     });
 
     // Listen for instantaneous phone barcode scan decodes
-    window.ccSyncChannel.on('broadcast', { event: 'REMOTE_BARCODE_SCAN' }, (envelope) => {
-        const payload = envelope.payload;
-        if (payload && payload.barcode) {
-            sysLog(`[Realtime Scanner] Received remote scan lock: ${payload.barcode}`);
-            window.onScanSuccess(payload.barcode);
+    channel.on('broadcast', { event: 'REMOTE_BARCODE_SCAN' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
+        const barcode = envelope.payload.barcode;
+        if (typeof barcode === 'string' && barcode) {
+            sysLog(`[Realtime Scanner] Received remote scan lock: ${barcode}`);
+            window.onScanSuccess(barcode);
         }
     });
 
-    // Listen for phone discard trigger
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_DISCARD_AND_BACK' }, () => {
+    // Listen for phone discard trigger: closing the modal ends the pairing
+    channel.on('broadcast', { event: 'MOBILE_DISCARD_AND_BACK' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         sysLog(`[Realtime Scanner] Mobile shutter clicked Discard`);
-        window.stopCycleCount();
         window.closeCycleCountManager();
     });
 
     // Listen for phone-side item dropdown selection changes
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_ITEM_SELECTED' }, (envelope) => {
-        const payload = envelope.payload;
-        if (payload && typeof payload.value !== 'undefined') {
-            window.selectStockzAuditItem(payload.value);
+    channel.on('broadcast', { event: 'MOBILE_ITEM_SELECTED' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
+        const value = envelope.payload.value;
+        if (typeof value === 'string') {
+            window.selectStockzAuditItem(value);
         }
     });
 
     // Listen for phone-side planning slider changes
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_PLANNING_UPDATE' }, (envelope) => {
+    channel.on('broadcast', { event: 'MOBILE_PLANNING_UPDATE' }, (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         const payload = envelope.payload;
-        if (payload) {
-            const minSlider = document.getElementById('stockzAuditMinSlider');
-            const leadSlider = document.getElementById('stockzAuditLeadSlider');
-            if (minSlider && typeof payload.minTarget !== 'undefined') {
-                minSlider.value = payload.minTarget;
-                document.getElementById('stockzAuditMinValPreview').innerText = payload.minTarget;
-            }
-            if (leadSlider && typeof payload.leadTime !== 'undefined') {
-                leadSlider.value = payload.leadTime;
-                document.getElementById('stockzAuditLeadValPreview').innerText = payload.leadTime + ' days';
-            }
-            if (typeof window.updateStockzAuditROPSimulator === 'function') {
-                window.updateStockzAuditROPSimulator();
-            }
+        const minSlider = document.getElementById('stockzAuditMinSlider');
+        const leadSlider = document.getElementById('stockzAuditLeadSlider');
+        if (minSlider && typeof payload.minTarget !== 'undefined') {
+            minSlider.value = payload.minTarget;
+            const minPreview = document.getElementById('stockzAuditMinValPreview');
+            if (minPreview) minPreview.innerText = minSlider.value;
+        }
+        if (leadSlider && typeof payload.leadTime !== 'undefined') {
+            leadSlider.value = payload.leadTime;
+            const leadPreview = document.getElementById('stockzAuditLeadValPreview');
+            if (leadPreview) leadPreview.innerText = leadSlider.value + ' days';
+        }
+        if (typeof window.updateStockzAuditROPSimulator === 'function') {
+            window.updateStockzAuditROPSimulator();
         }
     });
 
     // Listen for mobile cockpit counts saving (supporting both Next and Close)
-    window.ccSyncChannel.on('broadcast', { event: 'MOBILE_SAVE_COUNT' }, async (envelope) => {
+    channel.on('broadcast', { event: 'MOBILE_SAVE_COUNT' }, async (envelope) => {
+        if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         const payload = envelope.payload;
-        if (payload && typeof payload.value !== 'undefined' && typeof payload.qty !== 'undefined') {
+        if (typeof payload.value !== 'undefined' && typeof payload.qty !== 'undefined' && Number.isFinite(Number(payload.qty))) {
+            const qty = Number(payload.qty);
             const auditModal = document.getElementById('stockzAuditModal');
             if (auditModal && auditModal.style.display === 'flex') {
                 if (payload.value === window.currentAuditItemKey) {
@@ -1517,83 +1642,116 @@ window.initializeCcSyncChannel = function() {
                     const deltaInput = document.getElementById('stockzAuditDeltaInput');
                     const reasonSelect = document.getElementById('stockzAuditReasonSelect');
                     const notesInput = document.getElementById('stockzAuditNotesInput');
-                    
+
                     const validReasons = ['Periodic Stock Audit', 'Damaged / Expired Goods', 'Prototype Consumed', 'Production Consumed', 'Supplier Shortage / Overage'];
                     if (payload.reasonCode && !validReasons.includes(payload.reasonCode)) {
                         showToast("Outdated mobile scanner version detected. Requesting mobile reload...", "error");
-                        await window.ccSyncChannel.send({
-                            type: 'broadcast',
-                            event: 'PC_OUTDATED_MOBILE',
-                            payload: {}
-                        }).catch(()=>{});
+                        await ccSendToPhone('PC_OUTDATED_MOBILE', {});
                         return;
                     }
                     if (reasonSelect && payload.reasonCode) reasonSelect.value = payload.reasonCode;
-                    if (notesInput && payload.notes !== undefined) notesInput.value = payload.notes;
-                    
+                    if (notesInput && typeof payload.notes === 'string') notesInput.value = payload.notes;
+
                     if (payload.auditMode === 'delta') {
-                        let expected = window.currentAuditItemExpectedStock || 0;
-                        let delta = payload.qty - expected;
+                        const expected = window.currentAuditItemExpectedStock || 0;
+                        const delta = qty - expected;
                         if (deltaInput) deltaInput.value = delta;
                         if (countInput) countInput.value = '';
                         // Switch UI to delta mode
                         const deltaBtn = document.getElementById('stockzAuditModeBtn_delta');
                         if (deltaBtn) window.switchStockzAuditMode(deltaBtn);
                     } else {
-                        if (countInput) countInput.value = payload.qty;
+                        if (countInput) countInput.value = qty;
                         if (deltaInput) deltaInput.value = '';
                         // Switch UI to reconciliation mode
                         const reconBtn = document.getElementById('stockzAuditModeBtn_reconciliation');
                         if (reconBtn) window.switchStockzAuditMode(reconBtn);
                     }
-                    
+
                     window.updateStockzAuditDeltaValuation();
-                    
+
                     await window.submitStockzAudit();
-                    
+
                     if (payload.close) {
-                        window.closeStockzAuditModal();
+                        window.closeStockzAuditModal({ phoneSaved: true });
                     }
                 }
             }
         }
     });
 
-    window.ccSyncChannel.subscribe((status) => {
+    channel.subscribe((status) => {
         sysLog(`[Realtime Scanner] Channel subscription: ${status}`);
     });
+}
+
+/**
+ * Starts a fresh one-time pairing for the cycle-count modal (ending any previous one), opens its
+ * channel and draws its QR code. Returns false (with a visible error) when it cannot start.
+ */
+window.startCcPairing = function() {
+    window.stopCcPairing();
+    ccResetPhonePanel();
+    ccShowPairingCode(null);
+    ccSetPairingStatus('Generating one-time QR code...');
+
+    const PE = window.PairingEngine;
+    let pairingId;
+    try {
+        if (!PE) throw new Error('pairing engine not loaded');
+        if (typeof supabaseClient === 'undefined' || !supabaseClient) throw new Error('Supabase client is not initialized yet');
+        pairingId = PE.generatePairingId(window.crypto);
+        ccPairing = PE.createPairing(pairingId, Date.now());
+        ccOpenPairingChannel(pairingId);
+    } catch (err) {
+        sysLog(`[Realtime Scanner] Pairing could not start: ${err.message}`, true);
+        window.stopCcPairing();
+        const img = document.getElementById('stockzAuditMobileQRCodeImg');
+        if (img) img.removeAttribute('src');
+        ccShowPairingError();
+        return false;
+    }
+
+    sysLog(`[Realtime Scanner] New one-time pairing ${pairingId}`);
+    ccSchedulePairingTimer();
+    ccShowPairingCode(pairingId);
+    ccRenderPairingQr();
+    return true;
 };
 
-let ccLocalQrScanner = null;
-
-
-window.stopCycleCount = async function() {
-    // 1. Cleanly shutdown local HTML5-QRCode instance if active
-    if (ccLocalQrScanner) {
+/**
+ * Ends the current pairing: clears the timer, tells a linked phone the session is over
+ * (closeEvent, default PC_DISCARD_AND_BACK) and removes the channel.
+ */
+window.stopCcPairing = function(closeEvent) {
+    ccClearPairingTimer();
+    const channel = window.ccSyncChannel;
+    const pairing = ccPairing;
+    window.ccSyncChannel = null;
+    ccPairing = null;
+    if (!channel) return;
+    const removeIt = () => {
         try {
-            if (ccLocalQrScanner.getState() === 2) {
-                await ccLocalQrScanner.stop();
-            }
-            ccLocalQrScanner.clear();
-        } catch(err) {
-            sysLog(`Local scanner shutdown warning: ${err.message || err}`, true);
-        }
-        ccLocalQrScanner = null;
-    }
-    // 2. Unsubscribe cleanly from Supabase Realtime channel
-    if (window.ccSyncChannel) {
-        try {
-            window.ccSyncChannel.send({
-                type: 'broadcast',
-                event: 'PC_DISCARD_AND_BACK',
-                payload: { timestamp: Date.now() }
-            }).catch(() => {});
-            
-            supabaseClient.removeChannel(window.ccSyncChannel);
+            if (typeof supabaseClient !== 'undefined' && supabaseClient) supabaseClient.removeChannel(channel);
         } catch (err) { console.warn(err); }
-        window.ccSyncChannel = null;
+    };
+    if (pairing && pairing.claimedAt !== null) {
+        let sent;
+        try {
+            sent = channel.send({
+                type: 'broadcast',
+                event: closeEvent || 'PC_DISCARD_AND_BACK',
+                payload: { timestamp: Date.now() }
+            });
+        } catch (err) { console.warn(err); }
+        Promise.resolve(sent).catch(() => {}).then(removeIt);
+    } else {
+        removeIt();
     }
-    window.ccSessionId = null;
+};
+
+window.stopCycleCount = async function(closeEvent) {
+    window.stopCcPairing(closeEvent);
 };
 
 window._lastScannedBarcode = null;
@@ -1870,18 +2028,7 @@ window.selectStockzAuditItem = function(itemKey) {
         
         document.getElementById('stockzAuditScannerItemName').innerText = 'Scan Any Item';
         document.getElementById('stockzAuditScannerExpected').innerText = 'No active item selected';
-        
-        window.initializeCcSyncChannel();
-        let savedIP = localStorage.getItem('neogleamz_pc_local_ip');
-        let host = window.location.host;
-        if (savedIP) {
-            const port = window.location.port ? `:${window.location.port}` : '';
-            host = `${savedIP}${port}`;
-        }
-        const remoteUrl = `${window.location.protocol}//${host}/tools/remote-scanner.html?session=${window.ccSessionId}&audit_target=`;
-        document.getElementById('stockzAuditMobileQRCodeImg').src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(remoteUrl)}`;
-        document.getElementById('stockzAuditMobileSessionDetails').innerText = `Session Token: ${window.ccSessionId}`;
-        
+
         return;
     }
     
@@ -2036,24 +2183,8 @@ window.selectStockzAuditItem = function(itemKey) {
     
     window.updateStockzAuditROPSimulator();
     
-    window.initializeCcSyncChannel();
-    let savedIP = localStorage.getItem('neogleamz_pc_local_ip');
-    let remoteUrl;
-    if (savedIP && (savedIP.startsWith('http://') || savedIP.startsWith('https://'))) {
-        const base = savedIP.endsWith('/') ? savedIP.slice(0, -1) : savedIP;
-        remoteUrl = `${base}/tools/remote-scanner.html?session=${window.ccSessionId}&audit_target=${encodeURIComponent(itemKey)}`;
-    } else {
-        let host = window.location.host;
-        if (savedIP) {
-            const port = window.location.port ? `:${window.location.port}` : '';
-            host = `${savedIP}${port}`;
-        }
-        remoteUrl = `${window.location.protocol}//${host}/tools/remote-scanner.html?session=${window.ccSessionId}&audit_target=${encodeURIComponent(itemKey)}`;
-    }
-    document.getElementById('stockzAuditMobileQRCodeImg').src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(remoteUrl)}`;
-    document.getElementById('stockzAuditMobileSessionDetails').innerText = `Session Token: ${window.ccSessionId}`;
-    
-    if (window.ccSyncChannel) {
+    // Keep a linked phone in step with the selected item (sent only to a claimed pairing).
+    if (ccPairingIsClaimed()) {
         let payloadToSend = {
             itemKey: itemKey,
             netStock: expectedStock,
@@ -2088,11 +2219,7 @@ window.selectStockzAuditItem = function(itemKey) {
             payloadToSend.cons = (parseFloat(i.consumed_qty) || 0).toFixed(2).replace(/\.?0+$/,'');
         }
 
-        window.ccSyncChannel.send({
-            type: 'broadcast',
-            event: 'PC_STOCK_UPDATE',
-            payload: payloadToSend
-        }).catch(()=>{});
+        ccSendToPhone('PC_STOCK_UPDATE', payloadToSend);
     }
 };
 
@@ -2124,18 +2251,12 @@ window.updateLocalIPQRCode_audit = function() {
         savedIP = cleanIp;
     }
     
-    const itemKey = window.currentAuditItemKey || '';
-    let remoteUrl;
-    if (savedIP.startsWith('http://') || savedIP.startsWith('https://')) {
-        const base = savedIP.endsWith('/') ? savedIP.slice(0, -1) : savedIP;
-        remoteUrl = `${base}/tools/remote-scanner.html?session=${window.ccSessionId}&audit_target=${encodeURIComponent(itemKey)}`;
+    // Redraw the QR for the same pairing (no new id); start one if none is active.
+    if (ccPairing) {
+        ccRenderPairingQr();
     } else {
-        const port = window.location.port ? `:${window.location.port}` : '';
-        const host = `${savedIP}${port}`;
-        remoteUrl = `${window.location.protocol}//${host}/tools/remote-scanner.html?session=${window.ccSessionId}&audit_target=${encodeURIComponent(itemKey)}`;
+        window.startCcPairing();
     }
-    
-    document.getElementById('stockzAuditMobileQRCodeImg').src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(remoteUrl)}`;
     alert("QR code updated with host override: " + savedIP);
 };
 
@@ -2439,8 +2560,14 @@ window.stopStockzAuditWebcam = async function() {
 window.openStockzAuditModal = function(itemKey, preSelectTab = 'audit') {
     const modal = document.getElementById('stockzAuditModal');
     if (!modal) return;
+    const wasOpen = modal.style.display === 'flex';
     modal.style.display = 'flex';
-    
+
+    // A fresh one-time phone pairing each time the modal opens (kept while it stays open).
+    if (!wasOpen || !ccPairing) {
+        window.startCcPairing();
+    }
+
     const submitBtn = document.getElementById('stockzAuditSubmitBtn');
     if (submitBtn) {
         submitBtn.disabled = false;
@@ -2543,7 +2670,10 @@ window.openStockzAuditModal = function(itemKey, preSelectTab = 'audit') {
     }
 };
 
-window.closeStockzAuditModal = async function() {
+window.closeStockzAuditModal = async function(opts) {
+    // Every way out of the modal ends the phone pairing (channel removed, timer cleared).
+    const phoneSaved = !!(opts && opts.phoneSaved === true);
+    await window.stopCycleCount(phoneSaved ? 'PC_SAVE_AND_CLOSE' : 'PC_DISCARD_AND_BACK');
     await window.stopStockzAuditWebcam();
     const modal = document.getElementById('stockzAuditModal');
     if (modal) modal.style.display = 'none';
@@ -2716,12 +2846,8 @@ window.refreshStockzAuditHistory = async function() {
         
         const safeH = window.safeHTML(h);
         historyContainer.innerHTML = safeH;
-        if (window.ccSyncChannel && window.currentAuditItemKey) {
-            window.ccSyncChannel.send({
-                type: 'broadcast',
-                event: 'PC_HISTORY_UPDATE',
-                payload: { html: safeH }
-            }).catch(()=>{});
+        if (window.currentAuditItemKey) {
+            ccSendToPhone('PC_HISTORY_UPDATE', { html: safeH });
         }
     } catch(e) {
         sysLog(`[Audit History Load Error] ${e.message}`, true);
