@@ -43,7 +43,8 @@ describe('parseToken', () => {
     [' item → No task: false positive', 'noTask'],
     [' item → No task: duplicate of `x`', 'noTask'],
     [' item → No task: one-off owner action', 'noTask'],
-    [' item → No task: owner declined 2026-12-24', 'noTask']
+    [' item → No task: owner declined 2026-12-24', 'noTask'],
+    [' item → No task: below threshold', 'noTask']
   ])('%s → %s', (body, kind) => {
     const p = parseToken(body);
     expect(p.error).toBeNull();
