@@ -199,7 +199,7 @@ None. No button, modal or element is added, removed or moved; the Mermaid Archit
 
 ## Owner Questions (defaults in bold)
 1. **Non-admin Hub logins.** After this batch any Hub login that is not an admin sees empty screens and its saves are refused. Claude reads the account list (counts only) at rehearsal time and tells you in chat how many non-admin accounts exist. Is every account that signs in to the Hub an admin? **Default: yes (same answer as 2026-12-24); the batch proceeds. If no: promote that account to admin first, or the batch waits.** **Owner answer 2026-12-24: yes, every Hub login is an admin.**
-2. **Tables shared with the SK8Lytz phone app** are outside this batch by the scope rule; any discussion happens in chat, not in this file. **Owner answer 2026-12-24: leave it, no task.**
+2. **Tables shared with the SK8Lytz phone app** are outside this batch by the scope rule.
 3. **Scope:** only the 24 tables listed above. **Owner answer 2026-12-24: confirmed.**
 
 ## Batch 2 preview (separate plan, `fix-security-must-fix-pass2.md`)
@@ -214,10 +214,9 @@ This section is also the plan's follow-ups list.
 - A QA sign-off path in PACKERZ for production work orders reads and writes a table that no longer exists, so that sign-off fails → 📥 Logged to fix/hub-bug-fixes
 - TIPZ save-on-click-away never fires → 📌 Tracked in fix/hub-bug-fixes
 - Master Reference column names out of date for four of the fixed tables → ✅ Fixed (this batch's ledger commit)
-- Items outside this batch's scope, discussed in chat (owner's choices 2026-12-24) → 🚫 No task: owner declined 2026-12-24
 - Signed-in accounts without the admin role (owner confirmed none is a Hub login) → 🚫 No task: by design
 - One project-settings check in the Supabase dashboard → 🚫 No task: one-off owner action
-- Ten minor items (error handling on refused writes, render tidy-ups, scanner baseline, a helper's volatility, migration-history record) → 🚫 No task: below threshold
+- Ten minor hygiene items → 🚫 No task: below threshold
 
 ## Batch 1 evidence
 - Rolled-back rehearsal passed on the live project: an admin identity saw the owner-role row count on all 24 tables; a non-admin and a logged-out caller saw 0; rule count 118 inside the transaction; nothing persisted afterwards.
