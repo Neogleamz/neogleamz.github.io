@@ -2555,11 +2555,9 @@ window.openSOPSnapshotCamera = async function() {
     if (selArea) selArea.style.display = 'flex';
     if (webArea) webArea.style.display = 'none';
     if (remArea) remArea.style.display = 'none';
-    
-    // Dynamically auto-initialize camera sync channel in background to ensure readiness
-    if (typeof window.initializeCameraSyncChannel === 'function') {
-        window.initializeCameraSyncChannel();
-    }
+
+    // A phone pairing channel opens only when remote mode starts; end any leftover pairing here.
+    endCameraPairing();
 };
 
 window.click_closeSOPSnapshotCamera = function() {
@@ -2572,16 +2570,9 @@ window.click_closeSOPSnapshotCamera = function() {
     }
     if(video) video.srcObject = null;
     if(modal) modal.style.display = 'none';
-    
-    // Clean up/unsubscribe from the camera sync channel
-    if (window.cameraSyncChannel) {
-        try {
-            if (typeof supabaseClient !== 'undefined' && supabaseClient.removeChannel) {
-                supabaseClient.removeChannel(window.cameraSyncChannel);
-            }
-        } catch (e) { console.error("Error removing channel:", e); }
-        window.cameraSyncChannel = null;
-    }
+
+    // Remove the pairing channel, clear its timers and drop the pairing
+    endCameraPairing();
 };
 
 window.click_backToSOPCameraSelection = function() {
@@ -2599,16 +2590,9 @@ window.click_backToSOPCameraSelection = function() {
     if (selArea) selArea.style.display = 'flex';
     if (webArea) webArea.style.display = 'none';
     if (remArea) remArea.style.display = 'none';
-    
-    // Clean up/unsubscribe from the camera sync channel so we stop listening to any phone actions
-    if (window.cameraSyncChannel) {
-        try {
-            if (typeof supabaseClient !== 'undefined' && supabaseClient.removeChannel) {
-                supabaseClient.removeChannel(window.cameraSyncChannel);
-            }
-        } catch (e) { console.error("Error removing channel:", e); }
-        window.cameraSyncChannel = null;
-    }
+
+    // Remove the pairing channel, clear its timers and drop the pairing so no phone action is heard
+    endCameraPairing();
 };
 
 window.selectedSOPCameraId = null;
@@ -2765,76 +2749,261 @@ window.click_captureSOPSnapshot = function() {
 };
 
 // ============================================================
-// ASYNCHRONOUS CROSS-DEVICE REMOTE SHUTTER LOOP
+// PACKING CAMERA PAIRING (Hub side of the Hub-to-phone contract)
 // ============================================================
+// Every remote-mode start creates a fresh one-time pairing (assets/js/pairing-engine.js). The
+// channel name comes from the pairing id only, and the id reaches the phone only inside the
+// fragment of the locally drawn QR link. The first phone to complete the handshake claims the
+// pairing. Phone messages are acted on only while the pairing is claimed and unexpired, and only
+// when they carry the claiming device's nonce. The phone never receives a sign-in session: for
+// each photo the Hub issues a one-file upload permission for a path it chose itself.
+// Plan: docs/plans/fix-security-must-fix-pass2.md (Approach S1, design item 2).
 window.cameraSyncChannel = null;
 
-window.initializeCameraSyncChannel = function() {
-    if (window.cameraSyncChannel) return;
-    if (!window.currentUser || typeof supabaseClient === 'undefined') return;
+const CAMERA_PAIRING_CHANNEL_PREFIX = 'neogleamz-camera-sync-';
+const CAMERA_PAIRING_PAGE = 'tools/remote-capture.html';
+const CAMERA_PAIRING_QR_SIZE = 256;
+const CAMERA_PAIRING_ERROR_TEXT = 'Could not create a secure pairing code. Reload the Hub and try again.';
+const CAMERA_REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
-    const operatorId = window.currentUser.id;
-    const channelName = `neogleamz-camera-sync-${operatorId}`;
-    
-    sysLog(`[Realtime Camera] Subscribing to sync channel: ${channelName}`);
-    
-    window.cameraSyncChannel = supabaseClient.channel(channelName);
-    
+let cameraPairing = null;              // pairing-engine record while remote mode is open, else null
+let cameraPairingRenewTimer = null;    // replaces an unclaimed pairing after the 10-minute limit
+let cameraPairingEndTimer = null;      // ends a claimed pairing at the 4-hour cap
+let cameraIssuedPaths = new Set();     // storage paths this Hub issued upload permissions for in this remote session
+
+function cameraPairingEngine() {
+    return (typeof window !== 'undefined' && window.PairingEngine) ? window.PairingEngine : null;
+}
+
+function setCameraRemoteStatus(text, color) {
+    const el = document.getElementById('sopSnapshotRemoteStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = color || 'rgba(255,255,255,0.7)';
+}
+
+function setCameraLinkedStatus() {
+    const count = window.remoteStagedPhotosCount || 0;
+    setCameraRemoteStatus(count > 0 ? `📱 Phone Linked ✓ Staged ${count} photo(s) successfully!` : '📱 Phone Linked ✓ Ready to snap!', '#10b981');
+}
+
+function clearCameraPairingTimers() {
+    if (cameraPairingRenewTimer !== null) { clearTimeout(cameraPairingRenewTimer); cameraPairingRenewTimer = null; }
+    if (cameraPairingEndTimer !== null) { clearTimeout(cameraPairingEndTimer); cameraPairingEndTimer = null; }
+}
+
+function removeCameraSyncChannel() {
+    const channel = window.cameraSyncChannel;
+    window.cameraSyncChannel = null;
+    if (!channel) return;
+    try {
+        if (typeof supabaseClient !== 'undefined' && supabaseClient.removeChannel) supabaseClient.removeChannel(channel);
+    } catch (e) { console.error('[Realtime Camera] Error removing channel:', e); }
+}
+
+/** Removes the pairing channel, clears both timers and drops the pairing (every way out of remote mode). */
+function endCameraPairing() {
+    clearCameraPairingTimers();
+    removeCameraSyncChannel();
+    cameraPairing = null;
+}
+
+function sendCameraMessage(event, payload) {
+    const channel = window.cameraSyncChannel;
+    if (!channel) return;
+    try {
+        Promise.resolve(channel.send({ type: 'broadcast', event: event, payload: payload })).catch((err) => {
+            console.error(`[Realtime Camera] Failed to send ${event}:`, err);
+        });
+    } catch (err) {
+        console.error(`[Realtime Camera] Failed to send ${event}:`, err);
+    }
+}
+
+/**
+ * The one guard for every phone-originated message after the handshake: returns the payload only
+ * when a pairing exists, is claimed and unexpired, and the message carries the claiming device's
+ * nonce. Returns null otherwise (the message is ignored).
+ */
+function cameraPhonePayload(envelope) {
+    const engine = cameraPairingEngine();
+    if (!engine || !cameraPairing) return null;
+    const payload = envelope && envelope.payload;
+    if (!payload || typeof payload !== 'object') return null;
+    if (engine.pairingState(cameraPairing, Date.now()) !== 'claimed') return null;
+    if (typeof payload.deviceNonce !== 'string' || payload.deviceNonce !== cameraPairing.deviceNonce) return null;
+    return payload;
+}
+
+/** The public URL prefix of the SOP media bucket, read from the storage client itself; null if unavailable. */
+function cameraMediaPublicPrefix() {
+    if (typeof supabaseClient === 'undefined' || !supabaseClient || !supabaseClient.storage) return null;
+    try {
+        const probe = 'remote-0-00000000.jpg';
+        const res = supabaseClient.storage.from(SOP_MEDIA_BUCKET).getPublicUrl(probe);
+        const url = res && res.data && res.data.publicUrl;
+        if (typeof url === 'string' && url.endsWith(probe)) return url.slice(0, url.length - probe.length);
+    } catch (e) { console.error('[Realtime Camera] Could not read the media URL prefix:', e); }
+    return null;
+}
+
+/** The storage path for a staged photo URL when this Hub issued it during this remote session; else null. */
+function issuedCameraPathForUrl(url) {
+    const engine = cameraPairingEngine();
+    if (!engine || typeof url !== 'string') return null;
+    const prefix = cameraMediaPublicPrefix();
+    if (prefix === null) return null;
+    return engine.issuedPathFromMediaUrl(url, cameraIssuedPaths, prefix);
+}
+
+function cameraPairingBaseUrl() {
+    const savedIP = localStorage.getItem('neogleamz_pc_local_ip');
+    if (savedIP && (savedIP.startsWith('http://') || savedIP.startsWith('https://'))) return savedIP;
+    let host = window.location.host;
+    if (savedIP) {
+        const port = window.location.port ? `:${window.location.port}` : '';
+        host = `${savedIP}${port}`;
+    }
+    return `${window.location.protocol}//${host}`;
+}
+
+/** Draws the QR code for the current pairing locally (no outside QR service). Same pairing id on every redraw. */
+function renderCameraPairingQr() {
+    const engine = cameraPairingEngine();
+    const qrImg = document.getElementById('sopSnapshotQRCodeImg');
+    if (!engine || !cameraPairing || !qrImg) return;
+    const pairingId = cameraPairing.id;
+
+    let remoteUrl;
+    try {
+        remoteUrl = engine.buildPairingUrl({ base: cameraPairingBaseUrl(), page: CAMERA_PAIRING_PAGE, id: pairingId });
+    } catch (_e) {
+        qrImg.removeAttribute('src');
+        setCameraRemoteStatus('Could not build the phone link. Check the IP address above and click Update.', '#ef4444');
+        sysLog('[Realtime Camera] Phone link could not be built from the saved address.', true);
+        return;
+    }
+    sysLog(`[Realtime Camera] One-time pairing ready: ${pairingId}`);
+
+    if (!cameraPairing || engine.pairingState(cameraPairing, Date.now()) !== 'claimed') {
+        setCameraRemoteStatus('Generating one-time QR code...');
+    }
+    engine.renderQrToImage(qrImg, remoteUrl, CAMERA_PAIRING_QR_SIZE, () => {
+        if (!cameraPairing || cameraPairing.id !== pairingId) return;
+        setCameraRemoteStatus(CAMERA_PAIRING_ERROR_TEXT, '#ef4444');
+    }).then((drawn) => {
+        if (!drawn || !cameraPairing || cameraPairing.id !== pairingId) return;
+        if (engine.pairingState(cameraPairing, Date.now()) === 'claimed') setCameraLinkedStatus();
+        else setCameraRemoteStatus('Waiting for phone to scan...');
+    });
+}
+
+/** Handshake: the first valid device nonce claims the pairing; the reply never carries a session or token. */
+function handleCameraPairingConnect(envelope) {
+    const engine = cameraPairingEngine();
+    if (!engine || !cameraPairing) return;
+    const payload = (envelope && envelope.payload && typeof envelope.payload === 'object') ? envelope.payload : {};
+    const nonce = engine.isValidDeviceNonce(payload.deviceNonce) ? payload.deviceNonce : null;
+    const result = engine.claimPairing(cameraPairing, payload.deviceNonce, Date.now());
+    if (!result.ok) {
+        sysLog(`[Realtime Camera] Pairing request refused (${result.reason}).`);
+        sendCameraMessage(engine.MESSAGES.PAIRING_REFUSED, { deviceNonce: nonce, reason: result.reason });
+        return;
+    }
+    const firstClaim = !result.reclaimed;
+    cameraPairing = result.pairing;
+    if (firstClaim) {
+        // Claimed: no renewal any more; the pairing ends at Close or at the 4-hour cap.
+        if (cameraPairingRenewTimer !== null) { clearTimeout(cameraPairingRenewTimer); cameraPairingRenewTimer = null; }
+        const pairingId = cameraPairing.id;
+        cameraPairingEndTimer = setTimeout(() => {
+            cameraPairingEndTimer = null;
+            if (!cameraPairing || cameraPairing.id !== pairingId) return;
+            endCameraPairing();
+            setCameraRemoteStatus('Phone pairing ended (4-hour limit). Save or discard, then start remote mode again.', '#ef4444');
+        }, engine.CLAIMED_MAX_MS);
+        sysLog('[Realtime Camera] Phone paired.');
+    }
+    sendCameraMessage(engine.MESSAGES.PAIRING_ACK, { deviceNonce: cameraPairing.deviceNonce });
+    setCameraLinkedStatus();
+}
+
+/** Issues a one-file upload permission for a Hub-chosen folder and file name (capped per pairing). */
+async function handleCameraUploadPermissionRequest(payload) {
+    const engine = cameraPairingEngine();
+    if (!engine || !cameraPairing) return;
+    const requestId = (typeof payload.requestId === 'string' && CAMERA_REQUEST_ID_RE.test(payload.requestId)) ? payload.requestId : null;
+    if (requestId === null) return; // a reply could not be matched to any request
+    const pairingId = cameraPairing.id;
+    const reply = (body) => {
+        if (!cameraPairing || cameraPairing.id !== pairingId) return; // the pairing ended meanwhile
+        sendCameraMessage(engine.MESSAGES.UPLOAD_PERMISSION, Object.assign({ requestId: requestId }, body));
+    };
+
+    const counted = engine.consumeUploadPermission(cameraPairing, Date.now());
+    if (!counted.ok) {
+        reply({ error: counted.reason === 'limit_reached'
+            ? `Photo limit reached for this pairing (${engine.MAX_UPLOAD_PERMISSIONS}). Save on the PC and pair again.`
+            : 'This pairing is no longer active. Scan the new QR code on your PC.' });
+        return;
+    }
+    cameraPairing = counted.pairing;
+
+    const folder = engine.sanitizeMediaFolder(typeof currentSOPMediaFolder === 'string' ? currentSOPMediaFolder : '');
+    if (folder === null) {
+        setCameraRemoteStatus('This media folder name cannot take phone uploads. Choose another folder in the SOP media picker.', '#ef4444');
+        reply({ error: 'The PC media folder cannot take phone uploads. Choose another folder on the PC.' });
+        return;
+    }
+    let storagePath;
+    try {
+        storagePath = engine.buildCapturePath(folder, engine.buildCaptureFileName(Date.now(), engine.randomHex(window.crypto, 4)));
+    } catch (_e) {
+        storagePath = null;
+    }
+    if (!storagePath) {
+        reply({ error: 'The PC could not prepare an upload slot.' });
+        return;
+    }
+
+    try {
+        const { data, error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).createSignedUploadUrl(storagePath);
+        if (error) throw error;
+        if (!data || typeof data.token !== 'string' || data.token === '') throw new Error('no upload permission returned');
+        if (!cameraPairing || cameraPairing.id !== pairingId) return;
+        cameraIssuedPaths.add(storagePath);
+        reply({ path: storagePath, token: data.token });
+    } catch (err) {
+        sysLog(`[Realtime Camera] Upload permission could not be issued: ${err && err.message ? err.message : 'unknown error'}`, true);
+        reply({ error: 'The PC could not issue an upload permission. Tap Retry.' });
+    }
+}
+
+function openCameraPairingChannel(pairingId) {
+    const MSG = cameraPairingEngine().MESSAGES;
+    window.cameraSyncChannel = supabaseClient.channel(CAMERA_PAIRING_CHANNEL_PREFIX + pairingId);
     window.cameraSyncChannel
-        .on('broadcast', { event: 'LAUNCH_MOBILE_SHUTTER' }, (_payload) => {
-            sysLog(`[Realtime Camera] Received remote camera request on phone`);
-            window.showMobileRemoteShutterOverlay();
+        .on('broadcast', { event: 'MOBILE_CONNECT' }, (envelope) => {
+            handleCameraPairingConnect(envelope);
         })
-        .on('broadcast', { event: 'MOBILE_CONNECT' }, async () => {
-            sysLog(`[Realtime Camera] Mobile device connected. Initiating secure session token transfer...`);
-            
-            // Update PC Modal connection status
-            const remStatus = document.getElementById('sopSnapshotRemoteStatus');
-            if (remStatus) {
-                const count = window.remoteStagedPhotosCount || 0;
-                if (count > 0) {
-                    remStatus.innerText = `📱 Phone Linked ✓ Staged ${count} photo(s) successfully!`;
-                } else {
-                    remStatus.innerText = "📱 Phone Linked ✓ Ready to snap!";
-                }
-                remStatus.style.color = '#10b981';
-            }
-
-            try {
-                if (typeof supabaseClient !== 'undefined') {
-                    const { data } = await supabaseClient.auth.getSession();
-                    const session = data?.session;
-                    if (session && window.cameraSyncChannel) {
-                        window.cameraSyncChannel.send({
-                            type: 'broadcast',
-                            event: 'SESSION_TRANSFER',
-                            payload: {
-                                accessToken: session.access_token,
-                                refreshToken: session.refresh_token
-                            }
-                        });
-                        sysLog(`[Realtime Camera] Session token transferred successfully.`);
-                    }
-                }
-            } catch (err) {
-                console.error("[Realtime Camera] Failed to transfer session token:", err);
-                if (remStatus) {
-                    remStatus.innerText = "⚠ Handshake failed. Re-scan the QR code.";
-                    remStatus.style.color = '#ef4444';
-                }
-            }
+        .on('broadcast', { event: MSG.UPLOAD_PERMISSION_REQUEST }, (envelope) => {
+            const payload = cameraPhonePayload(envelope);
+            if (!payload) return;
+            handleCameraUploadPermissionRequest(payload);
         })
-        .on('broadcast', { event: 'REMOTE_CAPTURE_START' }, () => {
+        .on('broadcast', { event: 'REMOTE_CAPTURE_START' }, (envelope) => {
+            if (!cameraPhonePayload(envelope)) return;
             sysLog(`[Realtime Camera] Phone initiated remote photo upload...`);
             window.handleRemoteCaptureStartOnPC();
         })
         .on('broadcast', { event: 'REMOTE_CAPTURE_SAVING' }, (envelope) => {
-            const payload = envelope.payload;
+            if (!cameraPhonePayload(envelope)) return;
             sysLog(`[Realtime Camera] Phone uploaded photo, saving to active document...`);
-            window.handleRemoteCaptureSavingOnPC(payload.imageUrl);
+            window.handleRemoteCaptureSavingOnPC();
         })
         .on('broadcast', { event: 'REMOTE_CAPTURE_COMPLETE' }, (envelope) => {
-            const payload = (envelope && envelope.payload) || {};
+            const payload = cameraPhonePayload(envelope);
+            if (!payload) return;
             // URL guard: validate the broadcast URL before ANY use (log, token, thumbnail). Refuse and stop if invalid.
             const safeImageUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(payload.imageUrl) : null;
             if (safeImageUrl === null) {
@@ -2842,32 +3011,78 @@ window.initializeCameraSyncChannel = function() {
                 if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl();
                 return;
             }
+            // Only a photo stored at a path this Hub issued during this pairing is staged.
+            if (issuedCameraPathForUrl(safeImageUrl) === null) {
+                sysLog('[Realtime Camera] Remote photo refused (not a file issued during this pairing).', true);
+                return;
+            }
+            if ((window.remoteSessionUploadedUrls || []).indexOf(safeImageUrl) !== -1) return; // already staged
             sysLog(`[Realtime Camera] Received remote photo URL on PC: ${safeImageUrl}`);
             window.handleRemoteCaptureCompleteOnPC(safeImageUrl);
         })
         .on('broadcast', { event: 'REMOTE_PHOTO_DELETE' }, (envelope) => {
-            const payload = envelope.payload;
-            if (payload && payload.imageUrl) {
-                sysLog(`[Realtime Camera] Phone deleted photo: ${payload.imageUrl}`);
-                window.deleteRemoteStagedPhoto(payload.imageUrl, false);
-            }
+            const payload = cameraPhonePayload(envelope);
+            if (!payload) return;
+            const url = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(payload.imageUrl) : null;
+            // Only photos uploaded during this pairing can be removed from the phone.
+            if (url === null || (window.remoteSessionUploadedUrls || []).indexOf(url) === -1) return;
+            sysLog(`[Realtime Camera] Phone deleted a staged photo.`);
+            window.deleteRemoteStagedPhoto(url, false);
         })
-        .on('broadcast', { event: 'MOBILE_DISCARD_AND_BACK' }, () => {
+        .on('broadcast', { event: 'MOBILE_DISCARD_AND_BACK' }, (envelope) => {
+            if (!cameraPhonePayload(envelope)) return;
             sysLog(`[Realtime Camera] Phone requested discard & back session...`);
             window.click_discardRemoteMobileStagedPhotos(false);
         })
-        .on('broadcast', { event: 'MOBILE_SAVE_AND_CLOSE' }, () => {
+        .on('broadcast', { event: 'MOBILE_SAVE_AND_CLOSE' }, (envelope) => {
+            if (!cameraPhonePayload(envelope)) return;
             sysLog(`[Realtime Camera] Phone requested save & close session...`);
             window.click_saveRemoteMobileStagedPhotos(false);
         })
         .subscribe((status) => {
             sysLog(`[Realtime Camera] Subscription status: ${status}`);
         });
-};
+}
+
+/**
+ * Ends any previous pairing, creates a fresh one, opens its channel, draws its QR code and starts
+ * the 10-minute renewal timer. Fails closed (no weaker fallback) with a visible error.
+ */
+function beginCameraPairing() {
+    endCameraPairing();
+    const engine = cameraPairingEngine();
+    const qrImg = document.getElementById('sopSnapshotQRCodeImg');
+    if (!engine || typeof supabaseClient === 'undefined' || !supabaseClient || typeof supabaseClient.channel !== 'function') {
+        if (qrImg) qrImg.removeAttribute('src');
+        setCameraRemoteStatus(CAMERA_PAIRING_ERROR_TEXT, '#ef4444');
+        sysLog('[Realtime Camera] Pairing could not start (pairing engine or realtime client missing).', true);
+        return false;
+    }
+    try {
+        cameraPairing = engine.createPairing(engine.generatePairingId(window.crypto), Date.now());
+        openCameraPairingChannel(cameraPairing.id);
+    } catch (e) {
+        endCameraPairing();
+        if (qrImg) qrImg.removeAttribute('src');
+        setCameraRemoteStatus(CAMERA_PAIRING_ERROR_TEXT, '#ef4444');
+        sysLog(`[Realtime Camera] Pairing could not start: ${e && e.message ? e.message : 'unknown error'}`, true);
+        return false;
+    }
+    const pairingId = cameraPairing.id;
+    cameraPairingRenewTimer = setTimeout(() => {
+        cameraPairingRenewTimer = null;
+        if (!cameraPairing || cameraPairing.id !== pairingId) return;
+        if (engine.pairingState(cameraPairing, Date.now()) === 'claimed') return;
+        sysLog('[Realtime Camera] Unclaimed pairing code expired; showing a new one.');
+        if (beginCameraPairing()) renderCameraPairingQr();
+    }, engine.UNCLAIMED_TTL_MS);
+    return true;
+}
 
 window.startSOPRemoteMobileMode = function() {
-    // Reset our session uploaded URLs tracker
+    // Reset our session uploaded URLs tracker and the paths issued for this remote session
     window.remoteSessionUploadedUrls = [];
+    cameraIssuedPaths = new Set();
 
     // Reset remote staged photos count
     window.remoteStagedPhotosCount = 0;
@@ -2881,91 +3096,43 @@ window.startSOPRemoteMobileMode = function() {
     const banner = document.getElementById('sopSnapshotProgressBanner');
     if (banner) {
         banner.style.display = 'none';
-        banner.innerText = '';
+        banner.textContent = '';
     }
 
-    // Ensure the sync channel is active
-    if (typeof window.initializeCameraSyncChannel === 'function') {
-        window.initializeCameraSyncChannel();
-    }
-    
     const selArea = document.getElementById('sopSnapshotSelectionArea');
     const webArea = document.getElementById('sopSnapshotWebcamArea');
     const remArea = document.getElementById('sopSnapshotRemoteArea');
-    const remStatus = document.getElementById('sopSnapshotRemoteStatus');
-    const qrImg = document.getElementById('sopSnapshotQRCodeImg');
     const ipInput = document.getElementById('pcLocalIPInput');
-    
+
     // Toggle localhost IP override helper based on development environment
     const ipHelper = document.getElementById('pcLocalIPOverrideContainer');
     if (ipHelper) {
-        const isLocalDev = window.location.hostname === 'localhost' || 
-                           window.location.hostname === '127.0.0.1' || 
+        const isLocalDev = window.location.hostname === 'localhost' ||
+                           window.location.hostname === '127.0.0.1' ||
                            window.location.hostname.startsWith('192.168.') ||
                            window.location.hostname.startsWith('10.');
         ipHelper.style.display = isLocalDev ? 'flex' : 'none';
     }
-    
+
     if (selArea) selArea.style.display = 'none';
     if (webArea) webArea.style.display = 'none';
     if (remArea) remArea.style.display = 'flex';
-    if (remStatus) {
-        remStatus.innerText = "Generating pre-authenticated QR code...";
-        remStatus.style.color = 'rgba(255,255,255,0.7)'; // Reset to standard style
-    }
-    
-    // Scoped operator/session ID
-    const sessionId = window.currentUser ? window.currentUser.id : 'guest';
-    
+    setCameraRemoteStatus('Generating one-time QR code...');
+
     // Load IP override from localStorage if any
     const savedIP = localStorage.getItem('neogleamz_pc_local_ip');
     if (ipInput) {
         ipInput.value = savedIP || '';
     }
-    
-    // Construct pre-authenticated guest landing page URL
-    let remoteUrl;
-    const folderParam = typeof currentSOPMediaFolder !== 'undefined' && currentSOPMediaFolder ? `&folder=${encodeURIComponent(currentSOPMediaFolder)}` : '';
-    
-    if (savedIP && (savedIP.startsWith('http://') || savedIP.startsWith('https://'))) {
-        const base = savedIP.endsWith('/') ? savedIP.slice(0, -1) : savedIP;
-        remoteUrl = `${base}/tools/remote-capture.html?session=${sessionId}${folderParam}`;
-    } else {
-        let host = window.location.host;
-        if (savedIP) {
-            const port = window.location.port ? `:${window.location.port}` : '';
-            host = `${savedIP}${port}`;
-        }
-        remoteUrl = `${window.location.protocol}//${host}/tools/remote-capture.html?session=${sessionId}${folderParam}`;
-    }
-    
-    sysLog(`[Realtime Camera] Dynamic remote guest URL: ${remoteUrl}`);
-    
-    // Set dynamic QR code using stable public API
-    if (qrImg) {
-        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=8&data=${encodeURIComponent(remoteUrl)}`;
-        qrImg.onload = () => {
-            if (remStatus) remStatus.innerText = "Scan the QR code below to launch remote capture!";
-        };
-        qrImg.onerror = () => {
-            if (remStatus) remStatus.innerText = "Failed to load QR code. Tap 'Back' and try again.";
-        };
-    }
-    
-    // Broadcast trigger payload to Mobile Shutter listener
-    if (window.cameraSyncChannel) {
-        window.cameraSyncChannel.send({
-            type: 'broadcast',
-            event: 'LAUNCH_MOBILE_SHUTTER',
-            payload: { timestamp: Date.now() }
-        });
-    }
+
+    // A fresh one-time pairing for every remote-mode start (any previous pairing is ended)
+    if (beginCameraPairing()) renderCameraPairingQr();
 };
 
 window.click_updateLocalIPQRCode = function() {
     const input = document.getElementById('pcLocalIPInput');
     if (!input) return;
-    
+
     let ip = input.value.trim();
     if (!ip) {
         localStorage.removeItem('neogleamz_pc_local_ip');
@@ -2977,34 +3144,13 @@ window.click_updateLocalIPQRCode = function() {
             localStorage.setItem('neogleamz_pc_local_ip', ip);
         }
     }
-    
-    // Re-trigger Remote Mode logic to regenerate the QR code
-    window.startSOPRemoteMobileMode();
-};
 
-window.showMobileRemoteShutterOverlay = function() {
-    // If the PC QR code element exists, this client is the PC dashboard, not the mobile phone client!
-    if (document.getElementById('sopSnapshotQRCodeImg')) {
-        sysLog(`[Realtime Camera] Suppressing mobile remote overlay on PC initiator`);
-        return;
+    // Redraw the QR code for the same pairing (no new id); start one only if none is open
+    if (cameraPairing) {
+        renderCameraPairingQr();
+    } else if (beginCameraPairing()) {
+        renderCameraPairingQr();
     }
-
-    const overlay = document.getElementById('mobileRemoteCaptureOverlay');
-    if (!overlay) return;
-    
-    // Try to trigger tactile feedback
-    try {
-        let beep = document.getElementById('scanner-beep');
-        if (beep) {
-            beep.currentTime = 0;
-            beep.play().catch(() => {});
-        }
-        if (navigator.vibrate) {
-            navigator.vibrate([150, 80, 150]);
-        }
-    } catch (err) { console.warn(err); }
-    
-    overlay.style.display = 'flex';
 };
 
 window.click_handleMobileRemoteOverlayTap = function() {
@@ -3218,9 +3364,9 @@ window.handleRemoteCaptureCompleteOnPC = function(rawImageUrl) {
 };
 
 window.deleteRemoteStagedPhoto = async function(url, broadcast = true) {
-    // 1. Remove the thumbnail card from DOM
-    const card = document.querySelector(`.staged-thumbnail-card[data-url="${url}"]`);
-    if (card) card.remove();
+    // 1. Remove the thumbnail card from DOM (matched by attribute value, never by building a selector)
+    const thumbs = document.querySelectorAll('#sopSnapshotStagedThumbnails .staged-thumbnail-card');
+    thumbs.forEach((card) => { if (card.getAttribute('data-url') === url) card.remove(); });
     
     // 2. Decrement the count
     window.remoteStagedPhotosCount = Math.max(0, (window.remoteStagedPhotosCount || 0) - 1);
@@ -3233,30 +3379,23 @@ window.deleteRemoteStagedPhoto = async function(url, broadcast = true) {
         }
     }
 
-    // Delete from Supabase Storage bucket to clean up wasted uploads
-    try {
-        if (typeof supabaseClient !== 'undefined') {
-            const bucketName = 'sop-media';
-            const publicUrlPrefix = `${supabaseClient.storageUrl}/object/public/${bucketName}/`;
-            let filePath = url;
-            if (url.startsWith(publicUrlPrefix)) {
-                filePath = url.substring(publicUrlPrefix.length);
-            } else {
-                const parts = url.split(`/storage/v1/object/public/${bucketName}/`);
-                if (parts.length > 1) filePath = parts[1];
-            }
-            filePath = decodeURIComponent(filePath);
-            
+    // Delete the stored file only when this Hub issued its path during this remote session
+    const filePath = issuedCameraPathForUrl(url);
+    if (filePath === null) {
+        sysLog('[Realtime Camera] Staged photo removed from the document only (its file was not issued during this pairing).');
+    } else {
+        try {
             sysLog(`[Realtime Camera] Deleting file from Supabase storage: ${filePath}`);
-            const { error } = await supabaseClient.storage.from(bucketName).remove([filePath]);
+            const { error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).remove([filePath]);
             if (error) {
                 console.error("[Realtime Camera] Failed to delete from Supabase storage:", error.message);
             } else {
-                sysLog(`[Realtime Camera] Successfully deleted file from Supabase storage.`);
+                cameraIssuedPaths.delete(filePath);
+                sysLog('[Realtime Camera] Successfully deleted file from Supabase storage.');
             }
+        } catch (e) {
+            console.error("[Realtime Camera] Error deleting from Supabase storage:", e);
         }
-    } catch (e) {
-        console.error("[Realtime Camera] Error deleting from Supabase storage:", e);
     }
     
     // 3. Update the modal status label

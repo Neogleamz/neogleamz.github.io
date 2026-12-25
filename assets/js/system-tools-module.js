@@ -1496,33 +1496,57 @@ const IGNORED_TABLES = [
     'registered_groups', 'shared_scenes', 'sk8lytz_app_settings', 'parsed_session_stats', 'crew_members', 'crew_memberships', 'user_profiles', 'crew_sessions', 'push_tokens', 'crews', 'admin_audit_logs', 'user_saved_presets', 'daemon_status', 'registered_devices', 'custom_builder_presets', 'led_diagnostics', 'sk8lytz_picks', 'remote_debug_logs', 'skate_sessions', 'product_catalog', 'telemetry_errors', 'spatial_ref_sys', 'telemetry_snapshots', 'discovered_devices_telemetry', 'skate_spots', 'hardware_blacklist', 'feature_flags', 'user_lifetime_stats', 'device_group_members', 'production_wos', 'team_members', 'task_dependencies', 'task_templates', 'template_subtasks', 'shopify_webhook_logs'
 ];
 
+// Backup list (NEXUZ -> BRAINZ). Filled when the BRAINZ pane opens and after FULL SQL BACKUP.
+// 4 states: Loading / Error (engine offline or request refused) / Empty / Success. Options are built with textContent.
+let sqlBackupListRequest = 0;
 window.fetchSqlBackups = async function() {
-    try {
-        let res = await fetch('http://127.0.0.1:4000/api/vault/sql-backups');
-        if (res.ok) {
-            let data = await res.json();
-            let select = document.getElementById('sqlBackupSelect');
-            if (select) {
-                select.innerHTML = '<option value="">-- Select Backup to Restore --</option>';
-                // Only show data dumps, they should be paired with schema dumps anyway
-                let dataFiles = data.backups.filter(f => f.startsWith('data_')).sort().reverse();
-                dataFiles.forEach(f => {
-                    let opt = document.createElement('option');
-                    opt.value = f;
-                    opt.textContent = f;
-                    select.appendChild(opt);
-                });
-            }
-        }
-    } catch(e) {
-        // Silently fail if local daemon is not running
-        // console.warn("Local SQL backup daemon offline");
-    }
-};
+    const select = document.getElementById('sqlBackupSelect');
+    if (!select) return;
+    const requestId = ++sqlBackupListRequest;
 
-document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => { if (window.fetchSqlBackups) window.fetchSqlBackups(); }, 2000);
-});
+    const showStatusLine = (text) => {
+        select.replaceChildren();
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.disabled = true;
+        opt.selected = true;
+        opt.textContent = text;
+        select.appendChild(opt);
+    };
+
+    showStatusLine('Loading backups...');
+    let backups;
+    try {
+        const res = await fetch('http://127.0.0.1:4000/api/vault/sql-backups');
+        if (!res.ok) throw new Error('Backup list request refused');
+        const data = await res.json();
+        if (!data || !Array.isArray(data.backups)) throw new Error('Unexpected backup list');
+        backups = data.backups;
+    } catch (_e) {
+        if (requestId === sqlBackupListRequest) showStatusLine('Local engine offline. Start START_NEO_ENGINE.bat, then click CONNECT ENGINE.');
+        return;
+    }
+    if (requestId !== sqlBackupListRequest) return;
+
+    // Only show data dumps; each is paired with a schema dump of the same time stamp.
+    const dataFiles = backups.filter(f => typeof f === 'string' && f.startsWith('data_')).sort().reverse();
+    if (dataFiles.length === 0) {
+        showStatusLine('No backups yet. Click FULL SQL BACKUP.');
+        return;
+    }
+
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '-- Select Backup to Restore --';
+    select.appendChild(placeholder);
+    dataFiles.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = f;
+        opt.textContent = f;
+        select.appendChild(opt);
+    });
+};
 
 window.executeSqlBackup = async function() {
     let term = document.getElementById('backupProgressTerminal');
@@ -2882,6 +2906,9 @@ window.pingLocalEngine = async function() {
             
             let btnChaos = document.getElementById('btnChaosMonkey');
             if(btnChaos) btnChaos.disabled = false;
+
+            // Refill the SQL backup list now that the engine answers.
+            if (typeof window.fetchSqlBackups === 'function') window.fetchSqlBackups();
         }
     } catch (e) {
         indicator.innerHTML = '> LOCAL_ENGINE: DISCONNECTED';
