@@ -29,6 +29,9 @@ Create the file only; never overwrite or edit an existing plan.
 - **## Out-of-scope findings** — every deferred item, Roadmap batch, accepted risk or nearby problem, one per line as `- <item in words> [Files: …] → pending` (or "None"). Never write "each its own ledger item" as prose; list the items. This is the plan's single leftovers section: Roadmap phases and follow-ups go here too; never create a second `## Follow-ups` section.
 - **## Type** — the `[Type: …]` tags that apply (ui, numbers, backend, security, bug, hardware, tooling) and the kit each implies.
 
+## Public-repository wording (every plan; strictest on security and backend tasks)
+The repo is public and the plan is committed. CLAUDE.md § No orphaned findings rule 3b applies to **every line of the plan**, including your own investigation notes ("Verified shape", "Live snapshot", "What we found", options tables, owner questions, test descriptions). For anything that stays open after this batch, write only the category and the fix: never the table, function, policy, trigger, extension or flow name, its current settings, row counts, dependency details, or "X still does Y" / "no Z on W". By-design behaviour that the Master Reference already documents may be described. Put every specific in `scratch/<task>-details.md` (gitignored); if your tools cannot write there, return the specifics in your reply for the dispatcher to save. (2026-12-24: a plan's findings section leaked specifics twice and forced commit rebuilds at `/ship-it`.)
+
 If requirements are ambiguous, list numbered clarifying questions instead of guessing. Do not write implementation code. Do not create or edit any file other than your plan.
 
 ### Out-of-scope findings (for ledger capture)
