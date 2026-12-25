@@ -4,6 +4,7 @@
 
 ### ✨ Features & Bug Fixes
 - `fix/security-must-fix` (progress — pass 1 in `745de5f`) : **Security Must-Fix** — Hub business tables restricted to admin accounts. Access to the Hub's business data now requires an admin account, with the same operations as before. The task stays open for its remaining batch.
+- `fix/security-must-fix` (progress — pass 2 in `7baaef9`) : **Security Must-Fix** — Phone pairing tools now use one-time codes and never receive a sign-in. The local backup service accepts only requests from the Hub and checks requests strictly. The task stays open for its remaining batch.
 
 ### 🧹 Chores & Cleanup
 - `chore/workflow-polish` (progress — hand-off routing pass in `589d074`) : **Workflow Polish** — Closing next-step offers are now clickable questions in CLAUDE.md, /bucketlist, /ship-it and /release (the options are the commands, for example Run /ship-it). Strict-policy walkthrough and close-gate lessons recorded alongside. The task stays open for its remaining items.
