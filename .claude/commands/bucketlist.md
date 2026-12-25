@@ -73,6 +73,15 @@ One "proceed"/"defaults" covers everything listed — never ask again for those 
 
 ## 6. Validation swarm (all in ONE message)
 Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`: the violations the batch had to fix are gone, none added), **tests and lint** (`test-lint-runner`: `npm test`, `npx eslint .`), **test-guide writer** (`test-guide-generator`: every step tagged [READ-ONLY] or [WRITES DB]). Add the kit extras: security → built-in `/security-review` on the branch diff; tooling → `npx jest tests/claude-config.test.js`. The built-in review only fills its diff block from commits, so on uncommitted work tell its first sub-task to run `git diff` itself (and point it at any pre-change copies saved under `scratch/`), or its review sees an empty diff.
+- **Public-wording review (security and backend tasks):** in the same message, also dispatch `diff-reviewer` with a wording-only prompt, because the agent's default code review reads the committed diff and this work is not committed yet. The prompt must:
+  - say to skip the code checks;
+  - give the explicit list of every file the batch will commit (plan, test, migration once written, rollback section, scripts) and tell it to read each with Read, plus `git status --short` for anything missed;
+  - give the allowlist of objects this batch fixes (everything else counts as still open);
+  - state the `/ship-it` blocker rule: nothing still open may be named or described concretely, in any line, including the plan's notes, options table and owner questions;
+  - also check the planned commit message and the branch name;
+  - ask it to report only `file:line`, the category and a suggested rewording, never the specifics themselves.
+
+  Fix every finding before step 8, and re-run tests and lint if a fix touched a code or test file. If the migration is written after this swarm, run this review again on it before step 8. (2026-12-24: three batches in a row needed a commit rebuild at `/ship-it` because this review ran only there.)
 - **Failure → stop.** Say in plain words what failed and offer them as a clickable question: "Fix it now (Recommended)" / "Accept it and continue". Fix in-scope failures and re-run. An accepted failure goes on the Follow-ups list.
 
 ## 6a. Database changes (HYBRID — only if step 4 listed SQL)
@@ -116,7 +125,8 @@ Run `data:validate-data`: recompute each changed total with read-only SQL and co
 3. Route each Follow-ups item per CLAUDE.md § No orphaned findings rule 3 (`{FU: … → open}` token on an open task, P0/P1 task with neutral wording for high-severity security, or one `## 📥 Follow-up Inbox` bullet). Roadmap phases become `{FU: … → open}` tokens on the still-open task.
 4. **Last batch of the task?** If the task still carries open `{FU:}` tokens that this batch did not resolve, ask the owner (clickable) where they go — "Move them to new follow-up task(s) (Recommended)" / "Keep this task open" / "Spread across existing tasks"; moved tokens are copied word for word with their sources, and each original resolves to `→ No task: duplicate of <slug>`. Then run the close gate now (rule 4) so `/ship-it` can mark it done: every leftover in the note and plan (Out-of-scope / Roadmap / Follow-ups) has a token or tag, the task's own tokens are resolved, and `node scripts/followup-audit.js --closing <slug>` passes. No leftovers → append `{FU: none → done}` (CLAUDE.md § No orphaned findings rule 4) before running the audit.
 5. Master Reference: Corporate brain sync — search before writing, update rather than duplicate, `## Database Schemas` for schema changes, the Mermaid blueprint for any moved/added/removed UI element, delete assumptions that are now wrong.
-6. `git add tools/SK8Lytz_Bucket_List.md tools/SK8Lytz_App_Master_Reference.md && git commit -m "chore(ledger): <slug> batch N of M progress"`.
+6. Security and backend tasks: before committing, run the step 6 wording-only review again on the new ledger and Master Reference text (`git diff` of the two files) and fix its findings.
+7. `git add tools/SK8Lytz_Bucket_List.md tools/SK8Lytz_App_Master_Reference.md && git commit -m "chore(ledger): <slug> batch N of M progress"`.
 
 ## 10. Hand-off — MANDATORY OUTPUT FORMAT
 Render in this order, then stop (do not start the next task):
