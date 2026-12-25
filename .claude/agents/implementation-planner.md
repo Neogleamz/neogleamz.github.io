@@ -29,7 +29,10 @@ Create the file only; never overwrite or edit an existing plan.
 - **## Out-of-scope findings** — every deferred item, Roadmap batch, accepted risk or nearby problem, one per line as `- <item in words> [Files: …] → pending` (or "None"). Never write "each its own ledger item" as prose; list the items. This is the plan's single leftovers section: Roadmap phases and follow-ups go here too; never create a second `## Follow-ups` section.
 - **## Type** — the `[Type: …]` tags that apply (ui, numbers, backend, security, bug, hardware, tooling) and the kit each implies.
 
+## Public-repository wording (every plan; strictest on security and backend tasks)
+The repo is public and the plan is committed. CLAUDE.md § No orphaned findings rule 3b applies to **every line of the plan**, including your own investigation notes ("Verified shape", "Live snapshot", "What we found", options tables, owner questions, test descriptions). For anything that stays open after this batch, write only the category and the fix: never the table, function, policy, trigger, extension or flow name, its current settings, row counts, dependency details, or "X still does Y" / "no Z on W". By-design behaviour that the Master Reference already documents may be described. Never write the specifics into any file: return them in your reply under a separate `### Private specifics (scratch only)` heading, for the dispatcher to save under `scratch/` (gitignored). They never go into the plan or into the ledger-bound list below.
+
 If requirements are ambiguous, list numbered clarifying questions instead of guessing. Do not write implementation code. Do not create or edit any file other than your plan.
 
 ### Out-of-scope findings (for ledger capture)
-Your reply to the dispatcher ends with the same list as the plan's `## Out-of-scope findings` section (`file:line · one-line problem · suggested severity`, or "None") so the caller can tag and log each per CLAUDE.md § No orphaned findings.
+Your reply to the dispatcher ends with the same list as the plan's `## Out-of-scope findings` section (`file:line · one-line problem · suggested severity`, or "None") so the caller can tag and log each per CLAUDE.md § No orphaned findings. This list may be logged to the public ledger, so it uses the same category wording as the plan.
