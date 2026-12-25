@@ -3,6 +3,49 @@
 -- Apply only on the owner's say-so. One section per batch, newest first.
 --
 -- ===================================================================
+-- Batch 3 of 6: read access and telemetry sender
+-- ===================================================================
+-- Reverses supabase/migrations/20261225010000_review_read_access.sql.
+-- Plan: docs/plans/chore-backend-security-followups-pass3.md
+--
+-- Apply only on the owner's say-so. Copy this section alone (from its
+-- BEGIN to its COMMIT) into a file under scratch/ and run:
+--   npx supabase db query --linked -f scratch/<copied-section>.sql
+-- It runs as one transaction and changes no data, table right, row
+-- security setting, view, other rule or other function.
+--
+-- Trigger: an admin Hub session shows empty lists on a screen that
+-- showed rows before this batch, the live listener stops updating the
+-- Hub, a mobile-app screen reports a refused read, or telemetry rows
+-- stop arriving after this batch.
+--
+-- No known inexactness: the original rules are recreated with their
+-- exact text (names, roles, commands and conditions copied from the
+-- before-image), and the new trigger and its helper are removed.
+--
+-- After running: scripts/db-rights-audit.sql (read-only); the section 0
+-- count and fingerprint must equal the values saved before this batch.
+
+BEGIN;
+
+-- 1. The telemetry trigger first, then its helper routine.
+DROP TRIGGER IF EXISTS telemetry_snapshots_set_user ON public.telemetry_snapshots;
+DROP FUNCTION IF EXISTS public.set_telemetry_snapshot_user();
+
+-- 2. The admin-only rules added by this batch.
+DROP POLICY IF EXISTS shopify_webhook_logs_admin_select ON public.shopify_webhook_logs;
+DROP POLICY IF EXISTS tipz_admin_all ON public.tipz;
+DROP POLICY IF EXISTS app_settings_admin_all ON public.app_settings;
+
+-- 3. The original rules, exactly as they were, and the dropped duplicate.
+CREATE POLICY "Allow authenticated users to read shopify webhook logs" ON public.shopify_webhook_logs FOR SELECT TO authenticated USING (true);
+CREATE POLICY authenticated_full_access ON public.tipz FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY authenticated_full_access ON public.app_settings FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Skate spots are viewable by everyone." ON public.skate_spots FOR SELECT TO public USING (true);
+
+COMMIT;
+
+-- ===================================================================
 -- Batch 2 of 6: table rights and new-table defaults
 -- ===================================================================
 -- Reverses supabase/migrations/20261224230000_tighten_default_rights.sql.
