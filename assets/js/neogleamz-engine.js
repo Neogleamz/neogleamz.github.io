@@ -64,6 +64,207 @@ window.safeHTML = function(dirtyHTML) {
 };
 
 // ==========================================
+// STORED RICH TEXT SANITIZER (database-sourced editor HTML)
+// ==========================================
+// Rich text that comes back from the database (Tipz suggestions, SOP step text, QA lines, archived
+// telemetry) goes through window.safeStoredHTML BEFORE it is embedded in a template; then the whole
+// template goes through window.safeHTML as usual. Explicit allow-lists only. No DOMPurify hooks are
+// registered, so window.safeHTML is unchanged.
+(function() {
+
+const STORED_TAGS = [
+    'a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'ins', 'sub', 'sup', 'small', 'mark',
+    'font', 'span', 'div', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th'
+];
+
+// Attributes allowed per tag ('*' = any allowed tag). Everything else is removed.
+const STORED_ATTRS = {
+    '*': ['style', 'title', 'align'],
+    a: ['href', 'target'],
+    font: ['color', 'size', 'face'],
+    img: ['src', 'alt', 'width', 'height', 'loading', 'data-click', 'data-url'],
+    td: ['colspan', 'rowspan'],
+    th: ['colspan', 'rowspan'],
+    ol: ['start']
+};
+
+const STORED_ATTR_UNION = Array.from(new Set([].concat(...Object.values(STORED_ATTRS))));
+
+// CSS properties kept inside style="". Positioning, layering, transforms, opacity and pointer-events are
+// left out so stored text cannot cover or hide the Hub's own controls.
+const STORED_CSS_PROPS = new Set([
+    'color', 'background-color', 'font', 'font-family', 'font-size', 'font-style', 'font-weight', 'font-variant',
+    'text-align', 'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style',
+    'text-indent', 'text-transform', 'line-height', 'letter-spacing', 'word-spacing', 'white-space',
+    'vertical-align', 'list-style-type',
+    'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+    'border-color', 'border-style', 'border-width', 'border-radius',
+    'width', 'height', 'max-width', 'max-height', 'min-width', 'min-height',
+    'display', 'float', 'clear', 'cursor', 'object-fit'
+]);
+
+const SAFE_CSS_VALUE = /^[#(),.%\w\s"'/-]+$/;
+const SAFE_COLOR_ATTR = /^#?[\w(),.%\s]+$/;
+const SAFE_FONT_SIZE = /^(?:[1-7]|[+-][1-6])$/;
+const SAFE_FONT_FACE = /^[\w\s,'"-]+$/;
+const SAFE_DIMENSION = /^\d{1,4}(?:%|px)?$/;
+const SAFE_ALIGN = /^(?:left|right|center|justify)$/i;
+const SAFE_INT = /^\d{1,3}$/;
+
+/** Escapes a value as plain text (fail-closed path when DOMPurify is unavailable). */
+function storedEscapeText(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+/** Keeps only allow-listed CSS declarations with plain values (no url(), no escapes, no !important). */
+function storedFilterStyle(raw) {
+    const kept = [];
+    String(raw).split(';').forEach((decl) => {
+        const idx = decl.indexOf(':');
+        if (idx < 1) return;
+        const prop = decl.slice(0, idx).trim().toLowerCase();
+        const val = decl.slice(idx + 1).trim();
+        if (!STORED_CSS_PROPS.has(prop) || val === '') return;
+        if (!SAFE_CSS_VALUE.test(val) || /(?:url|expression|image-set|element)\s*\(/i.test(val)) return;
+        if (prop.indexOf('margin') === 0 && /-\s*\.?\d/.test(val)) return; // no negative margins
+        kept.push(prop + ': ' + val);
+    });
+    return kept.length ? kept.join('; ') + ';' : '';
+}
+
+/** Inline raster image pasted into an editor (no SVG: only PNG, JPEG, GIF and WebP base64 data). */
+const STORED_INLINE_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/** https-only URL check shared with the link/media openers; mailto: is also allowed for link hrefs. */
+function storedSafeUrl(raw, allowMailto) {
+    if (typeof window.parseSafeMediaUrl === 'function') {
+        const href = window.parseSafeMediaUrl(raw);
+        if (href !== null) return href;
+    }
+    if (allowMailto && typeof raw === 'string' && /^mailto:[^\s<>"'`]+$/i.test(raw.trim())) return raw.trim();
+    return null;
+}
+
+/** Applies the per-tag attribute rules to one element that DOMPurify already cleaned. */
+function storedCleanElement(el) {
+    const tag = el.tagName.toLowerCase();
+    if (STORED_TAGS.indexOf(tag) === -1) {
+        el.remove();
+        return;
+    }
+    const allowed = STORED_ATTRS['*'].concat(STORED_ATTRS[tag] || []);
+    Array.from(el.attributes).forEach((attr) => {
+        const name = attr.name.toLowerCase();
+        const value = attr.value;
+        if (allowed.indexOf(name) === -1) { el.removeAttribute(attr.name); return; }
+        // The checklist parsers expand [PDF:…]-style markers anywhere in the string, so marker text must never
+        // survive inside an attribute value.
+        if (value.indexOf('[') !== -1) { el.removeAttribute(attr.name); return; }
+        let keep = true;
+        if (name === 'style') {
+            const filtered = storedFilterStyle(value);
+            if (filtered) el.setAttribute('style', filtered); else keep = false;
+        } else if (name === 'align') keep = SAFE_ALIGN.test(value);
+        else if (name === 'color') keep = SAFE_COLOR_ATTR.test(value);
+        else if (name === 'size') keep = SAFE_FONT_SIZE.test(value);
+        else if (name === 'face') keep = SAFE_FONT_FACE.test(value);
+        else if (name === 'width' || name === 'height') keep = SAFE_DIMENSION.test(value);
+        else if (name === 'colspan' || name === 'rowspan' || name === 'start') keep = SAFE_INT.test(value);
+        else if (name === 'loading') keep = value === 'lazy' || value === 'eager';
+        if (!keep) el.removeAttribute(attr.name);
+    });
+
+    if (tag === 'a') {
+        el.removeAttribute('rel');
+        if (el.hasAttribute('href')) {
+            const href = storedSafeUrl(el.getAttribute('href'), true);
+            if (href === null) el.removeAttribute('href'); else el.setAttribute('href', href);
+        }
+        if (el.getAttribute('target') === '_blank') el.setAttribute('rel', 'noopener noreferrer');
+        else el.removeAttribute('target');
+    }
+
+    if (tag === 'img') {
+        const rawSrc = el.getAttribute('src');
+        // Pictures pasted into the editors are stored inline as raster data images; keep those (no zoom token).
+        if (typeof rawSrc === 'string' && STORED_INLINE_IMAGE.test(rawSrc.trim())) {
+            el.setAttribute('src', rawSrc.trim());
+            el.removeAttribute('data-click');
+            el.removeAttribute('data-url');
+            return;
+        }
+        const src = storedSafeUrl(rawSrc, false);
+        if (src === null) {
+            el.remove();
+            return;
+        }
+        el.setAttribute('src', src);
+        // The one legitimate action: the zoom token, paired with a data-url equal to the (validated) src.
+        const url = el.hasAttribute('data-url') ? storedSafeUrl(el.getAttribute('data-url'), false) : null;
+        const tokenOk = el.getAttribute('data-click') === 'click_openImage' && url !== null && url === src;
+        if (tokenOk) {
+            el.setAttribute('data-url', url);
+        } else {
+            el.removeAttribute('data-click');
+            el.removeAttribute('data-url');
+        }
+    }
+}
+
+/**
+ * Sanitizes rich text read from the database before it is embedded in an app template.
+ * Keeps editor formatting (bold, italic, underline, lists, colours, sizes, alignment, https/mailto links)
+ * and the zoomable SOP image; removes every action token (data-click, data-app-*, ...), inline handler,
+ * contenteditable, tabindex, id/name/class, frames, media, forms and non-https URLs.
+ * Fails closed: without a working DOMPurify the input is returned escaped as plain text.
+ * @param {*} html - Untrusted stored HTML (null/undefined give '').
+ * @returns {string} Sanitized HTML string.
+ */
+window.safeStoredHTML = function(html) {
+    if (html === null || html === undefined) return '';
+    const dirty = String(html);
+    const purifier = window.DOMPurify;
+    if (!purifier || typeof purifier.sanitize !== 'function') {
+        console.warn('DOMPurify not loaded. Stored rich text shown as plain text.');
+        return storedEscapeText(dirty);
+    }
+    let frag;
+    try {
+        frag = purifier.sanitize(dirty, {
+            ALLOWED_TAGS: STORED_TAGS,
+            ALLOWED_ATTR: STORED_ATTR_UNION,
+            ALLOW_DATA_ATTR: false,
+            ALLOW_ARIA_ATTR: false,
+            ALLOW_UNKNOWN_PROTOCOLS: false,
+            FORBID_TAGS: ['iframe', 'video', 'audio', 'source', 'form', 'input', 'button', 'select', 'textarea',
+                'option', 'style', 'link', 'meta', 'object', 'embed', 'svg', 'math', 'script', 'template'],
+            FORBID_ATTR: ['contenteditable', 'tabindex', 'autofocus', 'id', 'name', 'class', 'srcset', 'rel'],
+            KEEP_CONTENT: true,
+            RETURN_DOM_FRAGMENT: true
+        });
+    } catch (_e) {
+        frag = null;
+    }
+    // DOMPurify returns the input string untouched when it cannot run in this browser: fail closed.
+    if (!frag || typeof frag !== 'object' || frag.nodeType !== 11) return storedEscapeText(dirty);
+    Array.from(frag.querySelectorAll('*')).forEach((el) => {
+        if (!frag.contains(el)) return; // already removed together with an ancestor
+        storedCleanElement(el);
+    });
+    const holder = frag.ownerDocument.createElement('div');
+    holder.appendChild(frag);
+    return holder.innerHTML;
+};
+
+})();
+
+// ==========================================
 // URL SCHEME GUARD (https-only link/media openers)
 // ==========================================
 // Wrapped in an IIFE so the private helpers add no global lexical bindings; the public API hangs off window.

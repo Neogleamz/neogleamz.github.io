@@ -667,6 +667,149 @@ describe('channel lifecycle (mock client)', () => {
         });
     });
 
+    // ------------------------------------------------------------ selected work order: live-update merge
+    describe('work_orders UPDATE merges into the selected order', () => {
+        let cb;
+        const row = (id, wip, extra = {}) => ({ wo_id: id, status: 'Pending', wip_state: wip, ...extra });
+        beforeEach(async () => {
+            await boot();
+            window.renderWOList = jest.fn();
+            window.renderActiveWO = jest.fn();
+            window.renderArchiveList = jest.fn();
+            window.renderStagedBatchItems = jest.fn();
+            window.renderProductionTelemetryPreview = jest.fn();
+            cb = latest().handlers[0].cb;
+        });
+        afterEach(() => {
+            if (window.neoWoPending) { window.neoWoPending.clear('w1'); window.neoWoPending.clear('w2'); }
+            ['workOrdersDB', 'currentWO', 'renderWOList', 'renderActiveWO', 'renderArchiveList',
+                'renderStagedBatchItems', 'renderProductionTelemetryPreview', 'sysLog'].forEach(k => { delete window[k]; });
+        });
+
+        test('the selected order stays one object with its list entry and gains the other session\'s fields', () => {
+            const selected = row('w1', { k1: true });
+            const block = selected.wip_state;
+            window.workOrdersDB = [row('w0', {}), selected];
+            window.currentWO = selected;
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', { k1: true, k9: 'theirs' }, { status: 'In Progress' }), old: {} });
+            expect(window.workOrdersDB[1]).toBe(selected);
+            expect(window.currentWO).toBe(selected);
+            expect(selected.wip_state).toBe(block);
+            expect(selected.wip_state).toEqual({ k1: true, k9: 'theirs' });
+            expect(selected.status).toBe('In Progress');
+        });
+
+        test('a detached selected copy (same id, different object) is merged and put back in the list', () => {
+            const selected = row('w1', { k1: true });
+            const inList = row('w1', { k1: true });
+            window.workOrdersDB = [inList];
+            window.currentWO = selected;
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', { k1: true, k9: 1 }), old: {} });
+            expect(window.workOrdersDB[0]).toBe(selected);
+            expect(selected.wip_state).toEqual({ k1: true, k9: 1 });
+        });
+
+        test('an UPDATE for a different order replaces the list entry and leaves the selected object alone', () => {
+            const selected = row('w1', { k1: true });
+            const other = row('w2', { a: 1 });
+            window.workOrdersDB = [selected, other];
+            window.currentWO = selected;
+            const incoming = row('w2', { a: 2 }, { status: 'Completed' });
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: incoming, old: {} });
+            expect(window.workOrdersDB[1]).toBe(incoming);
+            expect(selected).toEqual(row('w1', { k1: true }));
+            expect(window.workOrdersDB[0]).toBe(selected);
+        });
+
+        test('nothing selected: the list entry is replaced as before and nothing throws', () => {
+            window.workOrdersDB = [row('w1', {})];
+            window.currentWO = null;
+            const incoming = row('w1', { a: 1 });
+            expect(() => cb({ table: 'work_orders', eventType: 'UPDATE', new: incoming, old: {} })).not.toThrow();
+            expect(window.workOrdersDB[0]).toBe(incoming);
+            delete window.currentWO;
+            const again = row('w1', { a: 2 });
+            expect(() => cb({ table: 'work_orders', eventType: 'UPDATE', new: again, old: {} })).not.toThrow();
+            expect(window.workOrdersDB[0]).toBe(again);
+        });
+
+        test('an UPDATE for an order that is not in the list changes nothing', () => {
+            window.workOrdersDB = [row('w1', {})];
+            window.currentWO = window.workOrdersDB[0];
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('zzz', {}), old: {} });
+            expect(window.workOrdersDB).toHaveLength(1);
+        });
+
+        test('INSERT still appends once; DELETE still splices and clears the order\'s pending notes', () => {
+            window.workOrdersDB = [row('w1', {})];
+            window.currentWO = null;
+            cb({ table: 'work_orders', eventType: 'INSERT', new: row('w2', {}), old: {} });
+            cb({ table: 'work_orders', eventType: 'INSERT', new: row('w2', {}), old: {} });
+            expect(window.workOrdersDB.map(r => r.wo_id)).toEqual(['w1', 'w2']);
+            window.neoWoPending.mark('w1', { wip: { k1: true } }, Date.now());
+            cb({ table: 'work_orders', eventType: 'DELETE', new: {}, old: { wo_id: 'w1' } });
+            expect(window.workOrdersDB.map(r => r.wo_id)).toEqual(['w2']);
+            expect(window.neoWoPending.entries('w1')).toEqual([]);
+        });
+
+        test('a pending local key survives an older echo; its own echo clears the note', () => {
+            const selected = row('w1', { k1: true });
+            window.workOrdersDB = [selected];
+            window.currentWO = selected;
+            window.neoWoPending.mark('w1', { wip: { k1: true } }, Date.now());
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', { k9: 'theirs' }), old: {} });
+            expect(selected.wip_state).toEqual({ k9: 'theirs', k1: true });
+            expect(window.neoWoPending.entries('w1')).toHaveLength(1);
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', { k9: 'theirs', k1: true }), old: {} });
+            expect(selected.wip_state).toEqual({ k9: 'theirs', k1: true });
+            expect(window.neoWoPending.entries('w1')).toEqual([]);
+        });
+
+        test('a pending status is kept against an older echo on the selected order', () => {
+            const selected = row('w1', {}, { status: 'In Progress' });
+            window.workOrdersDB = [selected];
+            window.currentWO = selected;
+            window.neoWoPending.mark('w1', { fields: { status: 'In Progress' } }, Date.now());
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', {}, { status: 'Pending' }), old: {} });
+            expect(selected.status).toBe('In Progress');
+        });
+
+        test('the name rehydration still lands on the merged order', () => {
+            window.uuidToNameMap = { 'uuid-1': 'RECIPE:::Wheel Kit' };
+            const selected = row('w1', {});
+            window.workOrdersDB = [selected];
+            window.currentWO = selected;
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', {}, { product_item_uuid: 'uuid-1' }), old: {} });
+            expect(selected.product_name).toBe('Wheel Kit');
+            delete window.uuidToNameMap;
+        });
+
+        test('an unreadable incoming step block keeps the local block and writes one System Log line', () => {
+            const selected = row('w1', { k1: true });
+            window.workOrdersDB = [selected];
+            window.currentWO = selected;
+            window.sysLog = jest.fn();
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', '{broken', { status: 'In Progress' }), old: {} });
+            expect(selected.wip_state).toEqual({ k1: true });
+            expect(selected.status).toBe('In Progress');
+            expect(window.sysLog).toHaveBeenCalledTimes(1);
+            expect(window.sysLog.mock.calls[0][1]).toBe(true);
+        });
+
+        test('the queued renders still run after a merged update', async () => {
+            const selected = row('w1', { k1: true });
+            window.workOrdersDB = [selected];
+            window.currentWO = selected;
+            cb({ table: 'work_orders', eventType: 'UPDATE', new: row('w1', { k1: true, k9: 1 }), old: {} });
+            await settle(60);
+            expect(window.renderWOList).toHaveBeenCalledTimes(1);
+            expect(window.renderActiveWO).toHaveBeenCalledWith('w1');
+            expect(window.renderArchiveList).toHaveBeenCalledTimes(1);
+            expect(window.renderStagedBatchItems).toHaveBeenCalledTimes(1);
+            expect(window.renderProductionTelemetryPreview).toHaveBeenCalledTimes(1);
+        });
+    });
+
     // ------------------------------------------------------------ item 2: task comments / activity cache keys
     describe('item 2: task_comments and task_activity use the comments / activity cache keys', () => {
         let cb;

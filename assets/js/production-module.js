@@ -50,8 +50,22 @@ function escapeSopAttr(v) {
     return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// Stored SOP rich text goes through the stricter stored-rich-text sanitizer BEFORE it enters a template (the whole
+// template still goes through window.safeHTML at the sink). Fail closed: without it the text is escaped as plain text.
+function storedRichTextHTML(html) {
+    const raw = html == null ? '' : String(html);
+    if (typeof window.safeStoredHTML === 'function') return String(window.safeStoredHTML(raw));
+    return escapeSopAttr(raw);
+}
+
+// Marker values ([IMG:], [PDF:], [VID:], [BARCODE:], [QR:], [CAMERA]) come from stored text that was already
+// sanitized (so & < > are entity-encoded, but quotes are not): quote-escape them before they go into an attribute.
+function sopMarkerAttr(v) {
+    return String(v == null ? '' : v).replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 window.generateEditableSOPRow = function(s, idx, prodId = 'unknown', sopType = 'batches') {
-    let safeText = s.text || '';
+    const safeText = storedRichTextHTML(s.text || '');
     const attrProdId = escapeSopAttr(prodId);
     let attachments = [];
     
@@ -1334,18 +1348,108 @@ window.woDrop = function(e) {
 }
 function selectWO(id) { try { currentWO = workOrdersDB.find(w => w.wo_id === id); isSOPLocked = true; renderWOList(); } catch(e) { sysLog(e.message, true); } }
 
+// ---- Work-order quick saves (step checkbox, group check, pipeline pause / resume, scrap draft) ----
+// "Read the latest saved block, change only my own keys, write": one queue per work order so fast clicks
+// cannot reorder; each save registers pending notes (window.neoWoTrack) so a live update cannot undo a click
+// whose echo has not arrived yet. The pure helpers live in system-realtime-sync.js (window.NeoRealtimeSync).
+const woSaveQueues = new Map();
+
+function localWipBlock(wo) {
+    let w = wo.wip_state;
+    if (typeof w === 'string') {
+        try { w = JSON.parse(w || '{}'); } catch (_e) { w = {}; }
+    }
+    return (w && typeof w === 'object') ? Object.assign({}, w) : {};
+}
+
+// Merges the block this save wrote back into the in-memory copies, in place (object identity is kept).
+function mergeWrittenWoBlock(wo, block, fields) {
+    const core = window.NeoRealtimeSync;
+    if (!core || typeof core.applyInPlace !== 'function') return;
+    const targets = [wo];
+    const listEntry = typeof workOrdersDB !== 'undefined' && Array.isArray(workOrdersDB)
+        ? workOrdersDB.find(w => w && String(w.wo_id) === String(wo.wo_id)) : null;
+    if (listEntry && listEntry !== wo) targets.push(listEntry);
+    const store = window.neoWoPending;
+    targets.forEach(target => {
+        let record = Object.assign({}, target, fields, { wip_state: block });
+        if (typeof core.mergeWorkOrder === 'function' && store && typeof store.entries === 'function') {
+            // Keys still pending from later clicks keep their local value; notes are cleared only by the live echo.
+            const res = core.mergeWorkOrder(target, record, store.entries(target.wo_id), Date.now());
+            if (res && res.record) record = res.record;
+        }
+        core.applyInPlace(target, record);
+    });
+}
+
+async function runWoKeySave(wo, changes, fields, tracker) {
+    const core = window.NeoRealtimeSync;
+    let block = null;
+    if (core && typeof core.applyKeys === 'function') {
+        try {
+            const { data, error: readErr } = await supabaseClient.from('work_orders').select('wip_state').eq('wo_id', wo.wo_id);
+            if (readErr) throw new Error(readErr.message || 'read failed');
+            const row = Array.isArray(data) ? data[0] : data;
+            if (!row) throw new Error('work order not found');
+            block = core.applyKeys(row.wip_state, changes);
+        } catch (e) {
+            block = null;
+            sysLog(`[WO Save] Could not read the latest step state of ${wo.wo_id} (${e.message}); saving the local copy.`, true);
+        }
+    }
+    const usedFresh = block !== null;
+    if (!usedFresh) block = Object.assign(localWipBlock(wo), changes);
+
+    let error;
+    try {
+        const res = await supabaseClient.from('work_orders').update(Object.assign({}, fields, { wip_state: block })).eq('wo_id', wo.wo_id);
+        error = res && res.error ? res.error : null;
+    } catch (e) {
+        error = e;
+    }
+    if (!error && usedFresh) {
+        try { mergeWrittenWoBlock(wo, block, fields); } catch (e) { sysLog(`[WO Save] Merge-back failed for ${wo.wo_id}: ${e.message}`, true); }
+    }
+    if (tracker && typeof tracker.done === 'function') tracker.done(!error);
+    return { error, wip_state: block };
+}
+
+/**
+ * Saves only the given wip_state keys (plus optional top-level fields) of one work order.
+ * @param {Object} wo The in-memory work order (usually currentWO); its local block should already hold the change.
+ * @param {Object} changes { wipKey: value } — only these keys are written over the latest saved block.
+ * @param {Object} [extra] Top-level fields to write in the same update.
+ * @returns {Promise<{error: Object|null, wip_state: Object}>} Never rejects.
+ */
+function saveWoKeys(wo, changes, extra) {
+    if (!wo || !wo.wo_id) return Promise.resolve({ error: { message: 'No work order selected.' }, wip_state: null });
+    const id = String(wo.wo_id);
+    const keyChanges = Object.assign({}, changes || {});
+    const fields = Object.assign({}, extra || {});
+    const notes = { wip: keyChanges };
+    if (Object.keys(fields).length > 0) notes.fields = fields;
+    const tracker = typeof window.neoWoTrack === 'function' ? window.neoWoTrack(wo, notes) : null;
+    const prev = woSaveQueues.get(id) || Promise.resolve();
+    const run = prev.catch(() => {}).then(() => runWoKeySave(wo, keyChanges, fields, tracker));
+    woSaveQueues.set(id, run);
+    run.then(() => { if (woSaveQueues.get(id) === run) woSaveQueues.delete(id); });
+    return run;
+}
+window.neoWoSaveKeys = saveWoKeys;
+
 async function toggleWIPCheckbox(chk, key) {
     try {
         if (!currentWO) return;
         let isChecked = chk.checked;
         if (isChecked) chk.parentElement.classList.add('done');
         else chk.parentElement.classList.remove('done');
-        
+
         if (!currentWO.wip_state) currentWO.wip_state = {};
         currentWO.wip_state[key] = isChecked;
-        
-        await supabaseClient.from('work_orders').update({ wip_state: currentWO.wip_state }).eq('wo_id', currentWO.wo_id);
-        
+
+        const { error: saveErr } = await saveWoKeys(currentWO, { [key]: isChecked });
+        if (saveErr) sysLog("Failed to save checkbox state: " + saveErr.message, true);
+
         if (typeof window.teSyncTask === 'function') {
             let stepName = "";
             if (chk.parentElement) {
@@ -1373,6 +1477,7 @@ async function checkAllInGroup(grpId) {
         if (!currentWO) return;
         let chks = document.querySelectorAll(`.${grpId}-chk`);
         let changed = false;
+        const groupChanges = {};
         if (!currentWO.wip_state) currentWO.wip_state = {};
         chks.forEach(chk => {
             if (!chk.checked) {
@@ -1380,13 +1485,15 @@ async function checkAllInGroup(grpId) {
                 chk.parentElement.classList.add('done');
                 let k = chk.getAttribute('data-key');
                 currentWO.wip_state[k] = true;
+                groupChanges[k] = true;
                 changed = true;
             }
         });
         if (changed) {
             sysLog(`Checked group in WO ${currentWO.wo_id}`);
-            await supabaseClient.from('work_orders').update({ wip_state: currentWO.wip_state }).eq('wo_id', currentWO.wo_id);
-            
+            const { error: saveErr } = await saveWoKeys(currentWO, groupChanges);
+            if (saveErr) sysLog("Failed to save group check: " + saveErr.message, true);
+
             if (typeof window.teSyncTask === 'function') {
                 let groupName = "";
                 let btn = document.querySelector(`.btn-check-all[data-grp-id="${grpId}"]`);
@@ -1422,7 +1529,8 @@ window.togglePipelinePause = async function() {
     if (!currentWO || !currentWO.wip_state) return;
     let w = currentWO.wip_state;
     if (!w.active_stage) return;
-    
+    const timerChanges = {};
+
     if (w.is_paused) {
         // Resume
         w.stage_start_time = Date.now();
@@ -1432,13 +1540,17 @@ window.togglePipelinePause = async function() {
         if (w.stage_start_time) {
             let stageKey = w.active_stage === 'Picking' ? 'elapsed_picking' : 'elapsed_production';
             w[stageKey] = (w[stageKey] || 0) + (Date.now() - w.stage_start_time);
+            timerChanges[stageKey] = w[stageKey];
         }
         w.stage_start_time = null;
         w.is_paused = true;
     }
-    
+    timerChanges.stage_start_time = w.stage_start_time;
+    timerChanges.is_paused = w.is_paused;
+
     try {
-        await supabaseClient.from('work_orders').update({ wip_state: w }).eq('wo_id', currentWO.wo_id);
+        const { error: saveErr } = await saveWoKeys(currentWO, timerChanges);
+        if (saveErr) sysLog("Failed to pause/resume pipeline timer.", true);
         renderActiveWO(currentWO.wo_id);
     } catch(_e) {
         sysLog("Failed to pause/resume pipeline timer.", true);
@@ -1777,7 +1889,7 @@ function renderActiveWO(id) {
                                 htmlOut += `<div style="font-weight:bold; color:var(--text-heading); font-size:12px; margin-bottom:5px; border-bottom:1px solid rgba(14,165,233,0.3); padding-bottom:3px;">📋 Telemetry / Checks</div>`;
                                 grp.qa.forEach((q, qIdx) => {
                                     let chkKey = `sop_tele_${grp.id}_${qIdx}`; let isDone = wip[chkKey] ? 'checked' : ''; let doneCls = wip[chkKey] ? 'done' : '';
-                                    let parsed = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, qIdx) : q;
+                                    let parsed = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, qIdx) : storedRichTextHTML(q);
                                     if (q.startsWith('> ')) {
                                         htmlOut += `<label class="checklist-item ${doneCls}" style="display:flex; align-items:flex-start; flex-wrap:wrap; gap:6px; cursor:pointer; padding:2px 8px 2px 28px; width:100%; transition:all 0.2s; margin-bottom:2px;"><input type="checkbox" class="wip-checkbox" ${isDone} data-key="${chkKey}" style="width:12px; height:12px; flex-shrink:0; cursor:pointer; margin-top:2px;"><span style="font-size:11px; flex:1;">${parsed}</span></label>`;
                                     } else if (!q.startsWith('[INPUT]') && !q.startsWith('# ') && !/^\[(IMG|BARCODE|QR):/.test(q)) {
@@ -1824,7 +1936,7 @@ function renderActiveWO(id) {
                                         }
                                     });
                                     attachmentHtml += `</div>`;
-                                    htmlOut += `<div class="checklist-item ${doneCls}" style="padding:4px 8px; margin-bottom:4px;"><input type="checkbox" class="wip-checkbox" data-key="${chkKey}" ${isDone}> <div class="chk-text" style="width:100%; font-size:11px;"><strong style="color:#0ea5e9; font-size:12px;">Step ${stepCounter++}:</strong><br> ${s.text} ${attachmentHtml}</div></div>`;
+                                    htmlOut += `<div class="checklist-item ${doneCls}" style="padding:4px 8px; margin-bottom:4px;"><input type="checkbox" class="wip-checkbox" data-key="${chkKey}" ${isDone}> <div class="chk-text" style="width:100%; font-size:11px;"><strong style="color:#0ea5e9; font-size:12px;">Step ${stepCounter++}:</strong><br> ${storedRichTextHTML(s.text)} ${attachmentHtml}</div></div>`;
                                 });
                             }
                         }
@@ -1987,7 +2099,9 @@ async function advanceWO(newStatus, bypassModal = false) {
 
                 if(!targetWO.wip_state) targetWO.wip_state = {};
                 targetWO.wip_state.materials_pulled = true;
-                await supabaseClient.from('work_orders').update({ wip_state: targetWO.wip_state }).eq('wo_id', targetWO.wo_id);
+                const pulledNote = typeof window.neoWoTrack === 'function' ? window.neoWoTrack(targetWO, { wip: { materials_pulled: true } }) : null;
+                const pulledRes = await supabaseClient.from('work_orders').update({ wip_state: targetWO.wip_state }).eq('wo_id', targetWO.wo_id);
+                if (pulledNote) pulledNote.done(!(pulledRes && pulledRes.error));
             }
         }
 
@@ -2033,7 +2147,12 @@ async function advanceWO(newStatus, bypassModal = false) {
         }
 
         if (!targetWO.wip_state) targetWO.wip_state = {};
-        
+        // Pending-note snapshot (no await between here and the update below, so the diff is exactly this change).
+        const rtCore = window.NeoRealtimeSync;
+        const canTrack = typeof window.neoWoTrack === 'function' && rtCore && typeof rtCore.diffKeys === 'function';
+        const wipBefore = canTrack ? JSON.parse(JSON.stringify(targetWO.wip_state)) : null;
+        const statusBefore = targetWO.status;
+
         if (newStatus === 'Picking') {
             targetWO.wip_state.stage_start_time = Date.now();
             targetWO.wip_state.active_stage = 'Picking';
@@ -2069,8 +2188,20 @@ async function advanceWO(newStatus, bypassModal = false) {
             targetWO.status = 'Archived';
         }
 
+        let statusNote = null;
+        if (canTrack) {
+            const wipNotes = {};
+            rtCore.diffKeys(wipBefore, targetWO.wip_state).forEach(k => { wipNotes[k] = targetWO.wip_state[k]; });
+            const fieldNotes = {};
+            if (updateData.status !== statusBefore) fieldNotes.status = updateData.status;
+            if (updateData.started_at) fieldNotes.started_at = updateData.started_at;
+            if (updateData.completed_at) fieldNotes.completed_at = updateData.completed_at;
+            statusNote = window.neoWoTrack(targetWO, { wip: wipNotes, fields: fieldNotes });
+        }
+
         sysLog(`PATCHing WO ${targetWO.wo_id} -> ${updateData.status}`);
-        const {error} = await supabaseClient.from('work_orders').update(updateData).eq('wo_id', targetWO.wo_id); 
+        const {error} = await supabaseClient.from('work_orders').update(updateData).eq('wo_id', targetWO.wo_id);
+        if (statusNote) statusNote.done(!error);
         if(error) {
             sysLog(`PATCH ERROR: ${error.message} (${error.code})`, true);
             if(error.details) sysLog(`DETAILS: ${error.details}`, true);
@@ -2593,7 +2724,7 @@ window.executeSopPrint = function(printType) {
         if(printType === 'richtext' || printType === 'full') {
             let pData = productsDB[targetProductName];
             if(pData && pData.sop_richtext) {
-                globalRichTextHTML = pData.sop_richtext;
+                globalRichTextHTML = storedRichTextHTML(pData.sop_richtext);
                 hasRichText = true;
             }
             if(richtextStepsToRender.length > 0) {
@@ -2632,7 +2763,7 @@ h3 { margin: 0 0 10px 0; font-size: 16px; color: #555; }
             } else {
                 mappedChecklist.forEach((s) => {
                     if(s.isHeader) { 
-                        html += `<div class="header">${s.text}</div>`; 
+                        html += `<div class="header">${storedRichTextHTML(s.text)}</div>`; 
                     } else { 
                         // Parse standard text through telemetry engine logic to convert markdown-like syntax
                         let parsedHTML = parseProductionTelemetryLine(s.text, -1);
@@ -2665,10 +2796,10 @@ h3 { margin: 0 0 10px 0; font-size: 16px; color: #555; }
                     let stepCounter = 1;
                     mappedRichText.forEach((s) => {
                         if (s.isHeader) {
-                            html += `<div class="header" style="background:rgba(245,158,11,0.05); border-left-color:#F59E0B;">${s.text}</div>`;
+                            html += `<div class="header" style="background:rgba(245,158,11,0.05); border-left-color:#F59E0B;">${storedRichTextHTML(s.text)}</div>`;
                             stepCounter = 1; // Reset steps per assembly
                         } else {
-                            let content = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(s.text || '', -1) : s.text || '';
+                            let content = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(s.text || '', -1) : storedRichTextHTML(s.text || '');
                             html += `<div style="margin-bottom:25px; padding-bottom:15px; border-bottom:1px dashed #ccc;">
                                         <strong style="color:#F59E0B; font-size:16px; display:block; margin-bottom:10px;">Step ${stepCounter++}</strong>
                                         <div style="font-size:15px; line-height:1.6; white-space:pre-wrap;">${content}</div>
@@ -2700,48 +2831,53 @@ h3 { margin: 0 0 10px 0; font-size: 16px; color: #555; }
 
 function parseProductionTelemetryLine(q, contextIdx) {
     let html;
+    // Stored text: sanitize the raw line first, then parse (the parser's own tokens are added after this step).
+    const rawLine = q == null ? '' : String(q);
+    q = storedRichTextHTML(rawLine);
+    // Sanitizing serialises a leading "> " as "&gt; "; restore the sub-line marker so its branch below still matches.
+    if (rawLine.startsWith('> ') && q.startsWith('&gt; ')) q = '> ' + q.substring(5);
 
     function parseInputs(text) { return text.replace(/\[INPUT\]/gi, `<input type="text" placeholder="..." style="padding:4px 8px; border-radius:4px; background:rgba(255,255,255,0.1); border:1px solid #10b981; color:#fff; font-family:monospace; font-size:12px; width:120px; font-weight:bold; margin:0 6px;">`); }
 
     function parseImgs(text) {
-        text = text.replace(/\[PDF:(https?:\/\/[^\]]+)\]/gi, (_, url) => { const safe = url.replace(/'/g, "\\'"); return `<button type="button" data-click="click_openPdf" data-url="${safe}" class="btn-slate-muted">📄 View PDF</button>`; });
-        text = text.replace(/\[VID:(https?:\/\/[^\]]+)\]/gi, (_, url) => { const safe = url.replace(/'/g, "\\'"); return `<button type="button" data-click="click_openVideo" data-url="${safe}" class="btn-blue-muted">🎥 Play Video</button>`; });
-        text = text.replace(/\[IMG:(https?:\/\/[^\]]+)\]/gi, (_, url) => {
-            const safe = url.replace(/'/g, "\\'");
+        text = text.replace(/\[PDF:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => { const safe = sopMarkerAttr(url); return `<button type="button" data-click="click_openPdf" data-url="${safe}" class="btn-slate-muted">📄 View PDF</button>`; });
+        text = text.replace(/\[VID:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => { const safe = sopMarkerAttr(url); return `<button type="button" data-click="click_openVideo" data-url="${safe}" class="btn-blue-muted">🎥 Play Video</button>`; });
+        text = text.replace(/\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => {
+            const safe = sopMarkerAttr(url);
             if(url.toLowerCase().endsWith('.pdf')) { return `<button type="button" data-click="click_openPdf" data-url="${safe}" class="btn-slate-muted">📄 View PDF</button>`; }
             if(url.toLowerCase().endsWith('.mp4') || url.toLowerCase().endsWith('.webm')) { return `<button type="button" data-click="click_openVideo" data-url="${safe}" class="btn-blue-muted">🎥 Play Video</button>`; }
-            return `<img src="${url}" loading="lazy" style="max-height:80px; max-width:100%; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; margin:4px 2px; display:inline-block; vertical-align:middle;" data-click="click_openImage" data-url="${safe}">`;
+            return `<img src="${safe}" loading="lazy" style="max-height:80px; max-width:100%; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; margin:4px 2px; display:inline-block; vertical-align:middle;" data-click="click_openImage" data-url="${safe}">`;
         });
         return text;
     }
 
-    function parseBarcodes(text) { return text.replace(/\[BARCODE:([^\]]+)\]/gi, (_, val) => { const id = `sop-bc-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`; return `<svg id="${id}" data-value="${val.trim()}" class="sop-barcode-svg" style="max-width:200px; background:white; padding:6px; border-radius:6px; display:block; margin:4px 0;"></svg>`; }); }
+    function parseBarcodes(text) { return text.replace(/\[BARCODE:([^\]]+)\]/gi, (_, val) => { const id = `sop-bc-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`; return `<svg id="${id}" data-value="${sopMarkerAttr(val.trim())}" class="sop-barcode-svg" style="max-width:200px; background:white; padding:6px; border-radius:6px; display:block; margin:4px 0;"></svg>`; }); }
 
-    function parseQR(text) { return text.replace(/\[QR:([^\]]+)\]/gi, (_, val) => { const id = `sop-qr-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`; return `<canvas id="${id}" data-value="${val.trim()}" class="sop-qr-canvas" style="border-radius:6px; display:block; margin:4px 0;"></canvas>`; }); }
+    function parseQR(text) { return text.replace(/\[QR:([^\]]+)\]/gi, (_, val) => { const id = `sop-qr-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`; return `<canvas id="${id}" data-value="${sopMarkerAttr(val.trim())}" class="sop-qr-canvas" style="border-radius:6px; display:block; margin:4px 0;"></canvas>`; }); }
 
     function parseScan(text) { return text.replace(/\[SCAN:([^\]]+)\]/gi, (_, val) => { return `<span style="background:rgba(14,165,233,0.15); border:1px solid #0ea5e9; color:#0ea5e9; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:800; white-space:nowrap; margin:0 4px; vertical-align:middle;">📷 SCAN: ${val.trim()}</span>`; }); }
 
     function parseAll(text) { return parseQR(parseBarcodes(parseImgs(parseInputs(parseScan(text))))); }
 
-    if (/^\[IMG:(https?:\/\/[^\]]+)\]$/i.test(q)) {
-        const url = q.match(/\[IMG:(https?:\/\/[^\]]+)\]/i)[1];
-        const safe = url.replace(/'/g, "\\'");
-        html = `<div style="margin:4px 0;"><img src="${url}" loading="lazy" style="max-width:100%; max-height:200px; border-radius:8px; border:1px solid var(--border-color); cursor:zoom-in;" data-click="click_openImage" data-url="${safe}"></div>`;
+    if (/^\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]$/i.test(q)) {
+        const url = q.match(/\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]/i)[1];
+        const safe = sopMarkerAttr(url);
+        html = `<div style="margin:4px 0;"><img src="${safe}" loading="lazy" style="max-width:100%; max-height:200px; border-radius:8px; border:1px solid var(--border-color); cursor:zoom-in;" data-click="click_openImage" data-url="${safe}"></div>`;
     } else if (/^\[BARCODE:([^\]]+)\]$/i.test(q)) {
         const val = q.match(/\[BARCODE:([^\]]+)\]/i)[1].trim();
         const id = `sop-bc-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`;
-        html = `<div style="margin:4px 0; padding:8px; background:white; border-radius:8px; display:inline-block;"><svg id="${id}" data-value="${val}" class="sop-barcode-svg"></svg></div>`;
+        html = `<div style="margin:4px 0; padding:8px; background:white; border-radius:8px; display:inline-block;"><svg id="${id}" data-value="${sopMarkerAttr(val)}" class="sop-barcode-svg"></svg></div>`;
     } else if (/^\[QR:([^\]]+)\]$/i.test(q)) {
         const val = q.match(/\[QR:([^\]]+)\]/i)[1].trim();
         const id = `sop-qr-prod-${contextIdx}-${Math.random().toString(36).substring(7)}`;
-        html = `<div style="margin:4px 0;"><canvas id="${id}" data-value="${val}" class="sop-qr-canvas"></canvas></div>`;
+        html = `<div style="margin:4px 0;"><canvas id="${id}" data-value="${sopMarkerAttr(val)}" class="sop-qr-canvas"></canvas></div>`;
     } else if (q.startsWith('[INPUT]') && q.match(/\[INPUT\]/gi).length === 1 && q.indexOf('[INPUT]') === 0) {
         let label = q.replace(/\[INPUT\]/ig, '').trim();
         html = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; margin-bottom:2px; padding:6px 10px; background:var(--bg-panel); border:1px solid var(--border-color); border-radius:6px; width:100%;"><label style="font-size:12px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${label}</label><input type="text" placeholder="..." style="flex:1; padding:6px; border-radius:4px; background:var(--bg-input); border:1px solid var(--border-color); color:#fff; font-family:monospace; font-size:13px; font-weight:bold;"></div>`;
     } else if (q.startsWith('[CAMERA]') && q.match(/\[CAMERA\]/gi).length === 1 && q.indexOf('[CAMERA]') === 0) {
         let label = q.replace(/\[CAMERA\]/ig, '').trim();
         if(!label) label = "Camera Log";
-        html = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; margin-bottom:2px; padding:6px 10px; background:var(--bg-panel); border:1px solid var(--border-color); border-radius:6px; width:100%;"><label style="font-size:12px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${label}</label><div style="flex:1; display:flex; flex-direction:column; align-items:flex-end;"><button type="button" class="btn-orange-muted worker-photo-btn" data-click="click_workerTakePhoto" data-ctx="${contextIdx}" data-label="${label}" style="padding:6px 12px; font-size:12px; border-radius:6px; display:flex; align-items:center; gap:5px; width:100%; max-width:200px; justify-content:center;">📸 TAKE PHOTO</button><div id="worker-photo-res-${contextIdx}" style="display:none; margin-top:8px; width:100%; text-align:right;"></div></div></div>`;
+        html = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; margin-bottom:2px; padding:6px 10px; background:var(--bg-panel); border:1px solid var(--border-color); border-radius:6px; width:100%;"><label style="font-size:12px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${label}</label><div style="flex:1; display:flex; flex-direction:column; align-items:flex-end;"><button type="button" class="btn-orange-muted worker-photo-btn" data-click="click_workerTakePhoto" data-ctx="${contextIdx}" data-label="${sopMarkerAttr(label)}" style="padding:6px 12px; font-size:12px; border-radius:6px; display:flex; align-items:center; gap:5px; width:100%; max-width:200px; justify-content:center;">📸 TAKE PHOTO</button><div id="worker-photo-res-${contextIdx}" style="display:none; margin-top:8px; width:100%; text-align:right;"></div></div></div>`;
     } else if (q.startsWith('# ')) {
         let content = parseAll(q.substring(2).trim());
         html = `<div style="font-size:14px; font-weight:900; color:#10b981; margin-top:8px; border-bottom:1px solid rgba(16,185,129,0.3); padding-bottom:4px; margin-bottom:4px; display:flex; align-items:center; flex-wrap:wrap; width:100%; line-height:1.4;">${content}</div>`;
@@ -2978,7 +3114,7 @@ window.inlineRenderTelemetryPreview = function(grpId) {
         let q = line.trim();
         if(!q) return;
 
-        let contentHtml = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, idx) : q;
+        let contentHtml = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, idx) : storedRichTextHTML(q);
 
         if (q.startsWith('> ')) {
             html += `<label class="hover-bg-success-light" style="display:flex; align-items:flex-start; flex-wrap:wrap; gap:6px; font-size:11px; font-weight:600; color:var(--text-muted); cursor:pointer; padding:4px 8px 4px 28px; margin-bottom:0; border-radius:4px; transition:all 0.2s; width:100%;"><input type="checkbox" disabled style="width:12px; height:12px; flex-shrink:0; cursor:not-allowed; margin-top:2px;">${contentHtml}</label>`;
@@ -3418,7 +3554,7 @@ window.saveDraftScrap = async function() {
 
         setMasterStatus("Saving Scrap Draft...", "mod-working");
         
-        let { error } = await supabaseClient.from('work_orders').update({ wip_state: currentWO.wip_state }).eq('wo_id', currentWO.wo_id);
+        let { error } = await saveWoKeys(currentWO, { scrap_draft: drafts });
         if (error) throw error;
 
         if (typeof window.teSyncTask === 'function') {
