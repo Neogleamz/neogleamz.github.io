@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.10] - 2026-12-26
+
+### ✨ Features & Bug Fixes
+- `feat/profit-numbers-fix` (progress — pass 1 in `b2e8483`) : **Profit Numbers Fix** — The profit calculator was corrected for five order shapes (owner answers 2026-12-26): refund-loss lines keep the money the customer paid and only money actually refunded is deducted; exchange replacements are valued at most at the original item's value plus anything charged on the replacement; a donor shipping label is dropped only when another row has the same cost and tracking number; Gift, Warranty and NEEDS ATTENTION lines carry costs only. Hub gross +$149.01 and net +$146.92 (orders #1014, #1017, #1019, #1037, #1041); every other order is unchanged. Stored profit values are refreshed in a later batch. The task stays open for its remaining batches.
+
 ## [1.6.9] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
