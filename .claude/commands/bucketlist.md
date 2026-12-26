@@ -69,6 +69,7 @@ One "proceed"/"defaults" covers everything listed — never ask again for those 
 - One builder (`subagent_type: implementer`) per task, all in **one message**, each editing only its plan's files. Pass `model: opus` for numbers and security tasks and for money, auth, RLS or webhook files (CLAUDE.md § Model & Effort Tiering).
 - **Test-first** for engine logic: the prompt says "Write the failing Jest case first, run `npx jest tests/<engine>.test.js` and show it red, then implement until green." DOM/`index.html` work is exempt (CLAUDE.md § Plugins & precedence, TDD).
 - Builders **never commit, stash, checkout or push**. They report changes with `file:line`, plus "Not done / Deferred / Noticed nearby" — copy those into the Follow-ups list.
+- **A builder that stops early** (for example a usage limit): read `git diff` of its files before doing anything else, finish the rest yourself or with a fresh builder, and prove its new tests fail against the old code by running them on a copy of the old file in `scratch/` (2026-12-26).
 - Never use superpowers:subagent-driven-development, executing-plans or using-git-worktrees here.
 
 ## 6. Validation swarm (all in ONE message)
@@ -103,6 +104,8 @@ Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`
 - **Hover checks:** Playwright's automated browser may not advance CSS transitions, so a computed-style read under `browser_hover` can show the starting colour. Read it with the element's `transition` set to `none` for that one reading, then restore it.
 - **Drag checks:** `browser_drag` can time out before the mouse-up, leaving a resizer stuck mid-drag (it intercepts clicks). Re-navigate to clear it, verify the route with a wrapped function counter plus a real click, and reset any `localStorage` value the drag saved.
 - **CSP probes:** the Playwright evaluate call itself can run `eval`, so it proves nothing. To test whether the page's policy blocks `eval`, `new Function` or a `fetch`, schedule the probe with `setTimeout` and read the result in a second call, and listen for `securitypolicyviolation` events. Use real clicks for UI steps. `browser_evaluate` is outside this file's pre-approved tools, so each probe goes through the owner's normal permission prompt.
+- **Autofilled password in captures:** Chrome can autofill the owner's saved password into the login box, and every Playwright page capture (saved under `.playwright-mcp/`) then records it in plain text. After any navigation that shows a login screen, run `grep -l 'textbox "••••••••" \[ref=[^]]*\]: ' .playwright-mcp/*.yml` in the Bash tool (it found the real captures there; a shell that garbles the bullet characters would silently find nothing), delete every file it lists at once, never repeat the value, and tell the owner to change the password (2026-12-26).
+- **Stored-content filters:** when the batch filters or rewrites stored content (a sanitizer, a parser), compare every live row before and after the new code in the walkthrough, read-only (picture count, link count, text length). Made-up test input missed pasted inline pictures, which rendered blank until the walkthrough caught it (2026-12-26).
 - A failed step is a bug: fix it if in scope (then re-run step 6), otherwise put it on the Follow-ups list.
 
 ## 6c. Numbers check (numbers tasks only)
