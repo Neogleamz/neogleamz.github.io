@@ -1,8 +1,9 @@
 # SK8Lytz Application Changelog
 
-## [Unreleased]
+## [1.6.7] - 2026-12-25
 
 ### ✨ Features & Bug Fixes
+- `fix/security-must-fix` : **Security Must-Fix** — Done (3 batches). The Hub's business tables, the SOP media storage area and the phone pairing tools now require an admin account or a one-time pairing code; the phone never receives a sign-in, and the local backup service accepts only the Hub and checks requests strictly. The SOP Media Library lists its files again. Pass 3 in `ed1d100`.
 - `fix/security-must-fix` (progress — pass 1 in `745de5f`) : **Security Must-Fix** — Hub business tables restricted to admin accounts. Access to the Hub's business data now requires an admin account, with the same operations as before. The task stays open for its remaining batch.
 - `fix/security-must-fix` (progress — pass 2 in `7baaef9`) : **Security Must-Fix** — Phone pairing tools now use one-time codes and never receive a sign-in. The local backup service accepts only requests from the Hub and checks requests strictly. The task stays open for its remaining batch.
 
