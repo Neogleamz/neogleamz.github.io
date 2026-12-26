@@ -1,9 +1,9 @@
 # SK8Lytz Application Changelog
 
-## [Unreleased]
+## [1.6.8] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
-- `fix/hub-bug-fixes` (progress — pass 1 in `1068478`) : **Hub Bug Fixes** — The NEXUZ → BRAINZ spreadsheet export runs again, with a reason line under the button and very long text handled. SOP uploads go to the item's folder and need an item chosen. Alias Enter-to-save and TIPZ click-away save work, and SKUs with quotes work. Label print shows names literally and caps quantities at 500. The work-order QA sign-off is fixed. The task stays open for its remaining batch.
+- `fix/hub-bug-fixes` : **Hub Bug Fixes** — The NEXUZ → BRAINZ spreadsheet export runs again, with a reason line under the button and very long text handled. SOP uploads go to the item's folder and need an item chosen. Alias Enter-to-save and TIPZ click-away save work, and SKUs with quotes work. Label print shows names literally and caps quantities at 500. The work-order QA sign-off is fixed. On the cycle-count phone link, the planning sliders now move the PC sliders (kept inside their range) and the phone's reorder number refreshes, the valuation preview shows the real cost, and Close Portal is 48px with a "You can close this tab now" fallback. A new 📎 Library button in the PACKERZ, Batchez and Layerz SOP editors opens the SOP Media Library to upload, organise and delete files (names shown as text, recursive folder delete, one action at a time, red Close). Clicking the dark background now closes four windows that ignored it. SOP editor and viewer text and links are fully escaped.
 
 ## [1.6.7] - 2026-12-25
 
