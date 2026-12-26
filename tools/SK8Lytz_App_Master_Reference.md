@@ -606,6 +606,12 @@ Hardened 2026-12-24 by migration `20261224120000_harden_remaining_anon_policies.
 - **Behaviour for a non-admin login:** reads return empty lists (not errors), writes are refused, and live updates for these tables stop arriving. Every Hub login is an admin account (owner confirmed again 2026-12-24). Non-admin accounts, including any account created through SK8Lytz phone-app sign-up, cannot read these tables.
 - **Tests:** `tests/business-tables-admin-migration.test.js` (source-reading, rule mirror, rollback round trip).
 
+### SOP Media Bucket Access (migration `20261225170000_restrict_sop_media_to_admin.sql`, 2026-12-25)
+`fix/security-must-fix` Batch 3; plan `docs/plans/fix-security-must-fix-pass3.md`; rollback `docs/plans/fix-security-must-fix-pass3_ROLLBACK.sql` (owner only). Applied with `npx supabase db query --linked -f` after a rolled-back rehearsal.
+- **Bucket `sop-media` (public read):** picture, PDF and video links stay readable by anyone with the link (bucket `public = true`, unchanged). Listing, adding, changing (move, replace) and removing files on `storage.objects` are admin-only through four rules, all `PERMISSIVE TO authenticated` with `(bucket_id = 'sop-media') AND (SELECT public.is_admin())`: `sop_media_admin_select` (USING), `sop_media_admin_insert` (WITH CHECK), `sop_media_admin_update` (USING and WITH CHECK, so a file cannot be moved out of the bucket by this rule) and `sop_media_admin_delete` (USING). Non-admin and logged-out callers get nothing.
+- **Callers:** Hub SOP media picker and direct SOP uploads (`packerz-module.js`, `production-module.js`, admin session). The phone capture page (`tools/remote-capture.html`) uploads with a one-file `createSignedUploadUrl` token issued by the admin Hub, so it needs no rule of its own.
+- **Tests:** `tests/sop-media-admin-migration.test.js` (source-reading, rule mirror, rollback round trip).
+
 ### Task Engine (ERP Command Center)
 - `projectz`: Top-level Asana-style hierarchical container for tracking initiatives. Fields: `title`, `color_hex`, `visibility`, `health_status`, `is_archived`.
 - `teams`, `team_members`: Identity architecture grouping users for assignments. (`is_archived` flags soft-deleted states).
