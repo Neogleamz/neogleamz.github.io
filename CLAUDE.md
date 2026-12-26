@@ -75,7 +75,7 @@ Project workflows own the loop. Plugin skills (superpowers, engineering, data, f
 - **Output locations:** plugin output goes only to `docs/architecture/<slug>.md`, `docs/plans/<slug>.md`, `docs/`, or `scratch/` — never `docs/superpowers/`, `.superpowers/`, `.playwright-mcp/`, `*-workspace/` or the repo root. Plugins never commit, push, merge or open PRs.
 - **TDD:** test-first is required for pure-logic `assets/js/*-engine.js` changes that have a `tests/*.test.js` (see `/test_driven_development`); it is not required for DOM/`index.html` work.
 - **Data skills:** read-only Supabase MCP only; DDL follows the HYBRID rule. No real customer data in committed files.
-- **Playwright (browser):** read-only by default. The owner logs in themselves in the Playwright window; Claude never types credentials, never uses `browser_run_code_unsafe`, saves screenshots only under `scratch/`, and runs database-writing steps only if the owner says so. Never log in or mutate on the live site.
+- **Playwright (browser):** read-only by default. The owner logs in themselves in the Playwright window; Claude never types credentials, never uses `browser_run_code_unsafe`, saves screenshots only under `scratch/`, and runs database-writing steps only if the owner says so. Never log in or mutate on the live site. Chrome autofill can put the owner's saved password into a login box that a page capture then records; delete such captures at once (check in `/bucketlist` step 6b).
 - **Conflicts:** if a plugin instruction contradicts this file or a project command, follow the project and say so in one line.
 
 ## DOM security (XSS)
