@@ -187,6 +187,7 @@ graph LR
         
         NX_Brainz --> ScraperFoundryModal[Scraper Foundry Modal<br>Btn: 🚀 LAUNCH SCRAPER]
         NX_Brainz --> BrainzExport[Export DB Vault Backup<br>Btn: EXPORT BACKUP]
+        BrainzExport --> BrainzExportMsg[Export reason line<br>DOM: exportBackupMsg]
         NX_Brainz --> BrainzImport[Import DB Vault Backup<br>Btn: IMPORT BACKUP FILE]
         NX_Brainz --> BrainzInspectTest[Inspect Test Backup<br>Btn: INSPECT TEST FILE]
         NX_Brainz --> BrainzRestore[Execute Live Restore<br>Btn: LIVE RESTORE]
@@ -217,7 +218,7 @@ graph LR
 ### Dynamic Event Delegation
 * **Global Interaction Controller**: Rather than inline DOM handlers (`onclick="..."`) scattered throughout the HTML, the application utilizes a centralized, native `system-event-delegator.js`.
 * **Action Tokens**: All interactive elements MUST be tagged with native data attributes like `data-click`, `data-change`, or `data-input` containing specific string tokens (e.g., `data-click="closeModal"`).
-* **Enter-key tokens (since 2026-12-24)**: `data-keydown` is handled by a `keydown` listener that ignores every key except Enter (and ignores IME composition) before logging. First token: `keydown_enter_triggerForceSync` on `#forceSyncInput` (NEXUZ → SALEZ → Webhooks Manager → ⚡ FORCE SYNC). The naming scanner knows the `keydown` event type.
+* **Enter-key tokens (since 2026-12-24)**: `data-keydown` is handled by a `keydown` listener that ignores every key except Enter (and ignores IME composition) before logging. First token: `keydown_enter_triggerForceSync` on `#forceSyncInput` (NEXUZ → SALEZ → Webhooks Manager → ⚡ FORCE SYNC). The naming scanner knows the `keydown` event type. Second token: `keydown_enter_saveAliasBarcode` on the Alias Manager barcode box (NEXUZ → SALEZ → 🔗 SKU Alias Manager; passes the row's SAVE button so the same lock applies). Blur/focus tokens `blur_saveTipzInline` and `focus_tipzEditorHighlight` (with `data-id`) save a TIPZ tip on click-away and show its focus outline (`fix/hub-bug-fixes` Batch 1, 2026-12-25). DOMPurify keeps `data-*` attributes by default, so no allowlist change was needed.
 * **The Intercept**: The delegator bounds to `document.body` and natively catches all bubbled interactions. It maps the `data-*` tokens directly to legacy functions within standard `switch()` matrices, providing maximum DOM performance and mitigating memory leaks.
 
 ### Sitewide Real-Time Synchronization (Zero-Cache Protocol)
@@ -550,7 +551,7 @@ Known verified tables currently in active use across the JavaScript modules:
 - `storefront_aliases`: Maps external platform SKUs to internal recipe names.
 
 ### Manufacturing (Cofoundry)
-- `work_orders`: Production tracking. Fields: `wo_id` (PK, TEXT), `product_item_uuid` (UUID), `label`, `qty`, `status`, `created_at`, `started_at`, `completed_at`, `wip_state` (JSONB), `routing` (JSONB). **Standard**: Always store native JSON objects; never stringify. `materials_pulled` state is stored within `wip_state`.
+- `work_orders`: Production tracking. Fields: `wo_id` (PK, TEXT), `product_item_uuid` (UUID), `label`, `qty`, `status`, `created_at`, `started_at`, `completed_at`, `wip_state` (JSONB), `routing` (JSONB). **Standard**: Always store native JSON objects; never stringify. `materials_pulled` state is stored within `wip_state`. The Batchez/Layerz QA sign-off is stored as `wip_state.qa_cleared_at` and `wip_state.qa_user` (merged into the fresh `wip_state`, never replacing it; `fix/hub-bug-fixes` Batch 1, 2026-12-25). NEXUZ → BRAINZ → EXPORT BACKUP (XLSX) splits text cells longer than 32,000 characters across `<col>__part2…` columns and the restore joins them back.
 - `production_sops`: Step-by-step instructions (`product_item_uuid` (PK, UUID), `steps` (JSONB), `created_at`).
 - `print_queue`: Tracking active label prints for Work Orders. Includes `wip_state` JSONB field for autonomous tracking of post-processing Stage 3 timers and yield states without clashing with Stage 2 physical hardware Bed Run Manager counts.
 
