@@ -201,6 +201,12 @@ describe('end to end with the real stricter sanitizer', () => {
             const host = mount(P(line, i));
             expect(host.querySelectorAll('[data-click="click_exampleAction"], [data-app-click="exampleAction"], [x]').length).toBe(0);
         });
+        // marker text kept inside a stored attribute (title, alt, link) is not expanded into a control
+        ['<span title="[PDF:https://e.test/x]">t</span>', '<img src="https://e.test/a.png" alt="[VID:https://e.test/v.mp4]">',
+            '<a href="https://e.test/[IMG:https://e.test/i.png]">l</a>'].forEach((stored, i) => {
+            const host = mount(P('- ' + stored, i));
+            expect(host.querySelectorAll('[data-click="click_openPdf"], [data-click="click_openVideo"], [data-click="click_openImage"]').length).toBe(0);
+        });
         // values with quotes still reach the element as plain attribute text
         const bc = mount(P('[BARCODE:A"B]', 0)).querySelector('svg.sop-barcode-svg');
         expect(bc.getAttribute('data-value')).toBe('A"B');

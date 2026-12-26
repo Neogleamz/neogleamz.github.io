@@ -224,6 +224,7 @@ Single leftovers list for this plan. Format: `<item> [Files: ...] -> <tag>`.
 Every leftover from the research, build, validation and walkthrough of Batch 1, one tag each.
 - Stored text could still add an attribute through a checklist marker (found by the security check and the security review) -> ✅ Fixed (this batch's code commit)
 - Pictures pasted into TIPZ entries rendered blank under the stricter sanitizer (found in the browser walkthrough) -> ✅ Fixed (this batch's code commit)
+- Marker text kept inside a stored attribute (for example a tooltip) could still be expanded into a link-opener control by the checklist parsers (found by the ship gate's security check; Low, https-only openers) -> ✅ Fixed (ship-gate fix commit: the stricter sanitizer drops any kept attribute containing a marker bracket; regression test added; 74 stored texts re-checked, nothing lost)
 - A selected print job may keep an older copy after a live update (same pattern as item 1) -> 📥 Logged to fix/hub-followups
 - Further hardening items (details in private notes) -> 📥 Logged to fix/hub-followups
 - Same-millisecond overwrite between two sessions still possible in theory (server-side per-key save would close it) -> 🚫 No task: below threshold

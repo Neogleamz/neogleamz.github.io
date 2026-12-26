@@ -163,6 +163,9 @@ function storedCleanElement(el) {
         const name = attr.name.toLowerCase();
         const value = attr.value;
         if (allowed.indexOf(name) === -1) { el.removeAttribute(attr.name); return; }
+        // The checklist parsers expand [PDF:…]-style markers anywhere in the string, so marker text must never
+        // survive inside an attribute value.
+        if (value.indexOf('[') !== -1) { el.removeAttribute(attr.name); return; }
         let keep = true;
         if (name === 'style') {
             const filtered = storedFilterStyle(value);
