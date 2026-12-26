@@ -578,6 +578,16 @@ window.quantizeEngineMoney = function(x) {
  * Order-level money (fee, shipping/tax memo, exchange credit, refund concession) is
  * attached to ONE deterministic carrier row chosen independently of input order
  * (tiers 1-4, see the carrier block below). Rows are returned in input order.
+ *
+ * Line revenue rules (owner answers 2026-12-26, plan feat-profit-numbers-fix-pass1.md):
+ * - Refund-loss lines (Refunded - Warranty / Scrapped / Restocked) keep what the customer paid; only the
+ *   money actually refunded is deducted, once, at order level (D19a). Voided lines still absorb their own refund.
+ * - Exchange Replacement rows on an order with a donor carry at most the donor value plus money recorded
+ *   on the replacement rows, spent in carrier-key order; the list-price excess is not revenue (D19b).
+ * - A donor's label cost is dropped when a non-donor, non-voided row has the same cost to the cent and the
+ *   same non-empty tracking number, so one physical label is counted once (D19c).
+ * - Gift / Warranty / NEEDS ATTENTION lines carry costs only: no list value, order total or balance
+ *   becomes their revenue (D20 / D21); order-level shipping/tax/credit on them still count (Q-J).
  * @param {Array} rows - Group of rows sharing the same Order ID.
  * @returns {Array} Processed rows with forensic net profit and inherited attributes.
  */
@@ -588,6 +598,8 @@ window.runForensicAccounting = function(rows) {
     const DONOR_TYPES = new Set(['Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange']);
     const VOID_TYPES = new Set(['Cancelled', 'IGNORE', 'Partial Refund']);
     const COST_ONLY_TYPES = new Set(['Gift', 'Warranty', 'NEEDS ATTENTION', 'IGNORE', 'Cancelled', 'Partial Refund', 'Refunded - Restocked', 'Refunded - Scrapped', 'Refunded - Warranty']);
+    // Lines shipped for free: they carry costs only, never revenue (D20 / D21, Master Reference §10.D).
+    const CARRY_COST_ONLY_TYPES = new Set(['Gift', 'Warranty', 'NEEDS ATTENTION']);
     const typeOf = (r) => r.transaction_type || 'Standard';
 
     // Live BOM cost cache scoped to this engine pass only (discarded at return, so BOM edits are never stale).
@@ -640,7 +652,13 @@ window.runForensicAccounting = function(rows) {
     let totalShipping = 0;
     let totalTaxes = 0;
     let donorCreditPool = 0;
-    let refundLossPool = 0;
+    // Value of voided lines (Cancelled / IGNORE / Partial Refund): a refund up to this amount is the
+    // voided line's own money coming back, not a concession. Refund-loss lines (Refunded - Warranty /
+    // Scrapped / Restocked) no longer feed it: they keep their paid revenue (D19a).
+    let voidedRefundPool = 0;
+    let donorCount = 0;
+    let donorValueTotal = 0;
+    let replacementOwnMoney = 0;
 
     // Harvest in carrier-key order (not input order) so float sums are identical for any permutation.
     carrierOrder.forEach(i => {
@@ -675,8 +693,12 @@ window.runForensicAccounting = function(rows) {
         
         if (type === 'Pre-Ship Exchange' || type === 'Post-Ship Exchange' || type === 'Scrapped Exchange') {
             donorCreditPool += val;
-        } else if (type === 'Refunded - Restocked' || type === 'Refunded - Scrapped' || type === 'Refunded - Warranty' || type === 'Cancelled' || type === 'IGNORE' || type === 'Partial Refund') {
-            refundLossPool += val;
+            donorCount += 1;
+            donorValueTotal += val;
+        } else if (type === 'Cancelled' || type === 'IGNORE' || type === 'Partial Refund') {
+            voidedRefundPool += val;
+        } else if (type === 'Exchange Replacement' && t > 0) {
+            replacementOwnMoney += t;
         }
     });
 
@@ -693,7 +715,43 @@ window.runForensicAccounting = function(rows) {
     let consumedCredit = Math.min(exchangeBalanceCredit, orderRefundTotal);
     let unspentExchangeCredit = exchangeBalanceCredit - consumedCredit;
     
-    let trueConcessionRefund = Math.max(0, orderRefundTotal - consumedCredit - refundLossPool);
+    let trueConcessionRefund = Math.max(0, orderRefundTotal - consumedCredit - voidedRefundPool);
+
+    // D19b: with a donor on the order, the replacement rows together carry at most what the customer was
+    // charged for the swap: the surrendered donor value plus money recorded on the replacement rows
+    // themselves. The allowance is spent in carrier-key order (never input order); the list-price excess is
+    // not revenue. No donor, or a donor worth at least the replacements, changes nothing.
+    const replacementCap = new Map();
+    if (donorCount > 0) {
+        let allowanceLeft = q2(Math.max(0, donorValueTotal) + replacementOwnMoney);
+        carrierOrder.forEach(i => {
+            const r = rows[i];
+            if ((r.transaction_type || 'Standard') !== 'Exchange Replacement') return;
+            const own = (parseFloat(r.actual_sale_price || 0) * parseFloat(r.qty_sold || 1)) - parseFloat(r.discount_amount || 0);
+            if (own > allowanceLeft) {
+                replacementCap.set(i, allowanceLeft);
+                allowanceLeft = 0;
+            } else if (own > 0) {
+                allowanceLeft = q2(allowanceLeft - own);
+            }
+        });
+    }
+
+    // D19c: a donor's label is the same physical label as a non-donor, non-voided row's when both record the
+    // same cost to the cent AND the same non-empty tracking number; count it once (on the non-donor row).
+    // Decided by values only, so it is input-order independent. Stored row costs are never changed.
+    const labelKey = (r) => {
+        const trk = (r.tracking_number === null || r.tracking_number === undefined) ? '' : String(r.tracking_number).trim();
+        const cost = parseFloat(r.actual_shipping_cost || r.actualShipCost || 0) || 0;
+        return (trk === '' || cost <= 0) ? null : `${trk}|${Math.round(cost * 100)}`;
+    };
+    const nonDonorLabelKeys = new Set();
+    rows.forEach(r => {
+        const t = typeOf(r);
+        if (DONOR_TYPES.has(t) || VOID_TYPES.has(t)) return;
+        const key = labelKey(r);
+        if (key !== null) nonDonorLabelKeys.add(key);
+    });
 
     let processed = rows.map((r, i) => {
         let type = r.transaction_type || 'Standard';
@@ -745,15 +803,32 @@ window.runForensicAccounting = function(rows) {
         const isVoided = type === 'Cancelled' || type === 'IGNORE' || type === 'Partial Refund';
         const isRefundLoss = type === 'Refunded - Warranty' || type === 'Refunded - Scrapped' || type === 'Refunded - Restocked';
         
-        if (isExchangeDonor || isVoided || isRefundLoss) {
+        if (isExchangeDonor || isVoided) {
             let surrenderedVal = lineRevenue;
             lineRevenue = 0;
             work = isExchangeDonor ? `[Exchange Donor] (Surrendered $${surrenderedVal.toFixed(2)})` : `[Voided/Refunded] (Surrendered $${surrenderedVal.toFixed(2)})`;
             revenueDerivation = isExchangeDonor ? `Surrendered to Replacement ($${surrenderedVal.toFixed(2)} -> $0.00)` : `Refunded/Voided ($0.00)`;
+        } else if (isRefundLoss) {
+            // D19a: the line keeps what the customer paid; the money actually refunded comes off at order level.
+            work = `[Refund-Loss Line: $${lineRevenue.toFixed(2)}]`;
+            revenueDerivation = `Paid value kept: $${lineRevenue.toFixed(2)} (refund applied at order level)`;
         } else if (type === 'Exchange Replacement') {
             work = `[Replacement Funded]`;
-            revenueDerivation = `True Line Value: $${lineRevenue.toFixed(2)}`;
+            if (replacementCap.has(i)) {
+                const listVal = lineRevenue;
+                lineRevenue = replacementCap.get(i);
+                revenueDerivation = `True Line Value: $${lineRevenue.toFixed(2)} (capped from $${listVal.toFixed(2)} list)`;
+            } else {
+                revenueDerivation = `True Line Value: $${lineRevenue.toFixed(2)}`;
+            }
             newTotal = lineRevenue;
+        } else if (CARRY_COST_ONLY_TYPES.has(type)) {
+            // D20 / D21: a line shipped for free never takes its list value, the order total or the
+            // outstanding balance as revenue. It keeps its COGS and label cost.
+            const listVal = lineRevenue;
+            lineRevenue = 0;
+            work = `[Cost-Only Line] (List $${listVal.toFixed(2)} not counted)`;
+            revenueDerivation = `Cost-only line (list value not counted): $0.00`;
         } else {
             let ob = parseFloat(r['Outstanding Balance'] || 0);
             let tot = parseFloat(r.total || 0);
@@ -769,6 +844,10 @@ window.runForensicAccounting = function(rows) {
 
         if (hasDbCosts) {
             actShipCost = parseFloat(r.actual_shipping_cost || r.actualShipCost || 0);
+            if (isExchangeDonor && nonDonorLabelKeys.size > 0) {
+                const key = labelKey(r);
+                if (key !== null && nonDonorLabelKeys.has(key)) actShipCost = 0; // same label already counted (D19c)
+            }
         } else {
             actShipCost = (i === firstRowWithMaxShipCostIndex) ? maxCsvShipCost : 0;
         }
@@ -781,6 +860,10 @@ window.runForensicAccounting = function(rows) {
         if (isVoided) net = 0;
 
         let isCostOnlyItem = (type === 'Gift' || type === 'Warranty' || type === 'NEEDS ATTENTION' || type === 'IGNORE' || type === 'Cancelled' || type === 'Partial Refund' || type === 'Refunded - Restocked' || type === 'Refunded - Scrapped' || type === 'Refunded - Warranty');
+        // Private (deleted before return): does this row's line value count as revenue? True for every
+        // non-donor, non-voided row except Gift / Warranty / NEEDS ATTENTION; true for refund-loss rows (D19a),
+        // which deliberately stay isCostOnlyItem (ORDERZ Average Order Net counts orders by that flag).
+        const carriesRevenue = !isExchangeDonor && !isVoided && !CARRY_COST_ONLY_TYPES.has(type);
 
         return { 
             ...r, 
@@ -801,6 +884,7 @@ window.runForensicAccounting = function(rows) {
             rawItemRevenue: lineRevenue,
             liveCogs: cogs, stripeFee: fee, actualShipCost: actShipCost,
             _tempLineRevenue: lineRevenue,
+            _carriesRevenue: carriesRevenue,
             _src: src,
             _cogsLine: cogsLine,
             _cogsBasis: cogsBasis
@@ -846,7 +930,8 @@ window.runForensicAccounting = function(rows) {
         r.stripeFee = r.fee;
 
         if (!isVoided && !isDonor) {
-            // This runs for Standard, Warranty, Gift, Exchange Replacement, AND our isRefundLoss types (using 0 revenue)
+            // Standard, Refund, Exchange Replacement and refund-loss rows (their line value), plus
+            // Gift / Warranty / NEEDS ATTENTION (line value fixed at $0, costs only).
             r.net = r._tempLineRevenue + parseFloat(r.forensic_shipping || r.shipping || 0) - r.fee - r.actShipCost - r.cogs;
             if (isCarrier && orderCredit > 0) {
                 r.net += orderCredit;
@@ -860,7 +945,7 @@ window.runForensicAccounting = function(rows) {
         }
 
         // engineGrossCaptured = customer charges after the refund concession, INCLUDING tax (fee base unchanged).
-        r.engineGrossCaptured = (isVoided || isDonor || r.isCostOnlyItem) ? 0 : r.trueLineCaptured;
+        r.engineGrossCaptured = r._carriesRevenue ? r.trueLineCaptured : 0;
         if (isCarrier) {
             // Cost-only carriers (Gift/Warranty/...) now also carry the order's shipping/tax/credit (Q-J).
             r.engineGrossCaptured += orderCredit + orderShipCollected + orderTaxCollected;
@@ -875,7 +960,7 @@ window.runForensicAccounting = function(rows) {
             delete r.applied_order_refund; // drop a stale value carried in from a previously processed row
         }
 
-        const revenueBearing = !isVoided && !isDonor && !r.isCostOnlyItem;
+        const revenueBearing = r._carriesRevenue;
         const hasLineRevenue = revenueBearing && r._tempLineRevenue !== 0;
         const lineDiscount = parseFloat(r.discount_amount || 0) || 0;
         let postageBasis = 'Missing';
@@ -904,6 +989,7 @@ window.runForensicAccounting = function(rows) {
         };
 
         delete r._tempLineRevenue;
+        delete r._carriesRevenue;
         delete r._src;
         delete r._cogsLine;
         delete r._cogsBasis;

@@ -19,6 +19,7 @@ const PF_BLOCK = INDEX_HTML.slice(INDEX_HTML.indexOf('<!-- PF:BEGIN -->'), INDEX
 const HUB_LABEL_ROW = (INDEX_HTML.match(/<div class="kpi-row" id="statStatzLabelRow"[^>]*>[\s\S]*?<\/div>/) || [''])[0];
 
 const LIVE_COST = { A: 20.00, B: 10.00, C: 25.00 };
+const FAULT_ORDER_ID = '#FX-RES'; // the one order given a simulated engine fault (see beforeAll)
 let PF;
 
 beforeAll(() => {
@@ -27,6 +28,16 @@ beforeAll(() => {
     window.currentSalesSort = { column: 'd', direction: 'desc' };
     require('../assets/js/neogleamz-engine.js');
     window.getEngineTrueCogs = jest.fn((name) => LIVE_COST[name] || 0);
+    // Test-only fault injection ("simulated engine fault"): the real engine runs first, then order #FX-RES
+    // gets +$100.00 on its first row's net so the non-reconciling UI paths (noreconcile flag, X-Ray warning,
+    // Closes n/N) stay covered now that the real engine closes every fixture. Wrapping the window function
+    // reaches both processRows() below and the real renderSalesTable(). Every other order is untouched.
+    const realEngine = window.runForensicAccounting;
+    window.runForensicAccounting = function (rows) {
+        const out = realEngine(rows);
+        if (out.length && out[0].order_id === FAULT_ORDER_ID) out[0].net += 100; // simulated engine fault
+        return out;
+    };
     // Real sales-module as a classic script so renderSalesTable (module-local in CommonJS) is reachable.
     window.eval(read('assets/js/sales-module.js') + '\n;window.__renderSalesTableForTest = renderSalesTable;');
     require('../assets/js/profit-forensicz-module.js');
@@ -81,7 +92,55 @@ const FX = {
     'FX-8': () => [line({ Source: 'eBay', actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-15' })],
     'FX-9': () => [line({ actual_sale_price: 60, total: 60, actual_shipping_cost: 0, cogs_at_sale: 15, sale_date: '2026-03-18' })],
     'FX-10': () => [line({ transaction_type: 'Gift', actual_sale_price: 40, discount_amount: 40, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-20' })],
-    'FX-11': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-22' })]
+    'FX-11': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-22' })],
+    // Same rows as FX-11. Since Batch 1 (D21) the real engine closes FX-11, so FX-RES keeps the
+    // "does not reconcile" UI paths covered through a test-only "simulated engine fault" (+$100.00 net,
+    // see FAULT_ORDER_ID below). It is the only fixture with a non-zero residual.
+    'FX-RES': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-22' })],
+    // Batch 1 fixtures (same inputs as tests/forensic-engine.test.js; plan feat-profit-numbers-fix-pass1.md).
+    'FX-D19a-1': () => [
+        line({ transaction_type: 'Refunded - Warranty', line_item_id: '1', actual_sale_price: 80, discount_amount: 8, total: 0, cogs_at_sale: 20 }),
+        line({ line_item_id: '2', actual_sale_price: 80, discount_amount: 8, total: 144, cogs_at_sale: 20 })
+    ],
+    'FX-D19a-2': () => [
+        line({ transaction_type: 'Refunded - Warranty', line_item_id: '1', actual_sale_price: 140, discount_amount: 21, shipping: 7, total: 211, refunded_amount: 34, actual_shipping_cost: 20, cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 85, total: 0, actual_shipping_cost: 6.50, cogs_at_sale: 19 })
+    ],
+    'FX-D19a-3': () => [line({ transaction_type: 'Refunded - Restocked', actual_sale_price: 140, total: 140, refunded_amount: 140, actual_shipping_cost: 24, cogs_at_sale: 10 })],
+    'FX-D19a-4': () => [line({ transaction_type: 'Refunded - Scrapped', actual_sale_price: 50, total: 50, refunded_amount: 0, actual_shipping_cost: 4, cogs_at_sale: 12 })],
+    'FX-D19a-5': () => [line({ transaction_type: 'Refunded - Scrapped', actual_sale_price: 50, total: 50, refunded_amount: 60, actual_shipping_cost: 4, cogs_at_sale: 12 })],
+    'FX-D19a-6': () => [
+        line({ line_item_id: '1', actual_sale_price: 100, total: 100, cogs_at_sale: 20 }),
+        line({ transaction_type: 'Cancelled', line_item_id: '2', actual_sale_price: 50, total: 0, refunded_amount: 50, cogs_at_sale: 10 })
+    ],
+    'FX-D19b-1': () => [
+        line({ transaction_type: 'Post-Ship Exchange', line_item_id: '1', actual_sale_price: 140, discount_amount: 18, shipping: 10, total: 262, actual_shipping_cost: 24, cogs_at_sale: 20 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 6, cogs_at_sale: 28 })
+    ],
+    'FX-D19b-4': () => [
+        line({ transaction_type: 'Post-Ship Exchange', line_item_id: '1', actual_sale_price: 13, discount_amount: 13, total: 0, cogs_at_sale: 0 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 50, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ],
+    'FX-D19b-5': () => [
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '5001', actual_sale_price: 100, total: 100, lineitem_fulfillment_status: 'pending', cogs_at_sale: 20 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '5002', actual_sale_price: 60, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '5003', actual_sale_price: 60, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ],
+    'FX-D19c-1': () => [
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, shipping: 7, total: 267, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 28 })
+    ],
+    'FX-D19c-2': () => [
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, discount_amount: 13, shipping: 7, total: 254, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 28 })
+    ],
+    'FX-D20-1': () => [
+        line({ transaction_type: 'Gift', line_item_id: '1', actual_sale_price: 25, discount_amount: 25, total: 100, actual_shipping_cost: 0, cogs_at_sale: 8 }),
+        line({ line_item_id: '2', actual_sale_price: 100, total: 0, actual_shipping_cost: 6, cogs_at_sale: 20 })
+    ],
+    'FX-D20-2': () => [line({ internal_recipe_name: 'Z', actual_sale_price: 0, total: 100 })],
+    'FX-D21-2': () => [line({ transaction_type: 'Gift', actual_sale_price: 40, discount_amount: 10, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })],
+    'FX-D21-3': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, shipping: 6, total: 6, actual_shipping_cost: 5, cogs_at_sale: 10 })]
 };
 const GLOBAL_IDS = ['FX-1', 'FX-2a', 'FX-3', 'FX-4', 'FX-5', 'FX-6', 'FX-7', 'FX-8', 'FX-9', 'FX-10'];
 
@@ -132,24 +191,73 @@ describe('Journal: per-order and global reconciliation', () => {
         });
     });
 
-    test('RESIDUAL entry is always emitted last and is zero for every fixture except FX-11', () => {
+    test('RESIDUAL entry is always emitted last and is zero for every fixture except the simulated fault FX-RES', () => {
         Object.keys(FX).forEach((id) => {
             const j = PF.buildProfitJournal(processRows(rawRows([id])));
             expect(j.entries[j.entries.length - 1].bucket).toBe('RESIDUAL');
-            expect(j.orders[0].cents.residual).toBe(id === 'FX-11' ? 10000 : 0);
+            expect(j.orders[0].cents.residual).toBe(id === 'FX-RES' ? 10000 : 0);
         });
     });
 
-    test('plan 9.2 expected cents: FX-1, FX-7, FX-11', () => {
+    test('plan 9.2 expected cents: FX-1, FX-7, FX-11 (closes since Batch 1 D21), FX-RES (simulated fault)', () => {
         const fx1 = PF.buildProfitJournal(processRows(rawRows(['FX-1']))).orders[0];
         expect(fx1.cents).toEqual({ charges: 10300, refunds: 0, taxPassthrough: -500, gross: 9800, fees: -329, postage: -650, cogs: -2000, net: 6821, residual: 0 });
         expect(fx1.basis).toEqual({ fees: 'Estimated', postage: 'Recorded', cogs: 'Snapshot' });
         const fx7 = PF.buildProfitJournal(processRows(rawRows(['FX-7']))).orders[0];
         expect(fx7.cents).toEqual({ charges: 11400, refunds: -3000, taxPassthrough: -442, gross: 7958, fees: -361, postage: -600, cogs: -2000, net: 4997, residual: 0 });
         const fx11 = PF.buildProfitJournal(processRows(rawRows(['FX-11']))).orders[0];
-        expect(fx11.flags).toEqual(expect.arrayContaining(['noreconcile']));
-        expect(fx11.cents.gross).toBe(0);
-        expect(fx11.cents.net).toBe(8180);
+        expect(fx11.cents).toEqual({ charges: 0, refunds: 0, taxPassthrough: 0, gross: 0, fees: 0, postage: -500, cogs: -1000, net: -1500, residual: 0 });
+        expect(fx11.flags).not.toContain('noreconcile');
+        const fxr = PF.buildProfitJournal(processRows(rawRows(['FX-RES']))).orders[0];
+        expect(fxr.flags).toEqual(expect.arrayContaining(['noreconcile']));
+        expect(fxr.cents.gross).toBe(0);
+        expect(fxr.cents.net).toBe(8500);
+        expect(fxr.cents.residual).toBe(10000);
+    });
+
+    test('Batch 1 journal cents: D19a (#1014 shape), D19b (#1017 shape), D19c+D19b (#1019 shape), D20, D21', () => {
+        const c = (id) => PF.buildProfitJournal(processRows(rawRows([id]))).orders[0].cents;
+        expect(c('FX-D19a-1')).toEqual({ charges: 14400, refunds: 0, taxPassthrough: 0, gross: 14400, fees: -448, postage: 0, cogs: -4000, net: 9952, residual: 0 });
+        expect(c('FX-D19a-2')).toEqual({ charges: 21100, refunds: -3400, taxPassthrough: 0, gross: 17700, fees: -642, postage: -2650, cogs: -4700, net: 9708, residual: 0 });
+        expect(c('FX-D19a-3')).toEqual({ charges: 14000, refunds: -14000, taxPassthrough: 0, gross: 0, fees: -436, postage: -2400, cogs: 0, net: -2836, residual: 0 });
+        expect(c('FX-D19b-1')).toEqual({ charges: 13200, refunds: 0, taxPassthrough: 0, gross: 13200, fees: -413, postage: -3000, cogs: -2800, net: 6987, residual: 0 });
+        expect(c('FX-D19c-2')).toEqual({ charges: 12400, refunds: 0, taxPassthrough: 0, gross: 12400, fees: -390, postage: -750, cogs: -2800, net: 8460, residual: 0 });
+        expect(c('FX-D20-1')).toEqual({ charges: 10000, refunds: 0, taxPassthrough: 0, gross: 10000, fees: -320, postage: -600, cogs: -2800, net: 6280, residual: 0 });
+        expect(c('FX-D21-3')).toEqual({ charges: 600, refunds: 0, taxPassthrough: 0, gross: 600, fees: -47, postage: -500, cogs: -1000, net: -947, residual: 0 });
+        // A refund-loss line now emits its own product-sales entry and the order shows the refund.
+        const j = PF.buildProfitJournal(processRows(rawRows(['FX-D19a-2'])));
+        expect(j.entries.filter((e) => e.bucket === 'PRODUCT_SALES').reduce((a, e) => a + e.cents, 0)).toBe(22500);
+        expect(j.entries.filter((e) => e.bucket === 'REFUNDS').reduce((a, e) => a + e.cents, 0)).toBe(-3400);
+    });
+
+    test('Batch 1 seeded exchange-heavy orders: Σ journal entries equals engine net and identities hold', () => {
+        const rand = mulberry32(20261226);
+        const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+        const money = (max) => Math.round(rand() * max * 100) / 100;
+        const types = ['Standard', 'Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange', 'Exchange Replacement', 'Exchange Replacement', 'Refunded - Warranty', 'Refunded - Scrapped', 'Refunded - Restocked', 'Gift', 'Warranty', 'Cancelled'];
+        const raw = [];
+        for (let n = 0; n < 200; n++) {
+            const count = 2 + Math.floor(rand() * 4);
+            for (let k = 0; k < count; k++) {
+                raw.push(line({
+                    order_id: `#XJ${n}`, line_item_id: pick([null, String(2000 + k)]), transaction_type: pick(types),
+                    lineitem_fulfillment_status: pick(['fulfilled', 'pending']), qty_sold: 1 + Math.floor(rand() * 2),
+                    actual_sale_price: money(150), discount_amount: rand() < 0.3 ? money(20) : 0,
+                    shipping: k === 0 ? money(12) : 0, taxes: k === 0 ? money(9) : 0, total: rand() < 0.5 ? money(300) : 0,
+                    refunded_amount: rand() < 0.3 ? money(120) : 0, actual_shipping_cost: pick([0, 5, 7.57]),
+                    tracking_number: pick([`TRK${n}`, `TRK${n}`, null, '']), cogs_at_sale: rand() < 0.6 ? money(40) : null
+                }));
+            }
+        }
+        const processed = processRows(raw);
+        const j = PF.buildProfitJournal(processed);
+        expect(j.orders).toHaveLength(200);
+        j.orders.forEach((o) => {
+            expect(sumEntries(j, o.idx)).toBe(o.engineNetCents);
+            expect(o.cents.gross).toBe(o.cents.charges + o.cents.refunds + o.cents.taxPassthrough);
+            // Constrained shape (shipping on one row, no voided row): the order must close to the cent.
+            if (!o.typeKeys.includes('Cancelled')) expect(o.cents.residual).toBe(0);
+        });
     });
 
     test('global dataset: bridge cents, kept units, ratios, closes and flag counts', () => {
@@ -263,7 +371,7 @@ function shuffle(rand, arr) {
 
 describe('Permutation invariance and seeded property test', () => {
     test('shuffled row order (within and across orders) yields a byte-identical journal', () => {
-        const base = processRows(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        const base = processRows(rawRows(GLOBAL_IDS.concat(['FX-RES'])));
         const ref = journalFingerprint(PF.buildProfitJournal(base));
         const rand = mulberry32(7);
         for (let i = 0; i < 25; i++) expect(journalFingerprint(PF.buildProfitJournal(shuffle(rand, base)))).toBe(ref);
@@ -303,7 +411,7 @@ describe('Permutation invariance and seeded property test', () => {
 describe('Scope math: ledger totals row equals the bridge for every scope', () => {
     const NOW = new Date(2026, 2, 25); // 2026-03-25 local
     let j;
-    beforeAll(() => { j = PF.buildProfitJournal(processRows(rawRows(GLOBAL_IDS.concat(['FX-11'])))); });
+    beforeAll(() => { j = PF.buildProfitJournal(processRows(rawRows(GLOBAL_IDS.concat(['FX-RES'])))); });
     const scopes = [];
     ['all', 'ytd', 'd90', 'd30'].forEach((r) => scopes.push({ name: 'range ' + r, range: r, q: '', flag: null }));
     ['lost', 'noreconcile', 'nolabel', 'feesest'].forEach((f) => scopes.push({ name: 'flag ' + f, range: 'all', q: '', flag: f }));
@@ -531,7 +639,7 @@ describe('Dialog: states, keyboard, delegator-style interaction', () => {
     let docKeydown;
 
     function loadGlobal() {
-        window.salesDB = rawRows(GLOBAL_IDS.concat(['FX-11']));
+        window.salesDB = rawRows(GLOBAL_IDS.concat(['FX-RES']));
         window.__renderSalesTableForTest();
     }
     function open(lens) {
@@ -576,7 +684,7 @@ describe('Dialog: states, keyboard, delegator-style interaction', () => {
         expect(walk('cogs').replace('+', '')).toBe(tot('cogs'));
         expect(walk('net')).toBe(tot('net'));
         expect(qa('tbody[data-pf-ref="rows"] tr.pf-row')).toHaveLength(j.orders.length);
-        // Closes n/N reflects the one non-reconciling order (FX-11).
+        // Closes n/N reflects the one non-reconciling order (FX-RES, simulated engine fault).
         expect(ref('closes').textContent).toBe(`Closes to the cent ${j.summary.closesCount}/${j.summary.closesTotal}`);
         expect(ref('unexplained').hidden).toBe(false);
         // Headline parts add to $100.00.
@@ -734,7 +842,7 @@ describe('Dialog: states, keyboard, delegator-style interaction', () => {
 
     test('X-Ray of the non-reconciling order shows the residual warning and the red flag', () => {
         open('net');
-        typeSearch('fx-11');
+        typeSearch('fx-res');
         clickTok(ref('rows').querySelector('tr.pf-row td'));
         expect(ref('xr-check').getAttribute('data-pf-tone')).toBe('warn');
         expect(ref('xr-flags-wrap').hidden).toBe(false);
@@ -1373,7 +1481,7 @@ describe('Label-cost aging: recurrence guard (B4f)', () => {
     test('permutation invariant, memoized per journal, and missingTotal equals summary.flagCounts.nolabel', () => {
         const ref = PF.labelCostAging(J(LAPSED()));
         expect(PF.labelCostAging(J(LAPSED().reverse()))).toEqual(ref);
-        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-RES'])));
         const a = PF.labelCostAging(j);
         expect(PF.labelCostAging(j)).toBe(a);
         expect(a.missingTotal).toBe(j.summary.flagCounts.nolabel);
@@ -1499,7 +1607,7 @@ describe('Phase 2 B2.1: four new Red Flagz and journal fields', () => {
     test('FLAG_KEYS order, flagCounts has exactly the 8 keys, and a count equals the number of flagged orders', () => {
         expect([...PF.FLAG_KEYS]).toEqual(['lost', 'noreconcile', 'unknowntype', 'nolabel', 'drift', 'taxcostonly', 'cogsfallback', 'feesest']);
         expect(Object.isFrozen(PF.FLAG_KEYS)).toBe(true);
-        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-RES'])));
         expect(Object.keys(j.summary.flagCounts).sort()).toEqual([...PF.FLAG_KEYS].sort());
         PF.FLAG_KEYS.forEach((f) => expect(j.summary.flagCounts[f]).toBe(j.orders.filter((o) => o.flags.includes(f)).length));
         // Push order follows FLAG_KEYS on every order.
@@ -1647,7 +1755,7 @@ describe('Phase 2 B2.1: four new Red Flagz and journal fields', () => {
 
 describe('Phase 2 B2.1: search filter parser and matcher', () => {
     let j;
-    beforeAll(() => { j = J(rawRows(GLOBAL_IDS.concat(['FX-11']))); });
+    beforeAll(() => { j = J(rawRows(GLOBAL_IDS.concat(['FX-RES']))); });
     const P = (q) => PF.parseQuery(PF.normalizeQuery(q));
     const ids = (q) => PF.filterPre(j.orders, 'all', PF.normalizeQuery(q), P2_NOW).map((i) => j.orders[i].orderId).sort();
     const where = (fn) => j.orders.filter(fn).map((o) => o.orderId).sort();
@@ -1812,7 +1920,7 @@ describe('Phase 2 B2.1: quarter and custom date ranges (injected now)', () => {
     });
 
     test('ytd / d90 / d30 give the same orders through rangeBounds as the Phase 1 lower bounds', () => {
-        const j = J(rawRows(GLOBAL_IDS.concat(['FX-11'])));
+        const j = J(rawRows(GLOBAL_IDS.concat(['FX-RES'])));
         ['ytd', 'd90', 'd30'].forEach((r) => {
             const b = B(r, P2_NOW);
             expect(b.to).toBe(0);
@@ -2022,7 +2130,7 @@ describe('Phase 2 B2.1: group-by engine and scope resolver (J1-J5)', () => {
 // ---------- Phase 2 B2.2: dialog controls, pivot, eight Red Flagz, export and print ----------
 /** GLOBAL fixtures + ship-to states, one unknown type, one taxed gift, one drifted stored net. */
 function p2Rows() {
-    const rows = rawRows(GLOBAL_IDS.concat(['FX-11']));
+    const rows = rawRows(GLOBAL_IDS.concat(['FX-RES']));
     const provinces = new Map([['#FX-1', 'Texas'], ['#FX-2a', 'TX'], ['#FX-3', 'New York'], ['#FX-7', 'Ohio'], ['#FX-8', 'texas']]);
     rows.forEach((r) => {
         if (provinces.has(r.order_id)) { r.shipping_province = provinces.get(r.order_id); r.shipping_country = 'United States'; }
