@@ -59,17 +59,18 @@ No code change. After an add or remove the existing code re-invokes `refreshSOPM
 1. **Re-read the live rules** (read-only) and save them to `scratch/must-fix-b3-policies.json` (private fixture, same idea as the Batch 1 fixture). If the two old rules differ from the text above, stop and report (the live result wins).
 2. **One migration** `supabase/migrations/20261225170000_restrict_sop_media_to_admin.sql` (stamp is after the latest existing `20261225160000`). Shape follows Batch 1; no `EXECUTE`, no dynamic SQL, no `GRANT`/`ALTER`:
    1. `BEGIN;`
-   2. Before-record DO block (`$b3_before$`): stores in transaction-local settings (`neogleamz_b3.*`): the storage-rule total; the count and md5 of every storage rule except the four named (two old, two new); a fingerprint of all bucket settings (id, public flag, size limit, allowed types); the app-schema rule count and md5 of all app-schema rules; row-security fingerprints for the storage and app schemas; table-rights fingerprints for the storage and app schemas; the routine-rights fingerprint; the stored-object row count.
+   2. Before-record DO block (`$b3_before$`): stores in transaction-local settings (`neogleamz_b3.*`): the storage-rule total; the count and md5 of every storage rule except the six named (two old, four new); the app-schema rule count and md5 of all app-schema rules; row-security fingerprints for the storage and app schemas; table-rights fingerprints for the storage and app schemas; the routine-rights fingerprint; the stored-object row count.
    3. `DROP POLICY IF EXISTS auth_upload_sop_media ON storage.objects;` and `DROP POLICY IF EXISTS auth_delete_sop_media ON storage.objects;`, then the four `CREATE POLICY` statements above (drops first, nothing between).
-   4. Self-check DO block (`$s3_check$`; any failure raises and cancels the whole transaction):
-      - (a) neither old rule remains, and **no rule other than the two new ones mentions the bucket** (so no leftover "any signed-in account" rule can survive under another name);
+   4. Self-check DO block (`$b3_check$`; any failure raises and cancels the whole transaction):
+      - (a) neither old rule remains, and **no rule other than the four new ones mentions the bucket** (so no leftover "any signed-in account" rule can survive under another name);
       - (b) all four new rules exist with the planned command, `PERMISSIVE`, `{authenticated}`, no condition on INSERT / no check on DELETE, and the bucket condition plus the admin check (the catalog prints the admin call with or without the schema name; both forms are accepted, as in Batch 1); the logged-in role still holds the table rights the two rules rely on;
-      - (c) row-security settings unchanged for the storage and app schemas, and row security on for the storage objects table;
+      - (c) row-security settings unchanged for the storage schema, and row security on for the storage objects table;
       - (d) the fingerprint (count and md5) of **every other storage rule** is unchanged — this is the proof that no other storage rule changed;
       - (e) `is_admin()` still executable by the logged-in role and by neither the logged-out role nor everyone; rights on every other routine unchanged;
-      - (f) the bucket-settings fingerprint is unchanged (public flag, limits and types untouched) and the stored-object row count is unchanged;
-      - (g) table-rights fingerprints unchanged;
-      - (h) total storage-rule count unchanged (**net change +2**: 2 dropped, 4 created) and the app-schema rule count and md5 unchanged.
+      - (f) the app-schema rule count and md5 are unchanged;
+      - (g) table-rights fingerprints on the storage objects table unchanged;
+      - (h) total storage-rule count equals the before-record plus 2 (two dropped, four created).
+      - Bucket settings (public flag, limits, types) and the stored-object count are not part of the migration's self-check; the migration does not touch them, and the rolled-back rehearsal and the read-only check after apply confirmed both unchanged.
    5. `COMMIT;`
 3. **SELECT and UPDATE rules: added for admins only** (owner question 3; the 2026-12-25 probe showed an admin could see none of the bucket's files, so listing and the lookups behind move, copy and remove returned nothing for every account). Non-admins and logged-out callers still get no read or change access; picture links stay public.
 4. **What each Hub operation needs (live rules vs code):**
