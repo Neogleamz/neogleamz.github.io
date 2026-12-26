@@ -207,7 +207,7 @@ Batch 2 is a separate plan (`fix-security-must-fix-pass2.md`) with its own appro
 
 ## Out-of-scope findings
 This section is also the plan's follow-ups list.
-- None for this batch beyond the list under Follow-ups below. Shared tables are out of scope by rule.
+- None for this batch beyond the list under Follow-ups below. Shared tables are out of scope by rule. → 🚫 No task: by design
 
 ## Follow-ups
 ### Dispositions after Batch 1 (owner "proceed", 2026-12-24)
