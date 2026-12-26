@@ -581,9 +581,26 @@
         /* Close Portal button: background + hover (moved out of inline style) */
         [data-click="rt_closePortal"] {
             background: rgba(255, 255, 255, 0.05);
+            min-height: 48px;
         }
         [data-click="rt_closePortal"]:hover {
             background: rgba(255, 255, 255, 0.15);
+        }
+        /* Shown when the browser keeps the tab open after Close Portal (tabs opened from a QR code) */
+        .close-portal-fallback {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 48px;
+            margin-top: 15px;
+            padding: 12px 24px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-main);
+            font-size: 14px;
+            font-weight: 800;
+            max-width: 280px;
         }
     </style>
 </head>
@@ -833,7 +850,8 @@
         <div id="overlayEmoji" style="font-size: 64px; animation: pop-in 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;">🎉</div>
         <div id="overlayTitle" style="font-size: 24px; font-weight: 900; background: linear-gradient(135deg, #fff 30%, var(--success) 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; text-transform: uppercase; letter-spacing: 1px; text-shadow: 0 0 15px rgba(16, 185, 129, 0.4);">Count Synchronized!</div>
         <div id="overlayDesc" style="font-size: 13px; color: var(--text-muted); max-width: 280px; line-height: 1.6;">Your cycle count entries have been cleanly recorded. You can safely close this browser window now!</div>
-        <button data-click="rt_closePortal" style="margin-top: 15px; padding: 12px 24px; border-radius: 30px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; border: 1px solid rgba(255, 255, 255, 0.2); color: #fff; cursor: pointer; transition: all 0.2s;">Close Portal</button>
+        <button id="closePortalBtn" data-click="rt_closePortal" style="margin-top: 15px; padding: 12px 24px; border-radius: 30px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; border: 1px solid rgba(255, 255, 255, 0.2); color: #fff; cursor: pointer; transition: all 0.2s;">Close Portal</button>
+        <div id="closePortalFallback" class="close-portal-fallback" style="display: none;" role="status">You can close this tab now</div>
     </div>
 
     <!-- Hidden audio chirp fallback -->
@@ -857,7 +875,8 @@
         let handshakeInterval = null;
         let isDesktopActive = false;
         let activePreviewMode = 'phone'; // phone | pc | both
-        
+        let activeItemCost = null;  // { itemKey, cost } from the PC's latest stock update
+
         let html5QrCode = null;
         let frameGrabberTimer = null;
         let isProcessingScan = false;
@@ -950,6 +969,21 @@
             };
         }
 
+        // A PC message is used only after the PC linked this device (PAIRING_ACK) and only when it
+        // carries this device's code (the PC adds it to every message it sends to the phone).
+        function isForThisDevice(envelope) {
+            const payload = envelope ? envelope.payload : null;
+            return hasSession && !pairingRefused && !!payload && typeof payload === 'object' && payload.deviceNonce === deviceNonce;
+        }
+
+        // Registers a PC-to-phone handler on the page channel behind the device check above.
+        function onPcMessage(event, handler) {
+            syncChannel.on('broadcast', { event: event }, (envelope) => {
+                if (!isForThisDevice(envelope)) return;
+                handler(envelope.payload);
+            });
+        }
+
         function refusalText(reason) {
             if (reason === 'claimed_by_other') return 'Another device is already linked. Scan the new QR code on your PC.';
             if (reason === 'expired') return 'This code has expired. Scan the new QR code on your PC.';
@@ -1027,13 +1061,13 @@
                 });
 
                 // Listen for version mismatch and reload request
-                syncChannel.on('broadcast', { event: 'PC_OUTDATED_MOBILE' }, () => {
+                onPcMessage('PC_OUTDATED_MOBILE', () => {
                     alert("Outdated scanner version detected! The page will now reload to get the latest version.");
                     window.location.reload(true);
                 });
 
                 // Listen for PC discard or save actions
-                syncChannel.on('broadcast', { event: 'PC_SAVE_AND_CLOSE' }, () => {
+                onPcMessage('PC_SAVE_AND_CLOSE', () => {
                     // Reset overlay back to default success text
                     document.getElementById('overlayEmoji').innerText = '🎉';
                     document.getElementById('overlayTitle').innerText = 'Count Synchronized!';
@@ -1043,7 +1077,7 @@
                     document.getElementById('scannerSuccessOverlay').style.display = 'flex';
                 });
 
-                syncChannel.on('broadcast', { event: 'PC_DISCARD_AND_BACK' }, () => {
+                onPcMessage('PC_DISCARD_AND_BACK', () => {
                     // Set overlay to session closed text
                     document.getElementById('overlayEmoji').innerText = '🚪';
                     document.getElementById('overlayTitle').innerText = 'Session Closed';
@@ -1054,8 +1088,7 @@
                 });
 
                 // Listen for PC preview mode changes
-                syncChannel.on('broadcast', { event: 'PC_PREVIEW_MODE_CHANGED' }, (envelope) => {
-                    const payload = envelope.payload;
+                onPcMessage('PC_PREVIEW_MODE_CHANGED', (payload) => {
                     if (payload && payload.mode) {
                         activePreviewMode = payload.mode;
                         routePhone.classList.remove('active');
@@ -1074,13 +1107,13 @@
                 });
 
                 // Listen for serialized PC item dropdown options list (fallback)
-                syncChannel.on('broadcast', { event: 'ITEM_DIRECTORY' }, (envelope) => {
-                    const payload = envelope.payload;
-                    if (payload && payload.items) {
+                onPcMessage('ITEM_DIRECTORY', (payload) => {
+                    if (payload && Array.isArray(payload.items)) {
                         const selectBox = document.getElementById('ccMobileItemSelect');
                         if (selectBox) {
                             selectBox.innerHTML = '<option value="">-- Choose Item Natively --</option>';
                             payload.items.forEach(item => {
+                                if (!item || typeof item !== 'object') return;
                                 const opt = document.createElement('option');
                                 opt.value = item.value;
                                 opt.text = item.text;
@@ -1135,58 +1168,49 @@
         }
 
                 // Listen for PC-side dynamic stock balances updates
-                syncChannel.on('broadcast', { event: 'PC_STOCK_UPDATE' }, (envelope) => {
-                    const payload = envelope.payload;
-                    if (payload) {
-                        window.currentNetStock = parseFloat(payload.netStock) || 0;
-                        
-                        const selectBox = document.getElementById('ccMobileItemSelect');
-                        if (selectBox && payload.itemKey && selectBox.value !== payload.itemKey) {
-                            selectBox.value = payload.itemKey;
-                        }
-                        
-                        if (payload.gridHtml) {
-                            const gridContainer = document.getElementById('mobileStockPanel');
-                            if (gridContainer) {
-                                gridContainer.innerHTML = window.safeHTML(`<div class="stock-grid" style="grid-template-columns: repeat(3, 1fr); gap: 6px;">${payload.gridHtml}</div>`);
-                            }
-                        }
-                        
-                        if (payload.planning) {
-                            const p = payload.planning;
-                            const minVal = document.getElementById('mobileMinValPreview');
-                            const minSlider = document.getElementById('mobileMinSlider');
-                            const leadVal = document.getElementById('mobileLeadValPreview');
-                            const leadSlider = document.getElementById('mobileLeadSlider');
-                            const veloPreview = document.getElementById('mobileVelocityPreview');
-                            const ropPreview = document.getElementById('mobileROPValPreview');
-                            const alertBadge = document.getElementById('mobileAlertStatusBadge');
-                            
-                            if (minVal) minVal.innerText = p.minTarget || '0';
-                            if (minSlider) minSlider.value = p.minTarget || 0;
-                            if (leadVal) leadVal.innerText = p.leadTime + ' days';
-                            if (leadSlider) leadSlider.value = p.leadTime || 0;
-                            if (veloPreview) veloPreview.innerText = p.velocityText || '0.00 / day';
-                            if (ropPreview) ropPreview.innerText = p.ropText || '0.00';
-                            
-                            if (alertBadge && p.alertBadgeHtml) {
-                                // Extract inner text and color from PC's badge
-                                const tempDiv = document.createElement('div');
-                                tempDiv.innerHTML = window.safeHTML(p.alertBadgeHtml);
-                                const child = tempDiv.firstElementChild;
-                                if (child) {
-                                    alertBadge.innerText = child.innerText;
-                                    alertBadge.style.background = child.style.background;
-                                    alertBadge.style.color = child.style.color;
-                                }
-                            }
+                onPcMessage('PC_STOCK_UPDATE', (payload) => {
+                    window.currentNetStock = parseFloat(payload.netStock) || 0;
+
+                    const selectBox = document.getElementById('ccMobileItemSelect');
+                    if (selectBox && payload.itemKey && selectBox.value !== payload.itemKey) {
+                        selectBox.value = payload.itemKey;
+                    }
+
+                    // Per-unit cost for the valuation preview, tied to the item it belongs to.
+                    const cost = Number(payload.cost);
+                    activeItemCost = {
+                        itemKey: typeof payload.itemKey === 'string' ? payload.itemKey : '',
+                        cost: Number.isFinite(cost) ? cost : 0
+                    };
+
+                    if (payload.gridHtml) {
+                        const gridContainer = document.getElementById('mobileStockPanel');
+                        if (gridContainer) {
+                            gridContainer.innerHTML = window.safeHTML(`<div class="stock-grid" style="grid-template-columns: repeat(3, 1fr); gap: 6px;">${payload.gridHtml}</div>`);
                         }
                     }
+
+                    if (payload.planning && typeof payload.planning === 'object') {
+                        renderPlanningFromPc(payload.planning, true);
+                    }
+
+                    syncMobileDeltaValuation();
+                    syncMobileReconciliationValuation();
                 });
-                
+
+                // Recalculated planning numbers after a phone slider move: update the velocity,
+                // reorder number and alert only. The sliders and their labels keep the value the
+                // user is dragging, so the echo cannot pull them back.
+                onPcMessage('PC_PLANNING_UPDATE', (payload) => {
+                    if (!payload.planning || typeof payload.planning !== 'object') return;
+                    const selectBox = document.getElementById('ccMobileItemSelect');
+                    const selected = selectBox ? selectBox.value : '';
+                    if (payload.itemKey !== selected) return;
+                    renderPlanningFromPc(payload.planning, false);
+                });
+
                 // Listen for History broadcast
-                syncChannel.on('broadcast', { event: 'PC_HISTORY_UPDATE' }, (envelope) => {
-                    const payload = envelope.payload;
+                onPcMessage('PC_HISTORY_UPDATE', (payload) => {
                     if (payload && payload.html) {
                         const histContainer = document.getElementById('mobileHistoryContent');
                         if (histContainer) {
@@ -1463,10 +1487,17 @@
             const val = e.target.value;
             
             const deltaInput = document.getElementById('ccMobileDeltaInput');
-            const qtyInput = document.getElementById('ccMobileQtyInput');
+            const qtyInput = document.getElementById('ccMobileCountInput');
             if (deltaInput) deltaInput.value = '';
             if (qtyInput) qtyInput.value = '';
-            
+
+            // The previous item's cost no longer applies; the PC sends the new one with its stock update.
+            activeItemCost = null;
+            // A slider send still waiting would carry the previous item's numbers.
+            if (planningSendTimer) { clearTimeout(planningSendTimer); planningSendTimer = null; }
+            syncMobileDeltaValuation();
+            syncMobileReconciliationValuation();
+
             if (syncChannel && isDesktopActive) {
                 syncChannel.send({
                     type: 'broadcast',
@@ -1523,18 +1554,45 @@
             }
         }
 
+        // Per-unit cost sent by the PC with the stock update (raw items and recipes alike); used only
+        // while that item is still the one selected on the phone.
         function getActiveItemCost() {
             const selectBox = document.getElementById('ccMobileItemSelect');
-            if (!selectBox || !selectBox.value || !window.catalogCache) return 0;
-            const itemKey = selectBox.value;
-            let c = window.catalogCache[itemKey] || {};
-            // check if RECIPE:::
-            if (itemKey.startsWith('RECIPE:::')) {
-                // If it's a recipe, we don't have local breakdown math on phone easily,
-                // so we rely on the cost passed via PC_STOCK_UPDATE if available.
-                return window.currentAuditItemAvgCost || 0;
+            if (!selectBox || !selectBox.value || !activeItemCost) return 0;
+            return activeItemCost.itemKey === selectBox.value ? activeItemCost.cost : 0;
+        }
+
+        // Shows the PC's planning numbers. moveSliders is true for a full stock update (new item)
+        // and false for the echo after a phone slider move.
+        function renderPlanningFromPc(p, moveSliders) {
+            const veloPreview = document.getElementById('mobileVelocityPreview');
+            const ropPreview = document.getElementById('mobileROPValPreview');
+            const alertBadge = document.getElementById('mobileAlertStatusBadge');
+
+            if (moveSliders) {
+                const minVal = document.getElementById('mobileMinValPreview');
+                const minSlider = document.getElementById('mobileMinSlider');
+                const leadVal = document.getElementById('mobileLeadValPreview');
+                const leadSlider = document.getElementById('mobileLeadSlider');
+                if (minVal) minVal.innerText = p.minTarget || '0';
+                if (minSlider) minSlider.value = p.minTarget || 0;
+                if (leadVal) leadVal.innerText = (p.leadTime || 0) + ' days';
+                if (leadSlider) leadSlider.value = p.leadTime || 0;
             }
-            return parseFloat(c.avgUnitCost) || 0;
+            if (veloPreview) veloPreview.textContent = p.velocityText || '0.00 / day';
+            if (ropPreview) ropPreview.textContent = p.ropText || '0.00';
+
+            if (alertBadge && p.alertBadgeHtml) {
+                // Copy the text and colours of the PC's badge (parsed, never inserted as HTML)
+                const tempDiv = document.createElement('div');
+                tempDiv.innerHTML = window.safeHTML(p.alertBadgeHtml);
+                const child = tempDiv.firstElementChild;
+                if (child) {
+                    alertBadge.textContent = child.textContent;
+                    alertBadge.style.background = child.style.background;
+                    alertBadge.style.color = child.style.color;
+                }
+            }
         }
 
         function syncMobileDeltaValuation() {
@@ -1625,18 +1683,50 @@
             
             document.getElementById('mobileMinValPreview').innerText = minSlider.value;
             document.getElementById('mobileLeadValPreview').innerText = leadSlider.value + ' days';
-            
-            if (window.syncChannel) {
-                window.syncChannel.send({
-                    type: 'broadcast',
-                    event: 'MOBILE_PLANNING_UPDATE',
-                    payload: {
-                        minTarget: minSlider.value,
-                        leadTime: leadSlider.value
-                    }
-                }).catch(()=>{});
-            }
+
+            queuePlanningSend();
         };
+
+        // Slider moves are sent on the page channel (which adds the device code), only while the PC
+        // has linked this phone. At most one send per 150 ms; each send reads the sliders when it
+        // fires, so the last position is always the one that arrives.
+        const PLANNING_SEND_DELAY_MS = 150;
+        let planningSendTimer = null;
+        function queuePlanningSend() {
+            if (!syncChannel || !isDesktopActive || planningSendTimer) return;
+            planningSendTimer = setTimeout(() => {
+                planningSendTimer = null;
+                if (!syncChannel || !isDesktopActive) return;
+                const minSlider = document.getElementById('mobileMinSlider');
+                const leadSlider = document.getElementById('mobileLeadSlider');
+                if (!minSlider || !leadSlider) return;
+                try {
+                    syncChannel.send({
+                        type: 'broadcast',
+                        event: 'MOBILE_PLANNING_UPDATE',
+                        payload: {
+                            minTarget: Number(minSlider.value),
+                            leadTime: Number(leadSlider.value)
+                        }
+                    }).catch(() => {});
+                } catch (e) { /* the phone keeps showing its own slider text */ }
+            }, PLANNING_SEND_DELAY_MS);
+        }
+
+        // Close Portal: browsers only let a page close tabs it opened itself, so a tab opened from
+        // a QR code may stay open. If the page is still here shortly after, say so in plain text.
+        let closePortalTimer = null;
+        function closePortal() {
+            try { window.close(); } catch (e) { /* the fallback below covers it */ }
+            if (closePortalTimer) clearTimeout(closePortalTimer);
+            closePortalTimer = setTimeout(() => {
+                closePortalTimer = null;
+                const btn = document.getElementById('closePortalBtn');
+                const panel = document.getElementById('closePortalFallback');
+                if (btn) btn.style.display = 'none';
+                if (panel) panel.style.display = 'flex';
+            }, 600);
+        }
 
         // Discard & Save controllers
         document.getElementById('phoneDiscardBtn').addEventListener('click', async () => {
@@ -1759,7 +1849,7 @@
                 case 'rt_deltaInc': incrementMobileDelta(); break;
                 case 'rt_countDec': decrementMobileCount(); break;
                 case 'rt_countInc': incrementMobileCount(); break;
-                case 'rt_closePortal': window.close(); break;
+                case 'rt_closePortal': closePortal(); break;
                 default: break;
             }
         });

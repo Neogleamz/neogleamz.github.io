@@ -1378,10 +1378,49 @@ function ccIsFromPairedPhone(pairingId, envelope) {
     return !!payload && typeof payload === 'object' && payload.deviceNonce === ccPairing.deviceNonce;
 }
 
-/** Sends to the phone only while a claimed, unexpired pairing exists. */
+/**
+ * Sends to the phone only while a claimed, unexpired pairing exists. Every message carries the
+ * claiming device's code so the phone can tell it is addressed to it.
+ */
 function ccSendToPhone(event, payload) {
     if (!window.ccSyncChannel || !ccPairingIsClaimed()) return Promise.resolve();
-    return window.ccSyncChannel.send({ type: 'broadcast', event: event, payload: payload || {} }).catch(() => {});
+    const body = Object.assign({}, payload || {}, { deviceNonce: ccPairing.deviceNonce });
+    return window.ccSyncChannel.send({ type: 'broadcast', event: event, payload: body }).catch(() => {});
+}
+
+/**
+ * Reads a slider value sent by the phone: only a finite number or a non-empty numeric string is
+ * used, kept inside the slider's own min/max. Anything else leaves the slider unchanged.
+ * Returns true when the slider was written.
+ */
+function ccApplyPhoneSliderValue(slider, raw) {
+    if (!slider) return false;
+    let num;
+    if (typeof raw === 'number') {
+        num = raw;
+    } else if (typeof raw === 'string' && raw.trim() !== '') {
+        num = Number(raw);
+    } else {
+        return false;
+    }
+    if (!Number.isFinite(num)) return false;
+    const min = slider.min === '' ? NaN : Number(slider.min);
+    const max = slider.max === '' ? NaN : Number(slider.max);
+    if (Number.isFinite(min)) num = Math.max(min, num);
+    if (Number.isFinite(max)) num = Math.min(max, num);
+    slider.value = String(num);
+    return true;
+}
+
+/** The planning display the phone mirrors (PC_STOCK_UPDATE and PC_PLANNING_UPDATE). */
+function ccBuildPlanningPayload() {
+    return {
+        minTarget: document.getElementById('stockzAuditMinSlider')?.value || 0,
+        leadTime: document.getElementById('stockzAuditLeadSlider')?.value || 0,
+        velocityText: document.getElementById('stockzAuditVelocityPreview')?.innerText || '0.00 / day',
+        ropText: document.getElementById('stockzAuditROPValPreview')?.innerText || '0.00 units',
+        alertBadgeHtml: document.getElementById('stockzAuditAlertStatusBadge')?.outerHTML || ''
+    };
 }
 
 function ccClearPairingTimer() {
@@ -1614,18 +1653,20 @@ function ccOpenPairingChannel(pairingId) {
         const payload = envelope.payload;
         const minSlider = document.getElementById('stockzAuditMinSlider');
         const leadSlider = document.getElementById('stockzAuditLeadSlider');
-        if (minSlider && typeof payload.minTarget !== 'undefined') {
-            minSlider.value = payload.minTarget;
+        if (ccApplyPhoneSliderValue(minSlider, payload.minTarget)) {
             const minPreview = document.getElementById('stockzAuditMinValPreview');
-            if (minPreview) minPreview.innerText = minSlider.value;
+            if (minPreview) minPreview.textContent = minSlider.value;
         }
-        if (leadSlider && typeof payload.leadTime !== 'undefined') {
-            leadSlider.value = payload.leadTime;
+        if (ccApplyPhoneSliderValue(leadSlider, payload.leadTime)) {
             const leadPreview = document.getElementById('stockzAuditLeadValPreview');
-            if (leadPreview) leadPreview.innerText = leadSlider.value + ' days';
+            if (leadPreview) leadPreview.textContent = leadSlider.value + ' days';
         }
         if (typeof window.updateStockzAuditROPSimulator === 'function') {
             window.updateStockzAuditROPSimulator();
+        }
+        // Send the recalculated reorder number, velocity and alert back so the phone is not stale.
+        if (window.currentAuditItemKey) {
+            ccSendToPhone('PC_PLANNING_UPDATE', { itemKey: window.currentAuditItemKey, planning: ccBuildPlanningPayload() });
         }
     });
 
@@ -1741,7 +1782,7 @@ window.stopCcPairing = function(closeEvent) {
             sent = channel.send({
                 type: 'broadcast',
                 event: closeEvent || 'PC_DISCARD_AND_BACK',
-                payload: { timestamp: Date.now() }
+                payload: { timestamp: Date.now(), deviceNonce: pairing.deviceNonce }
             });
         } catch (err) { console.warn(err); }
         Promise.resolve(sent).catch(() => {}).then(removeIt);
@@ -2190,13 +2231,7 @@ window.selectStockzAuditItem = function(itemKey) {
             netStock: expectedStock,
             scrapped: scrapped,
             cost: avgCost || 0,
-            planning: {
-                minTarget: document.getElementById('stockzAuditMinSlider')?.value || 0,
-                leadTime: document.getElementById('stockzAuditLeadSlider')?.value || 0,
-                velocityText: document.getElementById('stockzAuditVelocityPreview')?.innerText || '0.00 / day',
-                ropText: document.getElementById('stockzAuditROPValPreview')?.innerText || '0.00 units',
-                alertBadgeHtml: document.getElementById('stockzAuditAlertStatusBadge')?.outerHTML || ''
-            },
+            planning: ccBuildPlanningPayload(),
             gridHtml: document.getElementById('stockzAuditBalancesGrid')?.innerHTML || ''
         };
         
@@ -2728,6 +2763,16 @@ window.switchStockzAuditTab = function(btn) {
     }
 };
 
+/** Escapes stored text for the history list template (text and quoted attribute values). */
+function ccEscapeHistoryText(value) {
+    return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 window.refreshStockzAuditHistory = async function() {
     const historyContainer = document.getElementById('stockzAuditHistoryContent');
     if (!historyContainer) return;
@@ -2797,19 +2842,24 @@ window.refreshStockzAuditHistory = async function() {
             const valImpact = parseFloat(row.valuation_impact) || 0;
             const valColor = valImpact >= 0 ? '#10b981' : '#ef4444';
             const valSign = valImpact >= 0 ? '+' : '';
-            
+            const safeName = ccEscapeHistoryText(displayName);
+            const safeReason = ccEscapeHistoryText(row.reason_code);
+            const safeOperator = ccEscapeHistoryText(row.operator_email);
+            const safeNotes = ccEscapeHistoryText(row.notes);
+
+            // Row hover highlight comes from the .stockz-audit-details:hover CSS rule in index.html.
             h += `
             <details class="stockz-audit-details" style="background:rgba(255,255,255,0.02); border:1px solid var(--border-color); border-radius:6px; margin-bottom:6px; overflow:hidden; backdrop-filter:blur(4px); transition:all 0.2s; flex-shrink:0;">
-                <summary style="padding:8px 12px; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; user-select:none; outline:none;" onmouseover="this.parentElement.style.borderColor='#0ea5e9'; this.parentElement.style.background='rgba(255,255,255,0.04)';" onmouseout="this.parentElement.style.borderColor='var(--border-color)'; this.parentElement.style.background='rgba(255,255,255,0.02)';">
+                <summary style="padding:8px 12px; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; user-select:none; outline:none;">
                     <!-- Left: Name and type with ellipsis to prevent vertical wrap layout explosion -->
                     <div style="display:flex; align-items:center; gap:8px; overflow:hidden; min-width:0; flex:1;">
                         <span style="color:var(--text-muted); font-size:9px; transition:transform 0.2s; display:inline-block;" class="details-arrow">▶</span>
-                        <span style="font-weight:800; color:var(--text-heading); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${displayName}">${displayName}</span>
+                        <span style="font-weight:800; color:var(--text-heading); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeName}">${safeName}</span>
                         <span style="font-size:9px; color:var(--text-muted); font-family:monospace; background:rgba(0,0,0,0.3); padding:1px 4px; border-radius:3px; border:1px solid rgba(255,255,255,0.05); flex-shrink:0;">${isRecipe ? 'FG' : 'Raw'}</span>
                     </div>
                     <!-- Right: Reason tag, Delta badge, and Valuation impact -->
                     <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-                        <span style="color:#0ea5e9; font-weight:800; font-size:9px; background:rgba(14,165,233,0.1); padding:2px 6px; border-radius:4px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${row.reason_code}">${row.reason_code}</span>
+                        <span style="color:#0ea5e9; font-weight:800; font-size:9px; background:rgba(14,165,233,0.1); padding:2px 6px; border-radius:4px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeReason}">${safeReason}</span>
                         <span style="background:${deltaBadgeColor}15; color:${deltaBadgeColor}; border:1px solid ${deltaBadgeColor}40; border-radius:4px; font-size:10px; font-weight:900; padding:1px 6px; font-family:monospace; min-width:40px; text-align:center;">${deltaSign}${deltaVal.toFixed(2).replace(/\.?0+$/,'')}</span>
                         <span style="color:${valColor}; font-size:10px; font-weight:900; font-family:monospace; min-width:65px; text-align:right;">${valSign}$${Math.abs(valImpact).toFixed(2)}</span>
                     </div>
@@ -2819,7 +2869,7 @@ window.refreshStockzAuditHistory = async function() {
                 <div style="padding:10px 12px 12px 30px; border-top:1px solid rgba(255,255,255,0.03); background:rgba(0,0,0,0.15); display:flex; flex-direction:column; gap:6px; font-size:11px; color:var(--text-main);">
                     <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap;">
                         <div>
-                            <span style="color:var(--text-muted);">Operator:</span> <strong style="color:var(--text-heading);">${row.operator_email}</strong>
+                            <span style="color:var(--text-muted);">Operator:</span> <strong style="color:var(--text-heading);">${safeOperator}</strong>
                         </div>
                         <div>
                             <span style="color:var(--text-muted);">Date & Time:</span> <span style="font-family:monospace; color:var(--text-heading);">${dateStr}</span>
@@ -2838,7 +2888,7 @@ window.refreshStockzAuditHistory = async function() {
                     </div>
                     ${row.notes ? `
                     <div style="background:rgba(14,165,233,0.05); border-left:3px solid #0ea5e9; padding:6px 10px; border-radius:0 4px 4px 0; font-style:italic; color:var(--text-heading); margin-top:4px; font-size:11px;">
-                        "${row.notes}"
+                        "${safeNotes}"
                     </div>` : ''}
                 </div>
             </details>`;
@@ -2999,10 +3049,10 @@ window.updateStockzAuditROPSimulator = function() {
     const badge = document.getElementById('stockzAuditAlertStatusBadge');
     if (badge) {
         if (expected <= target) {
-            badge.innerText = "🚨 REORDER ALERT";
+            badge.textContent = "🚨 REORDER ALERT";
             badge.style.background = "#ef4444";
         } else {
-            badge.innerText = "✅ Stock Healthy";
+            badge.textContent = "✅ Stock Healthy";
             badge.style.background = "#10b981";
         }
     }

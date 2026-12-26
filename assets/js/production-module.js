@@ -73,7 +73,7 @@ window.generateEditableSOPRow = function(s, idx, prodId = 'unknown', sopType = '
     let attachmentHtml = '';
     attachments.forEach((m, i) => {
         let _n = i + 1;
-        let u = (m.url||'').replace(/"/g,'"').replace(/'/g,"\\'"); 
+        const u = escapeSopAttr(m.url || '');
         attachmentHtml += `
             <div class="media-row media-row-dynamic" style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
                 <select class="m-type" style="border:1px solid var(--border-input); background:var(--bg-input); color:var(--text-main); padding:4px; border-radius:4px;">
