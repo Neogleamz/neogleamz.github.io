@@ -10,9 +10,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800;900&display=swap" rel="stylesheet">
     
     <!-- Supabase JS SDK & Html5Qrcode CDNs -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <!-- Pinned to the same exact versions and integrity hashes the Hub loads (index.html) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.0" integrity="sha384-DjOvX/sJLsmbMrw4wTvf6l3kiGBjdxyOO6X2MTFwOOXGkjN/mE08BoDzrpaaIjil" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
+    <!-- One-time pairing helpers (window.PairingEngine), shared with the Hub -->
+    <script src="../assets/js/pairing-engine.js"></script>
 
     <style>
         :root {
@@ -847,8 +850,11 @@
 
         let supabaseClient = null;
         let syncChannel = null;
-        let sessionId = null;
-        let hasSession = false;
+        let pairingId = null;       // one-time id from the QR link's fragment
+        let deviceNonce = null;     // per-tab device nonce (sessionStorage)
+        let hasSession = false;     // true once the PC answered PAIRING_ACK for this device
+        let pairingRefused = false;
+        let handshakeInterval = null;
         let isDesktopActive = false;
         let activePreviewMode = 'phone'; // phone | pc | both
         
@@ -920,13 +926,54 @@
             }
         }
 
-        // Initialize Supabase & Sync Connection
+        // Per-tab device nonce: kept in sessionStorage so a reload reconnects as the same device.
+        const DEVICE_NONCE_KEY = 'sk8lytz_cc_scanner_device_nonce';
+        function getDeviceNonce() {
+            let nonce = null;
+            try { nonce = sessionStorage.getItem(DEVICE_NONCE_KEY); } catch (e) { nonce = null; }
+            if (!window.PairingEngine.isValidDeviceNonce(nonce)) {
+                nonce = window.PairingEngine.generateDeviceNonce(window.crypto); // throws without a secure random source
+                try { sessionStorage.setItem(DEVICE_NONCE_KEY, nonce); } catch (e) { /* memory only for this page load */ }
+            }
+            return nonce;
+        }
+
+        // Every message this page sends carries its device nonce; the PC ignores anything else.
+        function attachDeviceNonce(channel, nonce) {
+            const rawSend = channel.send.bind(channel);
+            channel.send = (message) => {
+                if (message && typeof message === 'object') {
+                    const payload = (message.payload && typeof message.payload === 'object') ? message.payload : {};
+                    message = Object.assign({}, message, { payload: Object.assign({}, payload, { deviceNonce: nonce }) });
+                }
+                return rawSend(message);
+            };
+        }
+
+        function refusalText(reason) {
+            if (reason === 'claimed_by_other') return 'Another device is already linked. Scan the new QR code on your PC.';
+            if (reason === 'expired') return 'This code has expired. Scan the new QR code on your PC.';
+            return 'Scan the new QR code on your PC.';
+        }
+
+        // Initialize Supabase & Sync Connection (one-time pairing from the QR link's fragment)
         function initSyncBridge() {
-            const params = new URLSearchParams(window.location.search);
-            sessionId = params.get('session');
-            
-            if (!sessionId) {
-                updateStatus('error', 'Session Missing', 'Invalid session URL. Please scan the QR code again.');
+            if (!window.PairingEngine) {
+                updateStatus('error', 'Pairing Unavailable', 'The pairing helper did not load. Reload this page.');
+                return;
+            }
+            const PE = window.PairingEngine;
+            pairingId = PE.parsePairingIdFromHash(window.location.hash);
+
+            if (!pairingId) {
+                updateStatus('error', 'Pairing Code Missing', 'Invalid pairing link. Scan the QR code on your PC again.');
+                return;
+            }
+
+            try {
+                deviceNonce = getDeviceNonce();
+            } catch (err) {
+                updateStatus('error', 'Secure Pairing Unavailable', 'This browser cannot create a secure pairing code. Use an up-to-date browser.');
                 return;
             }
 
@@ -934,60 +981,49 @@
                 if (typeof window.supabase === 'undefined') {
                     throw new Error('Supabase SDK missing.');
                 }
-                
+
                 supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-                const channelName = `neogleamz-cc-sync-${sessionId}`;
-                
-                updateStatus('loading', 'Building sync bridge...', 'Securing connection channel...');
-                
+                const channelName = `neogleamz-cc-sync-${pairingId}`;
+
+                updateStatus('loading', 'Connecting...', 'Opening the pairing channel...');
+
                 syncChannel = supabaseClient.channel(channelName);
+                attachDeviceNonce(syncChannel, deviceNonce);
 
-                // Listen for desktop auth session handshake
-                syncChannel.on('broadcast', { event: 'SESSION_TRANSFER' }, async (envelope) => {
-                    if (hasSession) return;
-                    try {
-                        const payload = envelope.payload;
-                        if (!payload || !payload.accessToken) {
-                            return; // Silently ignore partial handshake attempts to prevent flashing errors
-                        }
-                        hasSession = true;
-                        isDesktopActive = true;
-                        
-                        if (payload.catalogCache) {
-                            window.catalogCache = payload.catalogCache;
-                            populateItemsFromCache();
-                        }
-                        if (payload.uuidMap) window.uuidMap = payload.uuidMap;
-                        
-                        await supabaseClient.auth.setSession({
-                            access_token: payload.accessToken,
-                            refresh_token: payload.refreshToken || ''
-                        });
-                        
-                        updateStatus('ready', 'Bridge Connected ✓', 'Rear camera active. Align barcode inside scanner frame.');
-                        triggerHaptic(100);
-                        
-                        const cockpit = document.getElementById('mobileCockpitCard');
-                        if (cockpit) cockpit.style.display = 'flex';
-                        
-                        startCameraEngine();
-                    } catch (err) {
-                        hasSession = false;
-                        isDesktopActive = false;
-                        updateStatus('error', 'Handshake Failed', err.message);
-                    }
-                });
-
-                // Listen for desktop shutter wake up
-                syncChannel.on('broadcast', { event: 'LAUNCH_MOBILE_SCANNER' }, () => {
+                // PAIRING_ACK for this device is the go signal: start the camera and cockpit.
+                syncChannel.on('broadcast', { event: PE.MESSAGES.PAIRING_ACK }, (envelope) => {
+                    const payload = envelope ? envelope.payload : null;
+                    if (!payload || payload.deviceNonce !== deviceNonce || pairingRefused || hasSession) return;
+                    hasSession = true;
                     isDesktopActive = true;
-                    updateStatus('ready', 'Bridge Connected ✓', 'Scanner active. Align barcode inside frame.');
-                    triggerHaptic([120, 60, 120]);
-                    
+                    if (handshakeInterval) {
+                        clearInterval(handshakeInterval);
+                        handshakeInterval = null;
+                    }
+
+                    updateStatus('ready', 'Bridge Connected ✓', 'Rear camera active. Align barcode inside scanner frame.');
+                    triggerHaptic(100);
+
                     const cockpit = document.getElementById('mobileCockpitCard');
                     if (cockpit) cockpit.style.display = 'flex';
-                    
+
                     startCameraEngine();
+                });
+
+                // PAIRING_REFUSED for this device: show why and leave the channel.
+                syncChannel.on('broadcast', { event: PE.MESSAGES.PAIRING_REFUSED }, (envelope) => {
+                    const payload = envelope ? envelope.payload : null;
+                    if (!payload || payload.deviceNonce !== deviceNonce || hasSession || pairingRefused) return;
+                    pairingRefused = true;
+                    isDesktopActive = false;
+                    if (handshakeInterval) {
+                        clearInterval(handshakeInterval);
+                        handshakeInterval = null;
+                    }
+                    updateStatus('error', 'Pairing code already used or expired', refusalText(payload.reason));
+                    const refusedChannel = syncChannel;
+                    syncChannel = null;
+                    try { supabaseClient.removeChannel(refusedChannel); } catch (e) { /* already gone */ }
                 });
 
                 // Listen for version mismatch and reload request
@@ -1165,29 +1201,32 @@
                 });
                 
                 syncChannel.subscribe((status) => {
-                    if (status === 'SUBSCRIBED') {
-                        updateStatus('loading', 'Handshaking...', 'Establishing secure authorization transfer...');
-                        
-                        // Handshake ping loop
+                    if (status === 'SUBSCRIBED' && !hasSession && !pairingRefused) {
+                        updateStatus('loading', 'Securing handshake...', 'Waiting for PC to confirm this device...');
+
+                        // Handshake ping loop: each ping carries this tab's device nonce
                         let attempts = 0;
-                        const handshakeInterval = setInterval(() => {
-                            if (hasSession) {
+                        if (handshakeInterval) clearInterval(handshakeInterval);
+                        handshakeInterval = setInterval(() => {
+                            if (hasSession || pairingRefused || !syncChannel) {
                                 clearInterval(handshakeInterval);
+                                handshakeInterval = null;
                                 return;
                             }
-                            
+
                             attempts++;
                             if (attempts > 15) {
                                 clearInterval(handshakeInterval);
+                                handshakeInterval = null;
                                 updateStatus('error', 'Connection Timeout', 'Open the Cycle Count modal on PC and scan QR code again.');
                                 return;
                             }
-                            
+
                             syncChannel.send({
                                 type: 'broadcast',
                                 event: 'MOBILE_CONNECT',
-                                payload: { timestamp: Date.now() }
-                            });
+                                payload: { deviceNonce: deviceNonce, timestamp: Date.now() }
+                            }).catch(() => {});
                         }, 1500);
                     }
                 });

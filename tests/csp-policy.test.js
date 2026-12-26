@@ -315,11 +315,11 @@ describe('directive justification guards', () => {
 // classic file in a pinned order, and the CSP tag comes before the first script.
 // Plan: docs/plans/chore-backend-security-hardening-pass4.md (Step 1).
 // ---------------------------------------------------------------------------------------------------
-const EXPECTED_SCRIPT_TOTAL = 39; // 13 CDN + 26 local
+const EXPECTED_SCRIPT_TOTAL = 40; // 13 CDN + 27 local
 const EXPECTED_CDN_COUNT = 13;
 const EXPECTED_LOCAL_ORDER = [
     'system-version', 'system-event-delegator', 'system-theme-boot', 'system-app-core',
-    'neogleamz-engine', 'kpi-reports-module', 'profit-forensicz-module', 'system-realtime-sync',
+    'neogleamz-engine', 'pairing-engine', 'kpi-reports-module', 'profit-forensicz-module', 'system-realtime-sync',
     'system-tools-module', 'bom-module', 'inventory-module', 'packerz-module', 'production-module',
     'sales-module', 'analytics-module', 'ceo-module', 'task-engine', 'print-module', 'scraper-module',
     'socialz-module', 'tipz-module', 'barcodz-module', 'label-designer', 'labelz-module',
@@ -398,7 +398,7 @@ describe('script placement (Batch 4)', () => {
     const LOCAL = TAGS.filter((t) => isLocalSrc(t.src));
     const CDN = TAGS.filter((t) => t.src && !isLocalSrc(t.src));
 
-    test('index.html holds no inline <script> blocks; 39 script tags (13 CDN + 26 local)', () => {
+    test('index.html holds no inline <script> blocks; 40 script tags (13 CDN + 27 local)', () => {
         expect(checkNoInlineScripts(INDEX_HTML)).toEqual([]);
         expect(TAGS).toHaveLength(EXPECTED_SCRIPT_TOTAL);
         expect(CDN).toHaveLength(EXPECTED_CDN_COUNT);

@@ -269,8 +269,7 @@
             
             document.getElementById('loginUI').style.display = 'none';
             document.getElementById('appUI').style.display = 'flex';
-            if (typeof window.initializeCameraSyncChannel === 'function') window.initializeCameraSyncChannel();
-            
+
             // Restore login form in background in case of subsequent logout
             if (formArea) formArea.style.display = 'block';
             if (progressArea) progressArea.style.display = 'none';
@@ -874,6 +873,7 @@
         sysLog(`Loaded NEXUZ Console: ${paneId}`);
         if(paneId === 'salez' && typeof renderAliasManager === 'function') renderAliasManager();
         if(paneId === 'salez' && typeof window.fetchWebhookLogs === 'function') window.fetchWebhookLogs({ silent: true });
+        if(paneId === 'brainz' && typeof window.fetchSqlBackups === 'function') window.fetchSqlBackups();
     }
 
     // --- SKU ALIAS MANAGER Logic ---
