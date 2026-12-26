@@ -529,6 +529,12 @@ window.isActiveSopLiveEditing = false;
  * @param {boolean} [isEditMode=false] - Whether to launch directly in Edit Mode.
  * @returns {Promise<void>} Resolves when the active SOP modal has been loaded and rendered.
  */
+// Marker values ([IMG:], [PDF:], [VID:], [BARCODE:], [QR:], [CAMERA]) come from stored text that was already
+// sanitized (so & < > are entity-encoded, but quotes are not): quote-escape them before they go into an attribute.
+function packerzMarkerAttr(v) {
+    return String(v == null ? '' : v).replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', rowId = null) {
     window.currentActiveSopOrderId = orderId;
     window.currentActiveSopRowId = rowId;
@@ -704,7 +710,7 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
             h += `
             <div style="background:var(--bg-panel); border:1px solid var(--border-color); border-radius:12px; padding:20px; box-shadow:0 4px 10px rgba(0,0,0,0.1);">
                 <div style="font-size:11px; font-weight:900; color:#F59E0B; margin-bottom:10px; letter-spacing:1px;">PROCEDURE STEP ${idx+1}</div>
-                <div class="sop-text-rich" style="font-size:15px; line-height:1.5;">${s.text || ''}</div>
+                <div class="sop-text-rich" style="font-size:15px; line-height:1.5;">${window.safeStoredHTML(s.text)}</div>
                 ${mediaHtml ? `<div style="margin-top:15px; padding-top:15px; border-top:1px dashed var(--border-color); display:flex; gap:15px; flex-wrap:wrap;">${mediaHtml}</div>` : ''}
             </div>`;
         });
@@ -748,34 +754,34 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
             }
 
             function parseInlineMedia(text) {
-                text = text.replace(/\[PDF:(https?:\/\/[^\]]+)\]/gi, (_, url) => {
-                    const safe = url.replace(/'/g, "\\'");
+                text = text.replace(/\[PDF:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => {
+                    const safe = packerzMarkerAttr(url);
                     return `<button type="button" data-app-click="openWindowBlank" data-url="${safe}" style="background:#ef4444; color:white; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; cursor:pointer;" class="packerz-btn-hover">📄 View PDF</button>`;
                 });
-                text = text.replace(/\[VID:(https?:\/\/[^\]]+)\]/gi, (_, url) => {
-                    const safe = url.replace(/'/g, "\\'");
+                text = text.replace(/\[VID:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => {
+                    const safe = packerzMarkerAttr(url);
                     return `<button type="button" data-app-click="openMediaContext" data-type="vid" data-url="${safe}" style="background:#0ea5e9; color:white; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; cursor:pointer;" class="packerz-btn-hover">🎥 Play Video</button>`;
                 });
-                text = text.replace(/\[IMG:(https?:\/\/[^\]]+)\]/gi, (_, url) => {
-                    const safe = url.replace(/'/g, "\\'");
+                text = text.replace(/\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]/gi, (_, url) => {
+                    const safe = packerzMarkerAttr(url);
                     if(url.toLowerCase().endsWith('.pdf')) {
                        return `<button type="button" data-app-click="openWindowBlank" data-url="${safe}" style="background:#ef4444; color:white; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; cursor:pointer;" class="packerz-btn-hover">📄 View PDF</button>`;
                     }
                     if(url.toLowerCase().endsWith('.mp4') || url.toLowerCase().endsWith('.webm')) {
                        return `<button type="button" data-app-click="openMediaContext" data-type="vid" data-url="${safe}" style="background:#0ea5e9; color:white; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; cursor:pointer;" class="packerz-btn-hover">🎥 Play Video</button>`;
                     }
-                    return `<img src="${url}" loading="lazy" style="max-height:100px; max-width:100%; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; margin:4px 2px; display:inline-block; vertical-align:middle;" data-app-click="openMediaContext" data-type="img" data-url="${safe}">`;
+                    return `<img src="${safe}" loading="lazy" style="max-height:100px; max-width:100%; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; margin:4px 2px; display:inline-block; vertical-align:middle;" data-app-click="openMediaContext" data-type="img" data-url="${safe}">`;
                 });
                 text = text.replace(/\[SCAN:([^\]]+)\]/gi, (_, val) => {
                     return `<span style="background:rgba(14,165,233,0.15); border:1px solid #0ea5e9; color:#0ea5e9; padding:2px 8px; border-radius:12px; font-size:10px; font-weight:800; white-space:nowrap; margin:0 4px; vertical-align:middle;">📷 SCAN: ${val.trim()}</span>`;
                 });
                 text = text.replace(/\[BARCODE:([^\]]+)\]/gi, (_, val) => {
                     const id = `sop-bc-live-${Math.random().toString(36).slice(2,8)}`;
-                    return `<svg id="${id}" data-value="${val.trim()}" class="sop-barcode-svg" style="max-width:150px; background:white; padding:4px; border-radius:4px; display:inline-block; vertical-align:middle; margin:0 4px;"></svg>`;
+                    return `<svg id="${id}" data-value="${packerzMarkerAttr(val.trim())}" class="sop-barcode-svg" style="max-width:150px; background:white; padding:4px; border-radius:4px; display:inline-block; vertical-align:middle; margin:0 4px;"></svg>`;
                 });
                 text = text.replace(/\[QR:([^\]]+)\]/gi, (_, val) => {
                     const id = `sop-qr-live-${Math.random().toString(36).slice(2,8)}`;
-                    return `<canvas id="${id}" data-value="${val.trim()}" class="sop-qr-canvas" style="border-radius:4px; display:inline-block; vertical-align:middle; margin:0 4px; width:45px!important; height:45px!important;"></canvas>`;
+                    return `<canvas id="${id}" data-value="${packerzMarkerAttr(val.trim())}" class="sop-qr-canvas" style="border-radius:4px; display:inline-block; vertical-align:middle; margin:0 4px; width:45px!important; height:45px!important;"></canvas>`;
                 });
                 return text;
             }
@@ -800,19 +806,19 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
                     let scanBtnOpacity = scanConfirmed ? 'opacity:0.5; cursor:not-allowed;' : '';
                     
                     html += `
-                        <div id="scanrow-${rowId}" class="packerz-scan-row" data-expected="${expected}" data-confirmed="${scanConfirmedAttr}"
+                        <div id="scanrow-${rowId}" class="packerz-scan-row" data-expected="${packerzMarkerAttr(expected)}" data-confirmed="${scanConfirmedAttr}"
                              style="background:var(--bg-panel); border:1px solid ${scanConfirmed ? '#10b981' : 'var(--border-color)'}; border-radius:8px; padding:10px 12px; transition:border-color 0.3s;">
                             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
                                 <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;">
                                     <canvas id="scan-qr-${rowId}" width="56" height="56" style="border-radius:4px; flex-shrink:0;"></canvas>
                                     <div style="min-width:0;">
-                                        <div style="font-size:12px; font-weight:900; color:var(--text-heading); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">📦 ${safeItem}</div>
+                                        <div style="font-size:12px; font-weight:900; color:var(--text-heading); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">📦 ${window.safeStoredHTML(itemName)}</div>
                                         <div style="font-size:10px; font-family:monospace; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${expected}</div>
                                     </div>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
                                     <span id="scan-status-${rowId}" style="font-size:11px; color:${scanStatusColor}; font-weight:700;">${scanStatusText}</span>
-                                    <button id="scan-btn-${rowId}" data-app-click="openScanner" data-expected="${expected}" data-rowid="${rowId}" data-item="${safeItem}" ${scanBtnDisabled} style="padding:6px 10px; background:#0ea5e9; color:white; border:none; border-radius:6px; font-weight:800; font-size:11px; cursor:pointer; white-space:nowrap; ${scanBtnOpacity}">📷 SCAN</button>
+                                    <button id="scan-btn-${rowId}" data-app-click="openScanner" data-expected="${packerzMarkerAttr(expected)}" data-rowid="${rowId}" data-item="${safeItem}" ${scanBtnDisabled} style="padding:6px 10px; background:#0ea5e9; color:white; border:none; border-radius:6px; font-weight:800; font-size:11px; cursor:pointer; white-space:nowrap; ${scanBtnOpacity}">📷 SCAN</button>
                                 </div>
                             </div>
                         </div>`;
@@ -832,17 +838,17 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
                     }
                     html += `
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; margin-bottom:2px; padding:4px 8px; background:var(--bg-panel); border:1px solid var(--border-color); border-radius:4px;">
-                            <label style="font-size:10px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${label}</label>
+                            <label style="font-size:10px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${window.safeStoredHTML(label)}</label>
                             <input type="text" class="packerz-qa-input" data-label="${safeLabel}" ${valAttr} ${disabledAttr} placeholder="..." style="flex:1; padding:4px; border-radius:4px; background:var(--bg-input); border:1px solid var(--border-color); color:#fff; font-family:monospace; font-size:11px;" data-app-keyup="sopSignoffCheck">
                         </div>
                     `;
                 } else if (q.startsWith('# ')) {
-                    let content = parseInlineMedia(parseInputs(q.substring(2).trim()));
+                    let content = parseInlineMedia(parseInputs(window.safeStoredHTML(q.substring(2).trim())));
                     html += `<div style="font-size:13px; font-weight:900; color:#10b981; margin-top:8px; border-bottom:1px solid rgba(16,185,129,0.3); padding-bottom:2px; margin-bottom:4px; display:flex; align-items:center; flex-wrap:wrap;">${content}</div>`;
                 } else if (q.startsWith('> ')) {
                     let subQ = q.substring(2).trim();
                     let safeSubQ = subQ.replace(/"/g, '&quot;');
-                    let content = parseInlineMedia(parseInputs(subQ));
+                    let content = parseInlineMedia(parseInputs(window.safeStoredHTML(subQ)));
                     let checkedAttr = '';
                     let disabledAttr = '';
                     if (isCleared) {
@@ -861,7 +867,7 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
                 } else {
                     if(q.startsWith('- ')) q = q.substring(2).trim();
                     let safeQ = q.replace(/"/g, '&quot;');
-                    let content = parseInlineMedia(parseInputs(q));
+                    let content = parseInlineMedia(parseInputs(window.safeStoredHTML(q)));
                     let checkedAttr = '';
                     let disabledAttr = '';
                     if (isCleared) {
@@ -989,7 +995,7 @@ h3 { margin: 0 0 10px 0; font-size: 16px; color: #555; }
             } else {
                 html += `<div class="header" style="color:#F59E0B; border-left-color:#F59E0B;">MANDATORY QA CHECKS</div>`;
                 qaChecks.forEach((qa, idx) => {
-                    let parsedHTML = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(qa, idx) : qa;
+                    let parsedHTML = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(qa, idx) : window.safeStoredHTML(qa);
                     if (qa.startsWith('# ')) {
                         html += `<div class="step-content" style="margin-top:15px; margin-bottom:10px;">${parsedHTML}</div>`;
                     } else {
@@ -1014,7 +1020,7 @@ h3 { margin: 0 0 10px 0; font-size: 16px; color: #555; }
                 steps.forEach((s) => {
                     html += `<div style="margin-bottom:25px; padding-bottom:15px; border-bottom:1px dashed #ccc;">
                                 <strong style="color:#F59E0B; font-size:16px; display:block; margin-bottom:10px;">Pack Step ${stepCounter++}</strong>
-                                <div style="font-size:15px; line-height:1.6; white-space:pre-wrap;">${typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(s.text || '', -1) : s.text || ''}</div>
+                                <div style="font-size:15px; line-height:1.6; white-space:pre-wrap;">${typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(s.text || '', -1) : window.safeStoredHTML(s.text)}</div>
                              </div>`;
                 });
                 
@@ -1950,7 +1956,7 @@ function insertSOPToken(token) {
     }
 
     if (window.activeSOPTextAreaId === 'richText') {
-        const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]]+)\]/i);
+        const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]/i);
         if (urlMatch) {
             // URL guard: validate first; fail closed if the guard helper is missing.
             const safeUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(urlMatch[1]) : null;
@@ -2005,7 +2011,7 @@ function insertSOPToken(token) {
     }
 
     if (window.activeSOPTextAreaId === 'attachment') {
-        const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]]+)\]/i);
+        const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]\s"'<>`]+)\]/i);
         if (urlMatch) {
             const url = urlMatch[1];
             if (window.activeAttachmentInput) {
@@ -2436,14 +2442,14 @@ function renderSOPAuditLogRows(rows) {
                           checks.map(c => `
                             <div style="display:flex; align-items:flex-start; flex-wrap:wrap; gap:8px; font-size:12px; font-weight:700; color:var(--text-heading); padding:4px 8px; margin-bottom:4px; border:1px solid ${c.valid ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'}; border-radius:4px; background:var(--bg-panel);">
                                 <span style="font-size:14px; line-height:1; flex-shrink:0;">${c.valid ? '✅' : '❌'}</span>
-                                <span style="display:flex; align-items:flex-start; flex-wrap:wrap; flex:1; margin-top:1px; color:${c.valid ? '#10b981' : '#ef4444'};">${c.text || ''}</span>
+                                <span style="display:flex; align-items:flex-start; flex-wrap:wrap; flex:1; margin-top:1px; color:${c.valid ? '#10b981' : '#ef4444'};">${window.safeStoredHTML(c.text)}</span>
                             </div>
                           `).join('')}
                         ${inputs.length > 0 ? `<div style="font-size:11px; font-weight:900; color:#F59E0B; letter-spacing:1px; margin:10px 0 6px;">INPUT VALUES</div>
                         ${inputs.map(inp => `
                             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px; padding:4px 8px; background:var(--bg-panel); border:1px solid var(--border-color); border-radius:4px;">
-                                <label style="font-size:10px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${inp.text}</label>
-                                <input type="text" disabled value="${inp.value || ''}" style="flex:1; padding:4px; border-radius:4px; background:var(--bg-input); border:1px solid var(--border-color); color:#10b981; font-family:monospace; font-size:11px;">
+                                <label style="font-size:10px; font-weight:900; color:#F59E0B; text-transform:uppercase; flex-shrink:0;">${window.safeStoredHTML(inp.text)}</label>
+                                <input type="text" disabled value="${String(inp.value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" style="flex:1; padding:4px; border-radius:4px; background:var(--bg-input); border:1px solid var(--border-color); color:#10b981; font-family:monospace; font-size:11px;">
                             </div>
                         `).join('')}` : ''}
                     </div>
@@ -2503,7 +2509,7 @@ function formatSOPSnapshotPreview(snapshot) {
         const steps = snapshot.steps || [];
         const qa    = snapshot.qaChecks || [];
         let out = '';
-        if (qa.length) out += qa.map(l => `<div style="color:#10b981;">${l}</div>`).join('');
+        if (qa.length) out += qa.map(l => `<div style="color:#10b981;">${window.safeStoredHTML(l)}</div>`).join('');
         if (steps.length) out += `<div style="margin-top:6px; color:#0ea5e9;">${steps.length} packing step(s) recorded.</div>`;
         return out || '<span style="color:var(--text-muted);">Empty SOP snapshot.</span>';
     } catch(e) { return `<span style="color:#ef4444;">Parse error: ${e.message}</span>`; }

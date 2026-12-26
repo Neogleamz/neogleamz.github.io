@@ -1,5 +1,14 @@
     let currentTipzData = [];
     let currentNewTipPriority = 'Medium';
+
+    // Stored suggestions are database rich text: they go through the strict stored-text sanitizer before
+    // they are embedded. If that engine helper is missing, the text is shown escaped (fail closed, never raw).
+    function tipzStoredHTML(html) {
+        if (typeof window.safeStoredHTML === 'function') return window.safeStoredHTML(html);
+        const div = document.createElement('div');
+        div.textContent = (html === null || html === undefined) ? '' : String(html);
+        return div.innerHTML;
+    }
     
     function setNewTipPriority(prio) {
         currentNewTipPriority = prio;
@@ -93,7 +102,7 @@
                     </div>
                     
                     <div class="sop-text-container" style="border:1px solid transparent; border-radius:4px; transition:0.2s;">
-                        <div id="tip_editor_${t.id}" class="sop-text-rich" contenteditable="true" data-id="${t.id}" data-blur="blur_saveTipzInline" data-focus="focus_tipzEditorHighlight" style="font-size:14px; color:var(--text-main); line-height:1.4; outline:none; min-height:22px; padding:2px 4px;">${t.suggestion}</div>
+                        <div id="tip_editor_${t.id}" class="sop-text-rich" contenteditable="true" data-id="${t.id}" data-blur="blur_saveTipzInline" data-focus="focus_tipzEditorHighlight" style="font-size:14px; color:var(--text-main); line-height:1.4; outline:none; min-height:22px; padding:2px 4px;">${tipzStoredHTML(t.suggestion)}</div>
                     </div>
                 </div>`;
             });
@@ -173,7 +182,7 @@
         // Prevent empty save
         if (!editor.textContent.trim() && !newHtml.includes('<img')) {
             alert("Tip cannot be empty. Deleting instead?");
-            editor.innerHTML = window.safeHTML(originalText);
+            editor.innerHTML = window.safeHTML(tipzStoredHTML(originalText));
             return;
         }
         

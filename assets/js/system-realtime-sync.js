@@ -168,6 +168,318 @@
         }
     };
 
+    // ==========================================
+    // SELECTED WORK ORDER MERGE (pure, no DOM, injected clock)
+    // ==========================================
+    // Rule: pending local changes win until their echo arrives; everything else comes from the server.
+    // The step block (`wip_state`) is a plain object of named keys (step checkboxes, timer fields, scrap draft,
+    // QA sign-off, ...). A save the user made here is recorded as a "pending note" per top-level key, and a few
+    // top-level order fields (`status`, `started_at`, `completed_at`) are tracked the same way (scope 'field').
+    // Plan: docs/plans/fix-hub-followups.md ("Item 1 design").
+    const SETTLED_GRACE_MS = 15000;   // a settled note whose echo never came is dropped after this long
+    const UNSETTLED_MAX_MS = 60000;   // a note whose save never reported back is dropped after this long
+    NeoRealtimeSync.SETTLED_GRACE_MS = SETTLED_GRACE_MS;
+    NeoRealtimeSync.UNSETTLED_MAX_MS = UNSETTLED_MAX_MS;
+
+    const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const clockOr = (now) => (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+
+    // Deep copy of JSON-shaped data (plain objects, arrays, primitives).
+    const cloneValue = (v) => {
+        if (Array.isArray(v)) return v.map(cloneValue);
+        if (isPlainObj(v)) {
+            const out = {};
+            Object.keys(v).forEach(k => { out[k] = cloneValue(v[k]); });
+            return out;
+        }
+        return v;
+    };
+
+    /**
+     * Deep equality for JSON-shaped values. Objects compare regardless of key order (keys holding `undefined`
+     * count as absent); arrays are order-sensitive; null and undefined are different; 1 and '1' are different.
+     * @param {*} a
+     * @param {*} b
+     * @returns {boolean}
+     */
+    const sameValue = function(a, b) {
+        if (a === b) return true;
+        if (typeof a === 'number' && typeof b === 'number') return a !== a && b !== b; // NaN equals NaN
+        if (Array.isArray(a) || Array.isArray(b)) {
+            if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+            return a.every((v, i) => sameValue(v, b[i]));
+        }
+        if (isPlainObj(a) && isPlainObj(b)) {
+            const ka = Object.keys(a).filter(k => a[k] !== undefined);
+            const kb = Object.keys(b).filter(k => b[k] !== undefined);
+            if (ka.length !== kb.length) return false;
+            return ka.every(k => hasOwn(b, k) && sameValue(a[k], b[k]));
+        }
+        return false;
+    };
+    NeoRealtimeSync.sameValue = sameValue;
+
+    // Reads a step block that may be an object, a JSON string (older rows), null or missing.
+    // -> { ok, empty, block }: `block` is always a fresh plain object when ok; ok=false means unreadable.
+    const parseBlock = (v) => {
+        if (v === null || v === undefined || v === '') return { ok: true, empty: true, block: {} };
+        let val = v;
+        if (typeof v === 'string') {
+            try { val = JSON.parse(v); } catch (_e) { return { ok: false, empty: false, block: {} }; }
+        }
+        if (val === null) return { ok: true, empty: true, block: {} };
+        if (!isPlainObj(val)) return { ok: false, empty: false, block: {} };
+        return { ok: true, empty: false, block: cloneValue(val) };
+    };
+
+    /**
+     * Top-level keys whose value differs between two step blocks (added, removed or changed).
+     * Non-object inputs give an empty list.
+     * @param {Object} before
+     * @param {Object} after
+     * @returns {string[]}
+     */
+    NeoRealtimeSync.diffKeys = function(before, after) {
+        if (!isPlainObj(before) || !isPlainObj(after)) return [];
+        const keys = Object.keys(before);
+        Object.keys(after).forEach(k => { if (!keys.includes(k)) keys.push(k); });
+        return keys.filter(k => !sameValue(before[k], after[k]));
+    };
+
+    /**
+     * Returns a NEW step block: the fresh block with only the given keys set (a key whose change value is
+     * `undefined` is removed). Neither input is mutated. A null/missing fresh block gives just the changes;
+     * a fresh block stored as a JSON string is parsed first.
+     * @param {Object|string|null} freshBlock
+     * @param {Object} changes - key -> new value
+     * @returns {Object}
+     */
+    NeoRealtimeSync.applyKeys = function(freshBlock, changes) {
+        const parsed = parseBlock(freshBlock);
+        const out = parsed.ok ? parsed.block : {};
+        if (isPlainObj(changes)) {
+            Object.keys(changes).forEach(k => {
+                if (changes[k] === undefined) delete out[k];
+                else out[k] = cloneValue(changes[k]);
+            });
+        }
+        return out;
+    };
+
+    /**
+     * In-memory store of "pending notes": local changes that have been (or are being) saved but whose echo has
+     * not come back through the live feed yet. One note per (work order, scope, key).
+     *   - `wip`    = object of step-block key -> new value, e.g. { 'step_3_done': true, 'scrap_draft': {...} }
+     *   - `fields` = object of top-level order field name -> new value, e.g. { status: 'In Progress' }
+     * An entry is { scope: 'wip'|'field', key, value, markedAt, settledAt, inflight }:
+     *   settledAt is null until the save reports back OK; inflight counts saves of that key still running.
+     *   `value` is a deep copy (later edits to the caller's object never leak in).
+     *   Order ids are compared as strings. entries() returns copies.
+     * `keys` in settle(): { wip?: string[], fields?: string[] } (names only, no values). A plain array is
+     *   accepted as shorthand for { wip: [...] }, and the same `{wip:{...}, fields:{...}}` object given to
+     *   mark() also works (its key names are used).
+     * @returns {{mark: function, settle: function, entries: function, consume: function, clear: function}}
+     */
+    NeoRealtimeSync.createPendingStore = function() {
+        const byWo = new Map(); // String(woId) -> Map(scope:key -> entry)
+        const slotOf = (scope, key) => scope + ':' + key;
+        const names = (x) => Array.isArray(x) ? x.slice() : (isPlainObj(x) ? Object.keys(x) : []);
+        const copyOf = (e) => ({ scope: e.scope, key: e.key, value: cloneValue(e.value), markedAt: e.markedAt, settledAt: e.settledAt, inflight: e.inflight });
+        const bucket = (woId, create) => {
+            const id = String(woId);
+            let m = byWo.get(id);
+            if (!m && create) { m = new Map(); byWo.set(id, m); }
+            return m;
+        };
+        const put = (m, scope, key, value, now) => {
+            const slot = slotOf(scope, key);
+            const prev = m.get(slot);
+            const fresh = !prev || prev.inflight <= 0 || (now - prev.markedAt > UNSETTLED_MAX_MS);
+            m.set(slot, { scope, key, value: cloneValue(value), markedAt: now, settledAt: null, inflight: fresh ? 1 : prev.inflight + 1 });
+        };
+        return {
+            mark(woId, { wip, fields } = {}, now) {
+                const t = clockOr(now);
+                const m = bucket(woId, true);
+                if (isPlainObj(wip)) Object.keys(wip).forEach(k => put(m, 'wip', k, wip[k], t));
+                if (isPlainObj(fields)) Object.keys(fields).forEach(k => put(m, 'field', k, fields[k], t));
+                if (m.size === 0) byWo.delete(String(woId));
+            },
+            settle(woId, keys, ok, now) {
+                const m = bucket(woId, false);
+                if (!m) return;
+                const t = clockOr(now);
+                const spec = Array.isArray(keys) ? { wip: keys } : (isPlainObj(keys) ? keys : {});
+                const apply = (scope, list) => {
+                    list.forEach(k => {
+                        const slot = slotOf(scope, k);
+                        const e = m.get(slot);
+                        if (!e) return;
+                        e.inflight = Math.max(0, e.inflight - 1);
+                        if (e.inflight > 0) return; // a later save of the same key is still running
+                        if (ok) e.settledAt = t;
+                        else m.delete(slot);
+                    });
+                };
+                apply('wip', names(spec.wip));
+                apply('field', names(spec.fields));
+                if (m.size === 0) byWo.delete(String(woId));
+            },
+            entries(woId) {
+                const m = bucket(woId, false);
+                return m ? Array.from(m.values()).map(copyOf) : [];
+            },
+            consume(woId, remaining) {
+                const list = Array.isArray(remaining) ? remaining : [];
+                if (list.length === 0) { byWo.delete(String(woId)); return; }
+                const m = new Map();
+                list.forEach(e => {
+                    if (!e || (e.scope !== 'wip' && e.scope !== 'field')) return;
+                    m.set(slotOf(e.scope, e.key), copyOf({ ...e, inflight: Number.isFinite(e.inflight) ? e.inflight : 0 }));
+                });
+                if (m.size === 0) byWo.delete(String(woId));
+                else byWo.set(String(woId), m);
+            },
+            clear(woId) {
+                byWo.delete(String(woId));
+            }
+        };
+    };
+
+    /**
+     * Pure merge of a live-updated work order row into the selected one.
+     * Starts from the incoming row (the server is the base for every key); for each pending note:
+     * incoming value equals the note -> that is our own echo, note dropped; differs -> the local value is kept
+     * and the note stays; a note past its time limit (settled > SETTLED_GRACE_MS ago, or unsettled >
+     * UNSETTLED_MAX_MS) is dropped and the incoming value wins. Inputs are never mutated.
+     * An unreadable incoming step block keeps the local block (result.unreadable = true); an incoming row with
+     * no `wip_state` property (column omitted from the payload) also keeps the local block.
+     * @param {Object} local - the selected order (only its step block is read)
+     * @param {Object} incoming - the row from the live feed
+     * @param {Array} entries - store.entries(woId)
+     * @param {number} now - injected clock (ms)
+     * @returns {{record: Object, remaining: Array, unreadable: boolean}}
+     */
+    NeoRealtimeSync.mergeWorkOrder = function(local, incoming, entries, now) {
+        const t = clockOr(now);
+        const inc = isPlainObj(incoming) ? incoming : {};
+        const record = {};
+        Object.keys(inc).forEach(k => { if (k !== 'wip_state') record[k] = inc[k]; });
+
+        const hasBlock = hasOwn(inc, 'wip_state');
+        let block = {};
+        let unreadable = false;
+        let baseKnown = false;   // true only when the incoming block was read, so echoes can be recognised
+        let emptyBase = false;
+        if (hasBlock) {
+            const p = parseBlock(inc.wip_state);
+            if (p.ok) { block = p.block; baseKnown = true; emptyBase = p.empty; } else unreadable = true;
+        }
+        let localEmpty = false;
+        if (!baseKnown) {
+            const lp = parseBlock(isPlainObj(local) ? local.wip_state : null);
+            block = lp.ok ? lp.block : {};
+            localEmpty = lp.empty;
+        }
+
+        const remaining = [];
+        let wipApplied = false;
+        (Array.isArray(entries) ? entries : []).forEach(e => {
+            if (!e || (e.scope !== 'wip' && e.scope !== 'field') || typeof e.key !== 'string') return;
+            const expired = (e.settledAt !== null && e.settledAt !== undefined)
+                ? (t - e.settledAt > SETTLED_GRACE_MS)
+                : (t - e.markedAt > UNSETTLED_MAX_MS);
+            if (expired) return;
+            if (e.scope === 'field' && e.key === 'wip_state') return;
+            const incomingValue = e.scope === 'wip' ? block[e.key] : inc[e.key];
+            if (baseKnown && sameValue(incomingValue, e.value)) return; // our own echo: note done
+            if (e.scope === 'wip') {
+                if (e.value === undefined) delete block[e.key];
+                else block[e.key] = cloneValue(e.value);
+                wipApplied = true;
+            } else if (e.value === undefined) {
+                delete record[e.key];
+            } else {
+                record[e.key] = cloneValue(e.value);
+            }
+            remaining.push({ scope: e.scope, key: e.key, value: cloneValue(e.value), markedAt: e.markedAt, settledAt: e.settledAt, inflight: e.inflight });
+        });
+
+        if (baseKnown && emptyBase && !wipApplied) record.wip_state = inc.wip_state;      // null stays null
+        else if (!baseKnown && localEmpty && !wipApplied && !unreadable) { /* nothing on either side: leave the key out */ }
+        else record.wip_state = block;
+        return { record, remaining, unreadable };
+    };
+
+    /**
+     * Copies `record` onto `target` keeping the identity of `target` and of its step block: keys missing from the
+     * record are removed, the step block object is updated key by key. Returns `target`.
+     * @param {Object} target
+     * @param {Object} record
+     * @returns {Object}
+     */
+    NeoRealtimeSync.applyInPlace = function(target, record) {
+        if (!isPlainObj(target) || !isPlainObj(record)) return target;
+        Object.keys(target).forEach(k => { if (!hasOwn(record, k)) delete target[k]; });
+        Object.keys(record).forEach(k => {
+            if (k === 'wip_state' && isPlainObj(target.wip_state) && isPlainObj(record.wip_state)) {
+                const tb = target.wip_state;
+                const rb = record.wip_state;
+                if (tb === rb) return;
+                Object.keys(tb).forEach(x => { if (!hasOwn(rb, x)) delete tb[x]; });
+                Object.keys(rb).forEach(x => { tb[x] = rb[x]; });
+            } else {
+                target[k] = record[k];
+            }
+        });
+        return target;
+    };
+
+    /**
+     * One call for the live handler and the reload path: merge `incoming` into the selected order `target`
+     * using the pending notes in `store`, apply the result in place, and store what is still pending.
+     * @param {Object} target - the selected order object (kept)
+     * @param {Object} incoming - fresh row for the same work order
+     * @param {{entries: function, consume: function}} store
+     * @param {number} now
+     * @returns {{target: Object, unreadable: boolean, remaining: Array}}
+     */
+    NeoRealtimeSync.reconcileSelected = function(target, incoming, store, now) {
+        const woId = (incoming && incoming.wo_id !== undefined && incoming.wo_id !== null) ? incoming.wo_id : (target && target.wo_id);
+        const entries = store && typeof store.entries === 'function' ? store.entries(woId) : [];
+        const res = NeoRealtimeSync.mergeWorkOrder(target, incoming, entries, now);
+        NeoRealtimeSync.applyInPlace(target, res.record);
+        if (store && typeof store.consume === 'function') store.consume(woId, res.remaining);
+        return { target, unreadable: res.unreadable, remaining: res.remaining };
+    };
+
+    // One store for the whole page. Callers (production-module.js) guard with typeof before using these.
+    window.neoWoPending = NeoRealtimeSync.createPendingStore();
+
+    /**
+     * Marks pending notes now for a save that is about to be sent, and returns a handle to settle them.
+     * @param {{wo_id: *}} wo
+     * @param {{wip?: Object, fields?: Object}} changes - key -> value maps (what the save writes)
+     * @returns {{done: function(boolean): void}} done(true) settles the notes, done(false) removes them (idempotent)
+     */
+    window.neoWoTrack = function(wo, changes) {
+        const woId = wo ? wo.wo_id : undefined;
+        if (woId === undefined || woId === null) return { done() {} };
+        const wip = changes && isPlainObj(changes.wip) ? changes.wip : {};
+        const fields = changes && isPlainObj(changes.fields) ? changes.fields : {};
+        const store = window.neoWoPending;
+        store.mark(woId, { wip, fields }, Date.now());
+        let finished = false;
+        return {
+            done(ok) {
+                if (finished) return;
+                finished = true;
+                store.settle(woId, { wip: Object.keys(wip), fields: Object.keys(fields) }, !!ok, Date.now());
+            }
+        };
+    };
+
     // djb2 string hash. Used to remember WHICH token the channel joined with, without keeping the token.
     const hashString = (str) => {
         let h = 5381;
@@ -431,6 +743,34 @@
         }, 50);
     }
 
+    // The selected work order (`currentWO`, system-app-core.js) is read through typeof, as in getGlobal above.
+    function getSelectedWO() {
+        try {
+            return typeof currentWO !== 'undefined' ? currentWO : null;
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    // Live update of a work order that is already in the list. When it is the selected order, the incoming copy is
+    // merged INTO the selected object (same object, so currentWO and the list entry stay one object) and the
+    // user's own not-yet-echoed step clicks are kept. Any other order is replaced as before.
+    function mergeIntoSelectedWO(existing, incoming) {
+        const sel = getSelectedWO();
+        const isSelected = !!sel && typeof sel === 'object' && (sel === existing || String(sel.wo_id) === String(incoming.wo_id));
+        if (!isSelected) return incoming;
+        try {
+            const res = NeoRealtimeSync.reconcileSelected(sel, incoming, window.neoWoPending, Date.now());
+            if (res.unreadable && typeof window.sysLog === 'function') {
+                window.sysLog('A live update of the selected work order had an unreadable step block; kept the local copy.', true);
+            }
+            return sel;
+        } catch (e) {
+            console.warn('[Realtime Sync] Work order merge failed, using the incoming copy:', errMsg(e));
+            return incoming;
+        }
+    }
+
     function handleChange(payload) {
         const table = payload.table;
         const eventType = payload.eventType;
@@ -517,9 +857,10 @@
                 if (!workOrdersDB.some(r => String(r.wo_id) === String(newRecord.wo_id))) workOrdersDB.push(newRecord);
             } else if (eventType === 'UPDATE') {
                 const idx = workOrdersDB.findIndex(r => String(r.wo_id) === String(newRecord.wo_id));
-                if (idx !== -1) workOrdersDB[idx] = newRecord;
+                if (idx !== -1) workOrdersDB[idx] = mergeIntoSelectedWO(workOrdersDB[idx], newRecord);
             } else if (eventType === 'DELETE') {
                 const oldId = (oldRecord || {}).wo_id;
+                if (oldId !== undefined && oldId !== null && window.neoWoPending) window.neoWoPending.clear(oldId);
                 const idx = workOrdersDB.findIndex(r => String(r.wo_id) === String(oldId));
                 if (idx !== -1) {
                     workOrdersDB.splice(idx, 1);

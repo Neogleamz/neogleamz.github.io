@@ -511,7 +511,7 @@ function renderActivePrintJob(id) {
             if (qa.length > 0) {
                 htmlOut += `<div style="font-weight:bold; color:var(--text-heading); font-size:12px; margin-bottom:5px; border-bottom:1px solid rgba(14,165,233,0.3); padding-bottom:3px;">📋 Telemetry / Checks</div>`;
                 qa.forEach((q, qIdx) => {
-                    let parsed = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, qIdx) : q;
+                    let parsed = typeof parseProductionTelemetryLine === 'function' ? parseProductionTelemetryLine(q, qIdx) : window.safeStoredHTML(q);
                     if (q.startsWith('> ')) {
                         htmlOut += `<label class="checklist-item" style="display:flex; align-items:flex-start; flex-wrap:wrap; gap:6px; cursor:pointer; padding:2px 8px 2px 28px; width:100%; transition:all 0.2s; margin-bottom:2px;"><input type="checkbox" style="width:12px; height:12px; flex-shrink:0; cursor:pointer; margin-top:2px;"><span style="font-size:11px; flex:1;">${parsed}</span></label>`;
                     } else if (!q.startsWith('[INPUT]') && !q.startsWith('# ') && !/^\[(IMG|BARCODE|QR):/.test(q)) {
@@ -529,7 +529,7 @@ function renderActivePrintJob(id) {
                     if (typeof s === 'string') s = { text: s };
                     htmlOut += `<div class="checklist-item" style="background:var(--bg-container); border:1px solid var(--border-color); margin-bottom:8px;">
                         <div class="chk-text" style="width:100%;">
-                            <strong style="color:#8b5cf6; font-size:12px;">Step ${stepCounter++}:</strong><br> ${s.text}
+                            <strong style="color:#8b5cf6; font-size:12px;">Step ${stepCounter++}:</strong><br> ${window.safeStoredHTML(s.text)}
                         </div>
                     </div>`;
                 });

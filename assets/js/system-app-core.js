@@ -642,7 +642,19 @@
             if (aliasR.data) aliasR.data = mapUUID(aliasR.data, 'recipe_item_uuid', 'internal_recipe_name', 'RECIPE:::');
             if (sR.data) sR.data = mapUUID(sR.data, 'product_item_uuid', 'product_name', 'RECIPE:::');
             
-            workOrdersDB = wR.sort_order ? wR.data : (wR.data || []); 
+            workOrdersDB = wR.sort_order ? wR.data : (wR.data || []);
+            // The selected work order keeps its own copy: merge the freshly loaded row into it (same rule as the live
+            // feed, pending local step clicks kept) so it is not left detached from the list. A failure leaves the list as loaded.
+            try {
+                if (currentWO && window.NeoRealtimeSync && typeof window.NeoRealtimeSync.reconcileSelected === 'function') {
+                    const freshIdx = workOrdersDB.findIndex(r => String(r.wo_id) === String(currentWO.wo_id));
+                    if (freshIdx !== -1 && workOrdersDB[freshIdx] !== currentWO) {
+                        const merged = window.NeoRealtimeSync.reconcileSelected(currentWO, workOrdersDB[freshIdx], window.neoWoPending, Date.now());
+                        workOrdersDB[freshIdx] = currentWO;
+                        if (merged.unreadable) sysLog('A reloaded work order had an unreadable step block; kept the local copy.', true);
+                    }
+                }
+            } catch (mergeErr) { console.warn('[loadData] Selected work order merge skipped:', mergeErr && mergeErr.message ? mergeErr.message : mergeErr); }
             if(window.cloudTablePrefs.woOrder && window.cloudTablePrefs.woOrder.length > 0) { 
                 workOrdersDB.sort((a,b) => { 
                     let iA = window.cloudTablePrefs.woOrder.indexOf(a.wo_id); 
