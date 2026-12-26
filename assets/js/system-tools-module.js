@@ -2245,16 +2245,12 @@ function renderPaperProfileTable() {
              h += `</tr>`;
         }
     });
-    if (window.safeHTML) {
-        const wrapped = `<table><tbody>${h}</tbody></table>`;
-        const sanitized = window.safeHTML(wrapped);
-        const temp = document.createElement('div');
-        temp.innerHTML = sanitized;
-        const tbodySanitized = temp.querySelector('tbody');
-        tbody.innerHTML = tbodySanitized ? tbodySanitized.innerHTML : sanitized;
-    } else {
-        tbody.innerHTML = h;
-    }
+    // Always sanitize (no unsanitized fallback). Bare <tr> markup is dropped by the HTML parser outside a table,
+    // so sanitize inside a table wrapper and move the cleaned rows into the live tbody as nodes.
+    const temp = document.createElement('div');
+    temp.innerHTML = window.safeHTML(`<table><tbody>${h}</tbody></table>`);
+    const tbodySanitized = temp.querySelector('tbody');
+    tbody.replaceChildren(...(tbodySanitized ? Array.from(tbodySanitized.childNodes) : []));
 }
 
 let paperDraggedIdx = null;
@@ -2787,7 +2783,7 @@ window.buildUnifiedSopLayoutHTML = function(options) {
             requiredHarnessHtml = `
                 <div style="background:rgba(245,158,11,0.1); border:1px solid #F59E0B; border-radius:12px; padding:20px; margin-bottom:10px;">
                     <div style="font-size:11px; font-weight:900; color:#F59E0B; margin-bottom:5px; letter-spacing:1px;">REQUIRED SHIPPING HARNESS</div>
-                    <div style="font-size:18px; font-weight:900; color:var(--text-heading); font-family:monospace;">📦 ${requiredBoxSku}</div>
+                    <div style="font-size:18px; font-weight:900; color:var(--text-heading); font-family:monospace;">📦 ${sopAttrEscape(requiredBoxSku)}</div>
                 </div>
             `;
         }
@@ -2840,8 +2836,11 @@ window.buildUnifiedSopLayoutHTML = function(options) {
     let photoBtn = `<button data-click="${cameraClickAction}" style="background:rgba(245,158,11,0.15); border:1px solid #F59E0B; color:#F59E0B;">📸 Photo</button>`;
     let guideBtn = `<button data-click="click_openSOPTokenGuide" style="background:rgba(245,158,11,0.1); border:1px solid #F59E0B; color:#F59E0B;">❓ Guide</button>`;
     let previewBtn = `<button data-click="click_toggleDashboardPreview" style="background:rgba(59,130,246,0.1); border:1px solid #3b82f6; color:#3b82f6;">👁️ Preview</button>`;
+    // Opens the SOP Media Library in browse-and-manage mode; needs no item, so it is never disabled.
+    const libraryBtn = `<button data-click="click_openSOPMediaLibrary" title="Open the SOP Media Library" style="background:rgba(14,165,233,0.15); border:1px solid #0ea5e9; color:#0ea5e9; min-height:48px;">📎 Library</button>`;
 
-    const qaTextValue = options.qaText || '';
+    // Stored checklist text goes inside <textarea>: escape & < > so a line holding a closing textarea tag stays text.
+    const qaTextValue = String(options.qaText || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const rowsHtml = options.rowsHtml || '';
     
     const mainInputHandler = 'data-input="input_renderDashboardTelemetryPreview"';
@@ -2867,6 +2866,7 @@ window.buildUnifiedSopLayoutHTML = function(options) {
                         ${uploadBtn}
                         ${photoBtn}
                         ${guideBtn}
+                        ${libraryBtn}
                         ${previewBtn}
                     </div>
                 </div>

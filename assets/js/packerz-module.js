@@ -684,7 +684,7 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
             let stepAttachments = s.attachments && s.attachments.length > 0 ? s.attachments : [s.m1, s.m2, s.m3];
             stepAttachments.forEach(m => {
                 if (m && m.url) {
-                    let safeUrl = m.url.replace(/'/g, "\\'").replace(/"/g, '"');
+                    let safeUrl = String(m.url).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                     let dId = getDId(m.url);
                     if (m.type === 'img') {
                         mediaHtml += `<img loading="lazy" src="${safeUrl}" style="max-height:200px; max-width:100%; object-fit:contain; border-radius:8px; border:1px solid var(--border-color); cursor:zoom-in;" data-app-click="openMediaContext" data-url="${safeUrl}" data-type="img">`;
@@ -1600,29 +1600,147 @@ const SOP_MEDIA_BUCKET = 'sop-media';
 let currentSOPMediaFolder = '';   // '' = bucket root
 window.activeSOPTextAreaId = window.activeSOPTextAreaId || 'productionAdminQA'; // Memory for multi-module targeting
 
-async function openSOPMediaPicker(taId = 'productionAdminQA') {
-    window.activeSOPTextAreaId = taId;
+// Library mode: browse and manage only (upload, new folder, move, delete). Nothing is inserted and the
+// editor / worker-photo targets are never changed. Reset by closeSOPMediaPicker() and by a normal open.
+let sopMediaLibraryMode = false;
+// One busy lock shared by upload / new folder / move / delete (released in finally).
+let sopMediaBusy = false;
+// Drag data type set only by the picker's own drag start; drops carrying anything else are ignored.
+const SOP_MEDIA_DRAG_TYPE = 'application/x-neogleamz-sop-media-path';
+const SOP_MEDIA_DELETE_MAX_DEPTH = 10;
+const SOP_MEDIA_REMOVE_BATCH = 100;
+const SOP_MEDIA_LIST_PAGE = 1000;
+const SOP_MEDIA_SUBTITLE_INSERT = 'Browse folders, upload files, and insert image tokens into your checklist.';
+const SOP_MEDIA_SUBTITLE_LIBRARY = 'Browse, upload, move and delete files. Nothing is inserted into a checklist.';
+const SOP_MEDIA_BUSY_TEXT = 'Another media action is still running';
+
+/** A clean relative storage path: non-empty, no leading slash, no empty / "." / ".." segment. */
+function isSafeSOPMediaPath(p) {
+    if (typeof p !== 'string' || p === '' || p.startsWith('/')) return false;
+    return p.split('/').every(seg => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+/** Writes plain text to the picker status line; returns the element (or null when absent). */
+let sopMediaStatusHideTimer = null;
+
+function setSOPMediaStatus(text, color) {
+    // A newer message cancels an older pending hide, so it stays visible.
+    if (sopMediaStatusHideTimer) { clearTimeout(sopMediaStatusHideTimer); sopMediaStatusHideTimer = null; }
+    const statusEl = document.getElementById('sopMediaUploadStatus');
+    if (!statusEl) return null;
+    statusEl.style.display = 'block';
+    statusEl.style.color = color;
+    statusEl.textContent = text;
+    return statusEl;
+}
+
+function hideSOPMediaStatusLater(ms) {
+    if (sopMediaStatusHideTimer) clearTimeout(sopMediaStatusHideTimer);
+    sopMediaStatusHideTimer = setTimeout(() => {
+        sopMediaStatusHideTimer = null;
+        const statusEl = document.getElementById('sopMediaUploadStatus');
+        if (statusEl) { statusEl.style.display = 'none'; statusEl.style.color = '#0ea5e9'; }
+    }, ms);
+}
+
+function setSOPMediaControlsBusy(busy) {
+    const folderBtn = document.querySelector('[data-click="click_createSOPMediaFolder"]');
+    if (folderBtn) folderBtn.disabled = busy;
+    const input = document.getElementById('sopMediaUploadInput');
+    if (input) input.disabled = busy;
+}
+
+/** Takes the shared busy lock; shows the busy message and returns false when another action runs. */
+function sopMediaTryLock() {
+    if (sopMediaBusy) {
+        setSOPMediaStatus(SOP_MEDIA_BUSY_TEXT, '#f59e0b');
+        return false;
+    }
+    sopMediaBusy = true;
+    setSOPMediaControlsBusy(true);
+    return true;
+}
+
+function sopMediaUnlock() {
+    sopMediaBusy = false;
+    setSOPMediaControlsBusy(false);
+}
+
+/** Shows the library-mode or insert-mode sub-heading and TAKE PHOTO button (both ids optional). */
+function applySopMediaMode() {
+    const subtitle = document.getElementById('sopMediaSubtitle');
+    if (subtitle) subtitle.textContent = sopMediaLibraryMode ? SOP_MEDIA_SUBTITLE_LIBRARY : SOP_MEDIA_SUBTITLE_INSERT;
+    const photoBtn = document.getElementById('sopMediaTakePhotoBtn');
+    if (photoBtn) photoBtn.style.display = sopMediaLibraryMode ? 'none' : 'flex';
+}
+
+/** Library mode counts only while the picker is shown; a picker hidden some other way resets it. */
+function isSOPMediaLibraryActive() {
+    if (!sopMediaLibraryMode) return false;
+    const modal = document.getElementById('sopMediaPickerModal');
+    if (modal && modal.style.display === 'none') {
+        sopMediaLibraryMode = false;
+        applySopMediaMode();
+        return false;
+    }
+    return true;
+}
+
+/** True when insertSOPToken has somewhere to put a token. */
+function sopMediaHasInsertTarget() {
+    if (window.activeWorkerPhotoTarget) return true;
+    const id = window.activeSOPTextAreaId;
+    if (id === 'richText') return !!window.activeRichTextContainer;
+    if (id === 'attachment') return !!window.activeAttachmentInput;
+    return !!(id && document.getElementById(id));
+}
+
+async function openSOPMediaPicker(taId = 'productionAdminQA', options = {}) {
+    sopMediaLibraryMode = !!(options && options.libraryMode);
+    if (!sopMediaLibraryMode) window.activeSOPTextAreaId = taId;
     currentSOPMediaFolder = '';
     const modal = document.getElementById('sopMediaPickerModal');
-    modal.style.display = 'flex';
+    if (modal) modal.style.display = 'flex';
+    applySopMediaMode();
     updateSOPMediaBreadcrumb();
     await refreshSOPMediaGrid();
 }
 
+// SOP editor toolbar "Library" button (token click_openSOPMediaLibrary): browse and manage only.
+window.openSOPMediaLibrary = function () {
+    return openSOPMediaPicker(window.activeSOPTextAreaId, { libraryMode: true });
+};
+
 function closeSOPMediaPicker() {
-    document.getElementById('sopMediaPickerModal').style.display = 'none';
+    const modal = document.getElementById('sopMediaPickerModal');
+    if (modal) modal.style.display = 'none';
+    sopMediaLibraryMode = false;
+    applySopMediaMode();
     // Reset upload input so same file can be re-uploaded
     const input = document.getElementById('sopMediaUploadInput');
     if (input) input.value = '';
 }
 
+/** Creates an element with optional inline style and plain text (never parsed as HTML). */
+function sopMediaEl(tag, cssText, text) {
+    const el = document.createElement(tag);
+    if (cssText) el.style.cssText = cssText;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+}
+
+/** Replaces the grid with one full-width message line (text only). */
+function sopMediaGridMessage(grid, text, cssText) {
+    grid.textContent = '';
+    grid.appendChild(sopMediaEl('div', cssText || 'grid-column:1/-1; text-align:center; padding:40px; color:var(--text-muted); font-style:italic;', text));
+}
+
 async function refreshSOPMediaGrid() {
     const grid = document.getElementById('sopMediaGrid');
     if (!grid) return;
-    grid.innerHTML = window.safeHTML(
-        `<div style="grid-column:1/-1; text-align:center; padding:40px; color:var(--text-muted); font-style:italic;">Loading...</div>`
-    );
+    sopMediaGridMessage(grid, 'Loading...');
     updateSOPMediaBreadcrumb();
+    const libraryMode = isSOPMediaLibraryActive();
 
     try {
         const { data, error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).list(currentSOPMediaFolder, {
@@ -1634,47 +1752,57 @@ async function refreshSOPMediaGrid() {
         const files   = (data || []).filter(f => f.id !== null && f.name !== '.emptyFolderPlaceholder');
 
         if (folders.length === 0 && files.length === 0) {
-            grid.innerHTML = window.safeHTML(
-                `<div style="grid-column:1/-1; text-align:center; padding:40px; color:var(--text-muted); font-style:italic;">${currentSOPMediaFolder ? 'This folder is empty.' : 'No files yet. Upload your first image above.'}</div>`
-            );
+            sopMediaGridMessage(grid, currentSOPMediaFolder ? 'This folder is empty.' : 'No files yet. Upload your first image above.');
             return;
         }
-        grid.innerHTML = window.safeHTML('');
+        grid.textContent = '';
 
-        // Back-navigation card
+        // Back-navigation card (also a drop target for moving a file up one level)
         if (currentSOPMediaFolder) {
-            const upCard = document.createElement('div');
-            upCard.style.cssText = 'background:var(--bg-panel); border:1px dashed var(--border-color); border-radius:8px; cursor:pointer; transition:all 0.2s; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:110px; gap:6px;';
+            const parentParts = currentSOPMediaFolder.split('/');
+            parentParts.pop();
+            const parentPath = parentParts.join('/');
+            const upCard = sopMediaEl('div', 'background:var(--bg-panel); border:1px dashed var(--border-color); border-radius:8px; cursor:pointer; transition:all 0.2s; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:110px; gap:6px;');
             upCard.onmouseover = () => upCard.style.borderColor = '#0ea5e9';
             upCard.onmouseout  = () => upCard.style.borderColor = 'var(--border-color)';
-            upCard.onclick = () => { const p = currentSOPMediaFolder.split('/'); p.pop(); navigateSOPMediaFolder(p.join('/')); };
-            upCard.innerHTML = window.safeHTML(
-                `<div style="font-size:28px; color:var(--text-muted);">⬆</div><div style="font-size:10px; color:var(--text-muted); font-weight:700;">Parent Folder</div>`
-            );
+            upCard.onclick = () => navigateSOPMediaFolder(parentPath);
+            upCard.ondragover = (e) => { e.preventDefault(); upCard.style.borderColor = '#10b981'; };
+            upCard.ondragleave = (_e) => { upCard.style.borderColor = 'var(--border-color)'; };
+            upCard.ondrop = (e) => sopHandleDrop(e, parentPath);
+            upCard.appendChild(sopMediaEl('div', 'font-size:28px; color:var(--text-muted);', '⬆'));
+            upCard.appendChild(sopMediaEl('div', 'font-size:10px; color:var(--text-muted); font-weight:700;', 'Parent Folder'));
             grid.appendChild(upCard);
         }
 
         // Folder cards
         folders.forEach(folder => {
             const fullPath = currentSOPMediaFolder ? `${currentSOPMediaFolder}/${folder.name}` : folder.name;
-            const card = document.createElement('div');
+            const card = sopMediaEl('div', 'background:var(--bg-panel); border:1px solid var(--border-color); border-radius:8px; cursor:pointer; transition:all 0.2s; min-height:110px; padding:8px;');
             card.classList.add('grid-stack');
-            card.style.cssText = 'background:var(--bg-panel); border:1px solid var(--border-color); border-radius:8px; cursor:pointer; transition:all 0.2s; min-height:110px; padding:8px;';
             card.ondragover = (e) => { e.preventDefault(); card.style.borderColor = '#10b981'; card.style.backgroundColor = 'rgba(16,185,129,0.1)'; };
             card.ondragleave = (_e) => { card.style.borderColor = 'var(--border-color)'; card.style.backgroundColor = 'var(--bg-panel)'; };
             card.ondrop = (e) => sopHandleDrop(e, fullPath);
             card.onmouseover = () => { card.style.borderColor = '#10b981'; card.style.transform = 'translateY(-2px)'; };
             card.onmouseout  = () => { card.style.borderColor = 'var(--border-color)'; card.style.transform = ''; };
 
-            card.innerHTML = window.safeHTML(`
-                <div class="overlay-center-flex" style="flex-direction:column; gap:6px; z-index:0;" data-click="click_navigateSOPMediaFolder" data-path="${fullPath.replace(/"/g, '&quot;')}">
-                    <div style="font-size:36px;">📁</div>
-                    <div style="font-size:10px; color:var(--text-muted); text-align:center; word-break:break-word; font-weight:700;">${folder.name}</div>
-                </div>
-                <div class="top-right-action-flex" style="z-index:1;">
-                    <button data-click="click_deleteSOPMedia" data-path="${fullPath.replace(/"/g, '&quot;')}" data-folder="true" style="background:rgba(239,68,68,0.15); border:none; color:#ef4444; border-radius:4px; width:22px; height:22px; font-size:10px; cursor:pointer; display:flex; justify-content:center; align-items:center;" title="Delete Folder">🗑️</button>
-                </div>
-            `);
+            const open = sopMediaEl('div', 'flex-direction:column; gap:6px; z-index:0;');
+            open.className = 'overlay-center-flex';
+            open.setAttribute('data-click', 'click_navigateSOPMediaFolder');
+            open.dataset.path = fullPath;
+            open.appendChild(sopMediaEl('div', 'font-size:36px;', '📁'));
+            open.appendChild(sopMediaEl('div', 'font-size:10px; color:var(--text-muted); text-align:center; word-break:break-word; font-weight:700;', folder.name));
+
+            const actions = sopMediaEl('div', 'z-index:1;');
+            actions.className = 'top-right-action-flex';
+            const del = sopMediaEl('button', 'background:rgba(239,68,68,0.15); border:none; color:#ef4444; border-radius:4px; width:22px; height:22px; font-size:10px; cursor:pointer; display:flex; justify-content:center; align-items:center;', '🗑️');
+            del.setAttribute('data-click', 'click_deleteSOPMedia');
+            del.dataset.path = fullPath;
+            del.dataset.folder = 'true';
+            del.title = 'Delete Folder';
+            actions.appendChild(del);
+
+            card.appendChild(open);
+            card.appendChild(actions);
             grid.appendChild(card);
         });
 
@@ -1682,33 +1810,56 @@ async function refreshSOPMediaGrid() {
         files.forEach(file => {
             const filePath = currentSOPMediaFolder ? `${currentSOPMediaFolder}/${file.name}` : file.name;
             const { data: urlData } = supabaseClient.storage.from(SOP_MEDIA_BUCKET).getPublicUrl(filePath);
-            const url = urlData.publicUrl;
+            // URL guard: https only; a refused URL shows the document icon and offers no insert token.
+            const safeUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(urlData && urlData.publicUrl) : null;
             const isImg = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(file.name);
             const sizeKb = file.metadata?.size ? Math.round(file.metadata.size / 1024) : '?';
-            const card = document.createElement('div');
+            const card = sopMediaEl('div', 'background:var(--bg-panel); border:1px solid var(--border-color); border-radius:8px; overflow:hidden; cursor:grab; transition:all 0.2s; display:flex; flex-direction:column;');
             card.draggable = true;
             card.classList.add('grid-stack');
             card.ondragstart = (e) => sopHandleDragStart(e, filePath);
-            card.style.cssText = 'background:var(--bg-panel); border:1px solid var(--border-color); border-radius:8px; overflow:hidden; cursor:grab; transition:all 0.2s; display:flex; flex-direction:column;';
             card.onmouseover = () => { card.style.borderColor = '#0ea5e9'; card.style.transform = 'translateY(-2px)'; };
             card.onmouseout  = () => { card.style.borderColor = 'var(--border-color)'; card.style.transform = ''; };
 
-            const contentHtml = isImg
-                ? `<img src="${url}" loading="lazy" style="width:100%; height:110px; object-fit:cover; pointer-events:none;"><div style="padding:6px 8px; font-size:10px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none;" title="${file.name}">${file.name}</div><div style="padding:0 8px 6px; font-size:10px; color:var(--text-muted); pointer-events:none;">${sizeKb} KB</div>`
-                : `<div style="height:110px; display:flex; align-items:center; justify-content:center; font-size:36px; pointer-events:none;">📄</div><div style="padding:6px 8px; font-size:10px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none;">${file.name}</div><div style="padding:0 8px 6px; font-size:10px; color:var(--text-muted); pointer-events:none;">${sizeKb} KB</div>`;
+            const content = sopMediaEl('div', 'flex-grow:1; display:flex; flex-direction:column; z-index:0;');
+            if (!libraryMode && safeUrl !== null) {
+                content.setAttribute('data-click', 'click_insertSOPToken');
+                content.dataset.token = `[IMG:${safeUrl}]`;
+            }
+            if (isImg && safeUrl !== null) {
+                const img = sopMediaEl('img', 'width:100%; height:110px; object-fit:cover; pointer-events:none;');
+                img.setAttribute('loading', 'lazy');
+                img.setAttribute('src', safeUrl);
+                content.appendChild(img);
+            } else {
+                content.appendChild(sopMediaEl('div', 'height:110px; display:flex; align-items:center; justify-content:center; font-size:36px; pointer-events:none;', '📄'));
+            }
+            const nameEl = sopMediaEl('div', 'padding:6px 8px; font-size:10px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none;', file.name);
+            nameEl.title = file.name;
+            content.appendChild(nameEl);
+            content.appendChild(sopMediaEl('div', 'padding:0 8px 6px; font-size:10px; color:var(--text-muted); pointer-events:none;', `${sizeKb} KB`));
 
-            card.innerHTML = window.safeHTML(`
-                <div style="flex-grow:1; display:flex; flex-direction:column; z-index:0;" data-click="click_insertSOPToken" data-token="[IMG:${url.replace(/"/g, '&quot;')}]">${contentHtml}</div>
-                <div class="top-right-action-flex" style="z-index:1;">
-                    <button class="packerz-sop-delete-btn" data-click="click_deleteSOPMedia" data-path="${filePath.replace(/"/g, '&quot;')}" data-folder="false" style="background:rgba(239,68,68,0.85); border:1px solid #ef4444; color:white; border-radius:4px; width:22px; height:22px; font-size:10px; cursor:pointer; display:flex; justify-content:center; align-items:center;" title="Delete File">🗑️</button>
-                </div>
-            `);
+            const actions = sopMediaEl('div', 'z-index:1;');
+            actions.className = 'top-right-action-flex';
+            const del = sopMediaEl('button', 'background:rgba(239,68,68,0.85); border:1px solid #ef4444; color:white; border-radius:4px; width:22px; height:22px; font-size:10px; cursor:pointer; display:flex; justify-content:center; align-items:center;', '🗑️');
+            del.className = 'packerz-sop-delete-btn';
+            del.setAttribute('data-click', 'click_deleteSOPMedia');
+            del.dataset.path = filePath;
+            del.dataset.folder = 'false';
+            del.title = 'Delete File';
+            actions.appendChild(del);
+
+            card.appendChild(content);
+            card.appendChild(actions);
             grid.appendChild(card);
         });
     } catch(e) {
-        grid.innerHTML = window.safeHTML(
-            `<div style="grid-column:1/-1; text-align:center; padding:20px; color:#ef4444; font-size:12px;">⚠️ Could not load media library: ${e.message}<br><span style="font-size:11px; color:var(--text-muted);">Ensure the '${SOP_MEDIA_BUCKET}' bucket exists with public read access.</span></div>`
-        );
+        grid.textContent = '';
+        const box = sopMediaEl('div', 'grid-column:1/-1; text-align:center; padding:20px; color:#ef4444; font-size:12px;',
+            `⚠️ Could not load media library: ${(e && e.message) ? e.message : String(e)}`);
+        box.appendChild(document.createElement('br'));
+        box.appendChild(sopMediaEl('span', 'font-size:11px; color:var(--text-muted);', `Ensure the '${SOP_MEDIA_BUCKET}' bucket exists with public read access.`));
+        grid.appendChild(box);
     }
 }
 
@@ -1724,10 +1875,12 @@ async function uploadSOPMedia(file) {
         return;
     }
 
-    const statusEl = document.getElementById('sopMediaUploadStatus');
-    statusEl.style.display = 'block';
-    statusEl.style.color = '#0ea5e9';
-    statusEl.innerText = `⬆ Uploading ${file.name}...`;
+    if (!sopMediaTryLock()) {
+        const busyInput = document.getElementById('sopMediaUploadInput');
+        if (busyInput) busyInput.value = '';
+        return;
+    }
+    setSOPMediaStatus(`⬆ Uploading ${file.name}...`, '#0ea5e9');
 
     try {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -1739,30 +1892,55 @@ async function uploadSOPMedia(file) {
         if (error) throw error;
 
         const { data: urlData } = supabaseClient.storage.from(SOP_MEDIA_BUCKET).getPublicUrl(path);
-        statusEl.innerText = `✅ Uploaded${currentSOPMediaFolder ? ' to ' + currentSOPMediaFolder : ''} — inserting token...`;
-        insertSOPToken(`[IMG:${urlData.publicUrl}]`);
-        setTimeout(() => { statusEl.style.display = 'none'; statusEl.style.color = '#0ea5e9'; }, 2500);
+        const where = currentSOPMediaFolder ? ' to ' + currentSOPMediaFolder : '';
+        // Insert only in insert mode and only when a target box exists (library mode inserts nothing).
+        const canInsert = !isSOPMediaLibraryActive() && sopMediaHasInsertTarget();
+        setSOPMediaStatus(canInsert ? `✅ Uploaded${where} — inserting token...` : `✅ Uploaded${where}`, '#10b981');
+        if (canInsert) insertSOPToken(`[IMG:${urlData.publicUrl}]`);
+        hideSOPMediaStatusLater(2500);
         await refreshSOPMediaGrid();
     } catch(e) {
-        statusEl.style.color = '#ef4444';
-        statusEl.innerText = `❌ Upload failed: ${e.message}`;
+        setSOPMediaStatus(`❌ Upload failed: ${(e && e.message) ? e.message : String(e)}`, '#ef4444');
+    } finally {
+        sopMediaUnlock();
+        const input = document.getElementById('sopMediaUploadInput');
+        if (input) input.value = '';
     }
 }
 
 // Inserts a token at the cursor position in the QA textarea
 function insertSOPToken(token) {
+    // Library mode (toolbar Library button) is browse-and-manage only: never insert anywhere.
+    if (isSOPMediaLibraryActive()) return;
+
     if (window.activeWorkerPhotoTarget) {
-        const urlMatch = token.match(/\[IMG:(https?:\/\/[^\]]+)\]/i);
+        const urlMatch = String(token || '').match(/\[IMG:([^\]]+)\]/i);
         if (urlMatch) {
-            const url = urlMatch[1];
+            // URL guard: validate first; fail closed if the guard helper is missing.
+            const safeUrl = (typeof window.parseSafeMediaUrl === 'function') ? window.parseSafeMediaUrl(urlMatch[1]) : null;
             const targetDiv = document.getElementById(`worker-photo-res-${window.activeWorkerPhotoTarget}`);
-            if (targetDiv) {
+            if (typeof window.parseSafeMediaUrl !== 'function') {
+                if (typeof window.sysLog === 'function') window.sysLog('[URL Guard] parseSafeMediaUrl unavailable; photo not attached', true);
+            } else if (safeUrl === null) {
+                if (typeof window.refuseUnsafeUrl === 'function') window.refuseUnsafeUrl();
+            } else if (targetDiv) {
                 targetDiv.style.display = 'block';
                 const label = window.activeWorkerPhotoLabel || 'Camera Log';
-                targetDiv.innerHTML = window.safeHTML(`
-                    <img src="${url}" loading="lazy" style="max-height:100px; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; display:inline-block;" data-click="click_openImage" data-url="${url}">
-                    <input type="hidden" class="packerz-qa-input" data-label="${label}" value="${url}">
-                `);
+                // Built with DOM APIs: the URL and label are attribute values, never parsed as HTML.
+                const img = document.createElement('img');
+                img.setAttribute('src', safeUrl);
+                img.setAttribute('loading', 'lazy');
+                img.style.cssText = 'max-height:100px; border-radius:6px; border:1px solid var(--border-color); cursor:zoom-in; display:inline-block;';
+                img.setAttribute('data-click', 'click_openImage');
+                img.setAttribute('data-url', safeUrl);
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.className = 'packerz-qa-input';
+                hidden.setAttribute('data-label', label);
+                hidden.setAttribute('value', safeUrl);
+                targetDiv.textContent = '';
+                targetDiv.appendChild(img);
+                targetDiv.appendChild(hidden);
             }
         }
         window.activeWorkerPhotoTarget = null;
@@ -1889,123 +2067,187 @@ function navigateSOPMediaFolder(path) {
 function updateSOPMediaBreadcrumb() {
     const el = document.getElementById('sopMediaBreadcrumb');
     if (!el) return;
-    if (!currentSOPMediaFolder) {
-        el.innerHTML = window.safeHTML(`<span style="color:#0ea5e9; font-weight:700;">📁 Root</span>`);
-        return;
-    }
+    el.textContent = '';
+    // Built with DOM APIs: folder names and paths are text / data attributes, never parsed as HTML.
+    const root = document.createElement('span');
+    root.style.cssText = 'color:#0ea5e9; font-weight:700;';
+    root.textContent = '📁 Root';
+    el.appendChild(root);
+    if (!currentSOPMediaFolder) return;
+    root.style.cursor = 'pointer';
+    root.setAttribute('data-click', 'click_navigateSOPMediaFolder');
+    root.dataset.path = '';
     const parts = currentSOPMediaFolder.split('/');
-    let html = `<span style="color:#0ea5e9; font-weight:700; cursor:pointer;" data-click="click_navigateSOPMediaFolder" data-path="">📁 Root</span>`;
     let cum = '';
     parts.forEach((p, i) => {
         cum += (i === 0 ? '' : '/') + p;
-        const cp = cum;
         const last = i === parts.length - 1;
-        html += ` <span style="color:var(--text-muted); margin:0 2px;">›</span> `;
-        html += last
-            ? `<span style="color:var(--text-heading); font-weight:900;">${p}</span>`
-            : `<span style="color:#0ea5e9; cursor:pointer;" data-click="click_navigateSOPMediaFolder" data-path="${cp}">${p}</span>`;
+        const sep = document.createElement('span');
+        sep.style.cssText = 'color:var(--text-muted); margin:0 2px;';
+        sep.textContent = '›';
+        el.appendChild(document.createTextNode(' '));
+        el.appendChild(sep);
+        el.appendChild(document.createTextNode(' '));
+        const crumb = document.createElement('span');
+        crumb.textContent = p;
+        if (last) {
+            crumb.style.cssText = 'color:var(--text-heading); font-weight:900;';
+        } else {
+            crumb.style.cssText = 'color:#0ea5e9; cursor:pointer;';
+            crumb.setAttribute('data-click', 'click_navigateSOPMediaFolder');
+            crumb.dataset.path = cum;
+        }
+        el.appendChild(crumb);
     });
-    el.innerHTML = window.safeHTML(html);
 }
 
 // ---- Drag and Drop Moving ----
 function sopHandleDragStart(e, sourcePath) {
-    e.dataTransfer.setData('text/plain', sourcePath);
-    e.dataTransfer.setData('fulfillz-path', sourcePath);
+    // Only the picker's own drag type is read on drop (a plain-text drop from outside is ignored).
+    if (e && e.dataTransfer) e.dataTransfer.setData(SOP_MEDIA_DRAG_TYPE, sourcePath);
 }
 
 async function sopHandleDrop(e, destFolder) {
     e.preventDefault();
-    e.currentTarget.style.borderColor = 'var(--border-color)';
-    e.currentTarget.style.backgroundColor = 'var(--bg-panel)';
+    const dropTarget = e.currentTarget;
+    if (dropTarget && dropTarget.style) {
+        dropTarget.style.borderColor = 'var(--border-color)';
+        dropTarget.style.backgroundColor = 'var(--bg-panel)';
+    }
 
-    // Extract custom payload to bypass browser <img> URI-hijacks natively
-    let sourcePath = e.dataTransfer.getData('fulfillz-path');
-    if(!sourcePath) sourcePath = e.dataTransfer.getData('text/plain');
-    if (!sourcePath || destFolder === undefined) return;
+    const dt = e.dataTransfer;
+    const sourcePath = (dt && typeof dt.getData === 'function') ? dt.getData(SOP_MEDIA_DRAG_TYPE) : '';
+    // Path checks: clean relative source; destination is the root ('') or a clean relative folder.
+    if (!isSafeSOPMediaPath(sourcePath)) return;
+    if (typeof destFolder !== 'string' || (destFolder !== '' && !isSafeSOPMediaPath(destFolder))) return;
 
-    // Prevent moving folder into itself etc..
     const fileName = sourcePath.split('/').pop();
     const destPath = destFolder ? `${destFolder}/${fileName}` : fileName;
     if (sourcePath === destPath) return;
 
-    const statusEl = document.getElementById('sopMediaUploadStatus');
-    statusEl.style.display = 'block';
-    statusEl.style.color = '#f59e0b';
-    statusEl.innerText = `📦 Relocating file to ${destFolder || 'Root'}...`;
+    if (!sopMediaTryLock()) return;
+    try {
+        setSOPMediaStatus(`📦 Relocating file to ${destFolder || 'Root'}...`, '#f59e0b');
 
-    // Attempt native move (requires UPDATE RLS)
-    const { error: moveError } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).move(sourcePath, destPath);
-    let finalError = moveError?.message;
+        // Attempt native move (requires UPDATE RLS)
+        const { error: moveError } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).move(sourcePath, destPath);
+        let finalError = moveError?.message;
 
-    // Fallback: If UPDATE policy blocks .move (Returns Object not found), execute Copy(INSERT) + Remove(DELETE)
-    if (moveError) {
-        statusEl.innerText = `📦 Native move blocked by Edge Policy. Attempting clone bypass...`;
-        const { error: copyError } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).copy(sourcePath, destPath);
-        if (!copyError) {
-            await supabaseClient.storage.from(SOP_MEDIA_BUCKET).remove([sourcePath]);
-            finalError = null; // Cleared error
-        } else {
-            finalError = copyError.message;
+        // Fallback: If UPDATE policy blocks .move (Returns Object not found), execute Copy(INSERT) + Remove(DELETE)
+        if (moveError) {
+            setSOPMediaStatus(`📦 Native move blocked by Edge Policy. Attempting clone bypass...`, '#f59e0b');
+            const { error: copyError } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).copy(sourcePath, destPath);
+            if (!copyError) {
+                const { error: removeError } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).remove([sourcePath]);
+                // A failed remove leaves the original in place, so report it instead of "moved".
+                finalError = removeError ? `Copied, but the original could not be removed: ${removeError.message}` : null;
+            } else {
+                finalError = copyError.message;
+            }
         }
+
+        if (finalError) {
+            setSOPMediaStatus(`❌ Move failed: ${finalError}`, '#ef4444');
+        } else {
+            setSOPMediaStatus(`✅ Moved successfully.`, '#10b981');
+            hideSOPMediaStatusLater(2000);
+        }
+    } catch (err) {
+        setSOPMediaStatus(`❌ Move failed: ${(err && err.message) ? err.message : String(err)}`, '#ef4444');
+    } finally {
+        sopMediaUnlock();
     }
-
-    if (finalError) { statusEl.style.color = '#ef4444'; statusEl.innerText = `❌ Move failed: ${finalError}`; return; }
-
-    statusEl.style.color = '#10b981';
-    statusEl.innerText = `✅ Moved successfully.`;
-    setTimeout(() => { statusEl.style.display = 'none'; }, 2000);
+    // Refresh after every attempt: a partial move (copied, original kept) must show both files.
     await refreshSOPMediaGrid();
 }
 
 // ---- Deletion & Creation ----
-window.deleteSOPMedia = async function(path, isFolder) {
-    if (!confirm(`⚠️ Are you sure you want to permanently delete:\n\n${path}\n\n${isFolder ? "This will instantly delete ALL files and folders inside it!" : ""}`)) return;
 
-    const statusEl = document.getElementById('sopMediaUploadStatus');
-    statusEl.style.display = 'block';
-    statusEl.style.color = '#ef4444';
-    statusEl.innerText = `🗑️ Deleting...`;
-
-    let pathsToDelete = [path];
-
-    if (isFolder) {
-        // Fetch everything inside the folder to wipe it recursively
-        pathsToDelete = [];
-        const { data } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).list(path, { limit: 1000 });
-        if (data && data.length > 0) {
-            pathsToDelete = data.map(f => `${path}/${f.name}`);
-        }
-        // Also delete the placeholder itself just in case it wasn't caught
-        pathsToDelete.push(`${path}/.emptyFolderPlaceholder`);
+/** Lists every entry of one folder, page by page. */
+async function listAllSOPMediaEntries(folderPath) {
+    const bucket = supabaseClient.storage.from(SOP_MEDIA_BUCKET);
+    const entries = [];
+    for (let page = 0; page < 100; page++) {
+        const { data, error } = await bucket.list(folderPath, { limit: SOP_MEDIA_LIST_PAGE, offset: page * SOP_MEDIA_LIST_PAGE });
+        if (error) throw error;
+        const rows = data || [];
+        entries.push(...rows);
+        if (rows.length < SOP_MEDIA_LIST_PAGE) break;
     }
+    return entries;
+}
 
-    const { error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).remove(pathsToDelete);
+/**
+ * Collects every file path under a folder (all nested levels) plus each folder's placeholder.
+ * Refuses (throws, nothing removed) when the folder is nested deeper than SOP_MEDIA_DELETE_MAX_DEPTH.
+ */
+async function collectSOPMediaFolderPaths(folderPath, depth = 0) {
+    if (depth >= SOP_MEDIA_DELETE_MAX_DEPTH) {
+        throw new Error(`folders are nested more than ${SOP_MEDIA_DELETE_MAX_DEPTH} levels deep; nothing was deleted.`);
+    }
+    const paths = [];
+    const entries = await listAllSOPMediaEntries(folderPath);
+    for (const entry of entries) {
+        if (!entry || typeof entry.name !== 'string' || entry.name === '') continue;
+        const childPath = `${folderPath}/${entry.name}`;
+        if (entry.id === null) {
+            paths.push(...await collectSOPMediaFolderPaths(childPath, depth + 1));
+        } else {
+            paths.push(childPath);
+        }
+    }
+    paths.push(`${folderPath}/.emptyFolderPlaceholder`);
+    return Array.from(new Set(paths));
+}
 
-    if (error) { statusEl.innerText = `❌ Delete failed: ${error.message}`; return; }
+window.deleteSOPMedia = async function(path, isFolder) {
+    if (!isSafeSOPMediaPath(path)) { setSOPMediaStatus('❌ Delete refused: invalid path.', '#ef4444'); return; }
+    if (sopMediaBusy) { setSOPMediaStatus(SOP_MEDIA_BUSY_TEXT, '#f59e0b'); return; }
+    if (!confirm(`⚠️ Are you sure you want to permanently delete:\n\n${path}\n\n${isFolder ? `This will permanently delete ALL files and folders inside it (up to ${SOP_MEDIA_DELETE_MAX_DEPTH} levels deep)!` : ""}`)) return;
+    if (!sopMediaTryLock()) return;
 
-    statusEl.style.color = '#10b981';
-    statusEl.innerText = `✅ Deleted successfully.`;
-    setTimeout(() => { statusEl.style.display = 'none'; }, 2000);
+    setSOPMediaStatus(`🗑️ Deleting...`, '#ef4444');
+    try {
+        const pathsToDelete = isFolder ? await collectSOPMediaFolderPaths(path, 0) : [path];
+        const bucket = supabaseClient.storage.from(SOP_MEDIA_BUCKET);
+        for (let i = 0; i < pathsToDelete.length; i += SOP_MEDIA_REMOVE_BATCH) {
+            const { error } = await bucket.remove(pathsToDelete.slice(i, i + SOP_MEDIA_REMOVE_BATCH));
+            if (error) throw error;
+        }
+        setSOPMediaStatus(`✅ Deleted successfully.`, '#10b981');
+        hideSOPMediaStatusLater(2000);
+    } catch (e) {
+        setSOPMediaStatus(`❌ Delete failed: ${(e && e.message) ? e.message : String(e)}`, '#ef4444');
+    } finally {
+        sopMediaUnlock();
+    }
+    // Refresh on success and on error (a part-way failure may have removed some files).
     await refreshSOPMediaGrid();
 }
 
 window.createSOPMediaFolder = async function() {
+    if (sopMediaBusy) { setSOPMediaStatus(SOP_MEDIA_BUSY_TEXT, '#f59e0b'); return; }
     const name = prompt('Enter folder name (letters, numbers, hyphens):');
     if (!name || !name.trim()) return;
     const safe = name.trim().replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
     if (!safe) { alert('Invalid folder name.'); return; }
+    if (!sopMediaTryLock()) return;
     const fullPath = currentSOPMediaFolder ? `${currentSOPMediaFolder}/${safe}/.emptyFolderPlaceholder` : `${safe}/.emptyFolderPlaceholder`;
-    const statusEl = document.getElementById('sopMediaUploadStatus');
-    statusEl.style.display = 'block';
-    statusEl.style.color = '#0ea5e9';
-    statusEl.innerText = `📁 Creating folder "${safe}"...`;
-    const blob = new Blob([''], { type: 'text/plain' });
-    const { error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).upload(fullPath, blob, { upsert: true });
-    if (error) { statusEl.style.color = '#ef4444'; statusEl.innerText = `❌ Failed: ${error.message}`; return; }
-    statusEl.innerText = `✅ Folder "${safe}" created`;
-    setTimeout(() => { statusEl.style.display = 'none'; statusEl.style.color = '#0ea5e9'; }, 2000);
-    await refreshSOPMediaGrid();
+    let created = false;
+    try {
+        setSOPMediaStatus(`📁 Creating folder "${safe}"...`, '#0ea5e9');
+        const blob = new Blob([''], { type: 'text/plain' });
+        const { error } = await supabaseClient.storage.from(SOP_MEDIA_BUCKET).upload(fullPath, blob, { upsert: true });
+        if (error) throw error;
+        setSOPMediaStatus(`✅ Folder "${safe}" created`, '#0ea5e9');
+        hideSOPMediaStatusLater(2000);
+        created = true;
+    } catch (e) {
+        setSOPMediaStatus(`❌ Failed: ${(e && e.message) ? e.message : String(e)}`, '#ef4444');
+    } finally {
+        sopMediaUnlock();
+    }
+    if (created) await refreshSOPMediaGrid();
 }
 
 function openSOPTokenGuide()  { document.getElementById('sopTokenGuideModal').style.display = 'flex'; }

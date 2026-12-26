@@ -943,6 +943,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_openSOPTokenGuide':
                     openSOPTokenGuide();
                     break;
+                case 'click_openSOPMediaLibrary':
+                    if (typeof window.openSOPMediaLibrary === 'function') window.openSOPMediaLibrary();
+                    break;
                 case 'click_toggleDashboardPreview':
                     if (typeof window.toggleHorizontalPreview === 'function') {
                         window.toggleHorizontalPreview('productionSopLeftPane', 'masterSopPreviewCol', el);
@@ -1027,7 +1030,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     addCeoUnifiedSelection();
                     break;
                 case 'click_if_event_target_this_closeSOPM':
-                    if(event.target===this)closeSOPMediaPicker();
+                    // Background click only: the click must land on the overlay itself, not inside the window.
+                    if (event.target === el && el.id === 'sopMediaPickerModal') closeSOPMediaPicker();
                     break;
                 case 'click_createSOPMediaFolder':
                     createSOPMediaFolder();
@@ -1092,7 +1096,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (typeof window.click_openSOPSnapshotCamera_inlineProduction === 'function') window.click_openSOPSnapshotCamera_inlineProduction(event.target.closest('[data-click="click_openSOPSnapshotCamera_inlineProduction"]'));
                     break;
                 case 'click_if_event_target_this_closeSOPA':
-                    if(event.target===this)closeSOPAuditLog();
+                    if (event.target === el && el.id === 'sopAuditLogModal') closeSOPAuditLog();
                     break;
                 case 'click_closeSOPAuditLog':
                     closeSOPAuditLog();
@@ -1122,7 +1126,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     fetchAndRenderTipz();
                     break;
                 case 'click_if_event_target_this_this_styl':
-                    if(event.target===this) el.style.display='none';
+                    if (event.target === el && el.id === 'packerzArchiveModal') el.style.display = 'none';
                     break;
                 case 'click_document_getElementById_packer':
                     document.getElementById('packerzArchiveModal').style.display='none';
@@ -1156,7 +1160,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     closeCameraScanner();
                     break;
                 case 'click_if_event_target_this_closeSOPT':
-                    if(event.target===this)closeSOPTokenGuide();
+                    if (event.target === el && el.id === 'sopTokenGuideModal') closeSOPTokenGuide();
                     break;
                 case 'click_closeSOPTokenGuide':
                     closeSOPTokenGuide();

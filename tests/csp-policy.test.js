@@ -530,10 +530,10 @@ describe('script placement (Batch 4)', () => {
 // refused by the browser anyway; the pins keep the source from growing new ones.
 // Plan: docs/plans/chore-backend-security-hardening-pass5.md (Step 1).
 // ---------------------------------------------------------------------------------------------------
-// The one known on<event>= line left inside a run-time template (inventory-module.js:2803): the sanitizer
-// strips it. The system-app-core and tipz-module lines became delegator tokens in fix/hub-bug-fixes pass 1.
-// The count must not grow.
-const MAX_JS_INLINE_HANDLER_LINES = 1;
+// No on<event>= line is left in assets/js. The system-app-core and tipz-module lines became delegator
+// tokens in fix/hub-bug-fixes pass 1; the cycle-count history hover handlers became a CSS rule in pass 2.
+// The count must stay at zero.
+const MAX_JS_INLINE_HANDLER_LINES = 0;
 const INLINE_SCRIPT_ROUTES = [
     ['setAttribute(on...)', /setAttribute\(\s*['"`]on/i],
     ["createElement('script')", /createElement\(\s*['"`]script['"`]/i],
@@ -570,7 +570,7 @@ describe('no other inline-script routes (Batch 5)', () => {
         expect(checkInlineScriptRoutes(JS_FILES)).toEqual([]);
     });
 
-    test('inline on<event>= attribute lines in assets/js do not grow past the 1 known dead template handler', () => {
+    test('assets/js has no inline on<event>= attribute lines', () => {
         expect(jsInlineHandlerLineCount(JS_FILES)).toBeLessThanOrEqual(MAX_JS_INLINE_HANDLER_LINES);
     });
 
