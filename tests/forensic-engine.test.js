@@ -3,6 +3,26 @@
  *
  * PROFIT FORENSICZ Phase 0 — forensic engine fixtures (plan docs/plans/feat-statz-profit-forensicz-1.md §9.2/§9.3).
  * Calls the REAL engine (assets/js/neogleamz-engine.js), never a replica.
+ *
+ * Owner answers for feat/profit-numbers-fix Batch 1 "Engine corrections" (plan
+ * docs/plans/feat-profit-numbers-fix-pass1.md), all defaults accepted 2026-12-26:
+ *  Q1 D19a (refund-loss lines: Refunded - Warranty / Scrapped / Restocked): CHANGE. The line keeps the
+ *     value the customer paid; only the money actually refunded is deducted, at order level.
+ *  Q2 D19b (Exchange Replacement value): CHANGE. When the order has a donor row, the replacement rows
+ *     together carry at most the donor value plus money recorded on the replacement row itself
+ *     (its own `total` above zero); the list-price excess is not revenue.
+ *  Q3 D19c (donor label counted twice): CHANGE, narrow rule. A donor row's label cost is dropped only when
+ *     a non-donor, non-voided row of the same order has the same cost to the cent AND the same non-empty
+ *     tracking number.
+ *  Q4 D20 (order total used as a line's revenue): CHANGE. Gift / Warranty / NEEDS ATTENTION never take a
+ *     line value, the order total or the outstanding balance as revenue.
+ *  Q5 D21 (cost-only rows carry costs only): CHANGE. Gift / Warranty / NEEDS ATTENTION add $0 to net, Gross
+ *     and the fee base; they keep COGS and label cost; order-level shipping/tax/credit on them still count (Q-J).
+ *  Q6 D20 fallback for ordinary rows: KEEP. Standard / Refund rows with no line value still take the order
+ *     total (pin FX-D20-2).
+ *  Q7 #1017 / #1019: free swaps of the returned item (the order total is the original order), as D19b assumes.
+ *  Q8 #1041 missing discount on the warranty line: leave the data alone (no engine cap at the order total).
+ *  Q9 BACKFILL gap for legacy "Refunded -" rows: deferred to Batch 2 (analytics-module.js is not touched here).
  */
 
 // Live BOM cost stub (per unit). FX-1 uses recipe C, whose live cost (25) differs from its snapshot (20).
@@ -86,6 +106,94 @@ function summarize(processed) {
 
 const run = (rows) => window.runForensicAccounting(rows.map(r => ({ ...r })));
 
+// ---------- Batch 1 fixtures (plan feat-profit-numbers-fix-pass1.md test plan; synthetic, shaped like the named orders) ----------
+const B1_FX = {
+    // D19a: refund-loss lines keep paid revenue; only money actually refunded is deducted.
+    'FX-D19a-1': () => [ // #1041 shape: no money refunded
+        line({ transaction_type: 'Refunded - Warranty', line_item_id: '1', actual_sale_price: 80, discount_amount: 8, total: 0, cogs_at_sale: 20 }),
+        line({ line_item_id: '2', actual_sale_price: 80, discount_amount: 8, total: 144, cogs_at_sale: 20 })
+    ],
+    'FX-D19a-2': () => [ // #1014 shape: refund smaller than the line, replacement without a donor
+        line({ transaction_type: 'Refunded - Warranty', line_item_id: '1', actual_sale_price: 140, discount_amount: 21, shipping: 7, total: 211, refunded_amount: 34, actual_shipping_cost: 20, cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 85, total: 0, actual_shipping_cost: 6.50, cogs_at_sale: 19 })
+    ],
+    'FX-D19a-3': () => [ // #1037 shape: refund equal to the line
+        line({ transaction_type: 'Refunded - Restocked', actual_sale_price: 140, total: 140, refunded_amount: 140, actual_shipping_cost: 24, cogs_at_sale: 10 })
+    ],
+    'FX-D19a-4': () => [ // no money refunded
+        line({ transaction_type: 'Refunded - Scrapped', actual_sale_price: 50, total: 50, refunded_amount: 0, actual_shipping_cost: 4, cogs_at_sale: 12 })
+    ],
+    'FX-D19a-5': () => [ // refund above the line
+        line({ transaction_type: 'Refunded - Scrapped', actual_sale_price: 50, total: 50, refunded_amount: 60, actual_shipping_cost: 4, cogs_at_sale: 12 })
+    ],
+    'FX-D19a-6': () => [ // pin: a voided row still absorbs its own refund
+        line({ line_item_id: '1', actual_sale_price: 100, total: 100, cogs_at_sale: 20 }),
+        line({ transaction_type: 'Cancelled', line_item_id: '2', actual_sale_price: 50, total: 0, refunded_amount: 50, cogs_at_sale: 10 })
+    ],
+    // D19b: replacement revenue capped at the donor value plus money on the replacement row.
+    'FX-D19b-1': () => [ // #1017 shape
+        line({ transaction_type: 'Post-Ship Exchange', line_item_id: '1', actual_sale_price: 140, discount_amount: 18, shipping: 10, total: 262, actual_shipping_cost: 24, cogs_at_sale: 20 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 6, cogs_at_sale: 28 })
+    ],
+    'FX-D19b-2': () => [ // pin: money recorded on the replacement row widens the allowance
+        line({ transaction_type: 'Post-Ship Exchange', line_item_id: '1', actual_sale_price: 140, discount_amount: 18, shipping: 10, total: 262, actual_shipping_cost: 24, cogs_at_sale: 20 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 8, actual_shipping_cost: 6, cogs_at_sale: 28 })
+    ],
+    'FX-D19b-3': () => [ // pin: no donor, no cap
+        line({ transaction_type: 'Exchange Replacement', actual_sale_price: 85, total: 0, actual_shipping_cost: 6, cogs_at_sale: 19 })
+    ],
+    'FX-D19b-4': () => [ // free-swap donor (value $0)
+        line({ transaction_type: 'Post-Ship Exchange', line_item_id: '1', actual_sale_price: 13, discount_amount: 13, total: 0, cogs_at_sale: 0 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 50, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ],
+    'FX-D19b-5': () => [ // two replacements share the donor allowance in carrier-key order
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '5001', actual_sale_price: 100, total: 100, lineitem_fulfillment_status: 'pending', cogs_at_sale: 20 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '5002', actual_sale_price: 60, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '5003', actual_sale_price: 60, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ],
+    // D19c: a donor label equal (cost and tracking) to a non-donor label is counted once.
+    'FX-D19c-1': () => [ // #1019 labels only
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, shipping: 7, total: 267, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 28 })
+    ],
+    'FX-D19c-2': () => [ // #1019 exact shape: D19b and D19c together
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, discount_amount: 13, shipping: 7, total: 254, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 28 })
+    ],
+    'FX-D19c-3': () => [ // pin: same cost, different tracking -> both labels count
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, shipping: 7, total: 267, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T2', cogs_at_sale: 28 })
+    ],
+    'FX-D19c-4': () => [ // pin: two Standard rows with the same cost and tracking -> both labels count
+        line({ line_item_id: '1', actual_sale_price: 50, total: 100, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 10 }),
+        line({ line_item_id: '2', actual_sale_price: 50, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 10 })
+    ],
+    'FX-D19c-5': () => [ // pin: same cost, tracking on the donor only -> both labels count
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, shipping: 7, total: 267, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 7.50, tracking_number: '  ', cogs_at_sale: 28 })
+    ],
+    'FX-D19c-6': () => [ // pin: the matching row is voided -> the donor label counts
+        line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 130, shipping: 7, total: 267, actual_shipping_cost: 7.50, tracking_number: 'T1', lineitem_fulfillment_status: 'pending', cogs_at_sale: 28 }),
+        line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 130, total: 0, actual_shipping_cost: 6, cogs_at_sale: 28 }),
+        line({ transaction_type: 'Cancelled', line_item_id: '3', actual_sale_price: 10, total: 0, actual_shipping_cost: 7.50, tracking_number: 'T1', cogs_at_sale: 1 })
+    ],
+    // D20: the order total is never a cost-only line's revenue.
+    'FX-D20-1': () => [
+        line({ transaction_type: 'Gift', line_item_id: '1', actual_sale_price: 25, discount_amount: 25, total: 100, actual_shipping_cost: 0, cogs_at_sale: 8 }),
+        line({ line_item_id: '2', actual_sale_price: 100, total: 0, actual_shipping_cost: 6, cogs_at_sale: 20 })
+    ],
+    'FX-D20-2': () => [ // pin (Q6): a Standard row with no line value still takes the order total
+        line({ internal_recipe_name: 'Z', actual_sale_price: 0, total: 100 })
+    ],
+    // D21: cost-only rows carry costs only.
+    'FX-D21-2': () => [
+        line({ transaction_type: 'Gift', actual_sale_price: 40, discount_amount: 10, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ],
+    'FX-D21-3': () => [ // shipping the customer paid on a warranty box still counts (Q-J)
+        line({ transaction_type: 'Warranty', actual_sale_price: 100, shipping: 6, total: 6, actual_shipping_cost: 5, cogs_at_sale: 10 })
+    ]
+};
+
 // ---------- fixtures (§9.2) ----------
 const FX = {
     'FX-1': () => [line({ internal_recipe_name: 'C', actual_sale_price: 100, discount_amount: 10, shipping: 8, taxes: 5, total: 103, cogs_at_sale: 20.00, actual_shipping_cost: 6.50 })],
@@ -108,7 +216,8 @@ const FX = {
     'FX-8': () => [line({ Source: 'eBay', actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10 })],
     'FX-9': () => [line({ actual_sale_price: 60, total: 60, actual_shipping_cost: 0, cogs_at_sale: 15 })],
     'FX-10': () => [line({ transaction_type: 'Gift', actual_sale_price: 40, discount_amount: 40, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })],
-    'FX-11': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })]
+    'FX-11': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })],
+    ...B1_FX
 };
 
 describe('Cent quantizer (Q-I: half away from zero)', () => {
@@ -214,12 +323,170 @@ describe('Engine fixtures FX-1 ... FX-11 (exact cents)', () => {
         expect(p[0].engineParts.carrierTier).toBe(3);
     });
 
-    test('FX-11: Warranty with list price exposes the D21 residual', () => {
-        const s = summarize(run(FX['FX-11']()));
-        expect(s.net).toBe(8180);
-        expect(s.gross).toBe(0);
-        expect(s.gross - s.fees - s.postage - s.cogs).toBe(-1820);
-        expect(s.residual).toBe(10000);
+    test('FX-11 (FX-D21-1): Warranty with a list price carries costs only and closes (D21; was net 8180, residual 10000)', () => {
+        const p = run(FX['FX-11']());
+        const s = summarize(p);
+        expect(s).toMatchObject({ charges: 0, gross: 0, fees: 0, postage: 500, cogs: 1000, net: -1500, residual: 0 });
+        expect(p[0].engineParts).toMatchObject({ productSales: 0, discount: 0, feeBasis: 'None' });
+        expect(p[0].engineGrossCaptured).toBe(0);
+    });
+});
+
+describe('Batch 1 D19a: refund-loss lines keep paid revenue, only money refunded is deducted', () => {
+    test('FX-D19a-1 (#1041 shape, nothing refunded): both lines count', () => {
+        const p = run(FX['FX-D19a-1']());
+        expect(summarize(p)).toMatchObject({ charges: 14400, refunds: 0, gross: 14400, fees: 448, postage: 0, cogs: 4000, net: 9952, residual: 0 });
+        const rw = p.find(r => r.transaction_type === 'Refunded - Warranty');
+        expect(rw.engineParts).toMatchObject({ productSales: 80, discount: 8, isCarrier: false });
+        expect(rw.engineGrossCaptured).toBe(72);
+        expect(rw.isCostOnlyItem).toBe(true); // kept as-is (ORDERZ Average Order Net denominator)
+        expect(rw._carriesRevenue).toBeUndefined(); // private flag never leaks
+    });
+
+    test('FX-D19a-2 (#1014 shape): refund 34 applied at order level on the replacement carrier', () => {
+        const p = run(FX['FX-D19a-2']());
+        expect(summarize(p)).toMatchObject({ charges: 21100, refunds: 3400, gross: 17700, fees: 642, postage: 2650, cogs: 4700, net: 9708, residual: 0 });
+        const carrier = p.find(r => r.engineParts.isCarrier);
+        expect(carrier.transaction_type).toBe('Exchange Replacement');
+        expect(carrier.applied_order_refund).toBe(34);
+        expect(carrier.engineParts.productSales).toBe(85); // no donor -> D19b does not cap
+    });
+
+    test('FX-D19a-3 (#1037 shape): refund equal to the line, gross 0, the fee stays', () => {
+        const p = run(FX['FX-D19a-3']());
+        expect(summarize(p)).toMatchObject({ charges: 14000, refunds: 14000, gross: 0, fees: 436, postage: 2400, cogs: 0, net: -2836, residual: 0 });
+        expect(p[0].engineParts.carrierTier).toBe(3);
+    });
+
+    test('FX-D19a-4: no refund recorded keeps the full line', () => {
+        expect(summarize(run(FX['FX-D19a-4']()))).toMatchObject({ charges: 5000, refunds: 0, gross: 5000, fees: 175, postage: 400, cogs: 1200, net: 3225, residual: 0 });
+    });
+
+    test('FX-D19a-5: refund above the line deducts the money refunded (gross can go negative)', () => {
+        expect(summarize(run(FX['FX-D19a-5']()))).toMatchObject({ charges: 5000, refunds: 6000, gross: -1000, fees: 175, postage: 400, cogs: 1200, net: -2775, residual: 0 });
+    });
+
+    test('FX-D19a-6 (pin): a Cancelled row still absorbs its own refund (no concession)', () => {
+        const p = run(FX['FX-D19a-6']());
+        expect(summarize(p)).toMatchObject({ charges: 10000, refunds: 0, gross: 10000, fees: 320, cogs: 2000, net: 7680, residual: 0 });
+        expect(p.some(r => r.applied_order_refund !== undefined)).toBe(false);
+    });
+
+    test('refund consumed by exchange credit comes off first (unchanged)', () => {
+        // Donor 100 vs replacement 80 leaves 20 credit; a 30 refund consumes it and concedes only 10 on top of a 50 refund-loss line.
+        const p = run([
+            line({ transaction_type: 'Pre-Ship Exchange', line_item_id: '1', actual_sale_price: 100, total: 150, refunded_amount: 30, lineitem_fulfillment_status: 'pending', cogs_at_sale: 20 }),
+            line({ transaction_type: 'Exchange Replacement', line_item_id: '2', actual_sale_price: 80, total: 0, actual_shipping_cost: 6, cogs_at_sale: 15 }),
+            line({ transaction_type: 'Refunded - Scrapped', line_item_id: '3', actual_sale_price: 50, total: 0, cogs_at_sale: 5 })
+        ]);
+        const s = summarize(p);
+        expect(s).toMatchObject({ refunds: 1000, residual: 0 });
+        expect(s.charges).toBe(13000); // 80 + 50, credit 0 after consumption
+        expect(p.find(r => r.engineParts.isCarrier).applied_order_refund).toBe(10);
+    });
+});
+
+describe('Batch 1 D19b: replacement revenue capped at what the customer was charged', () => {
+    test('FX-D19b-1 (#1017 shape): replacement 130 capped at the donor value 122; both labels stay', () => {
+        const p = run(FX['FX-D19b-1']());
+        expect(summarize(p)).toMatchObject({ charges: 13200, gross: 13200, fees: 413, postage: 3000, cogs: 2800, net: 6987, residual: 0 });
+        const rep = p.find(r => r.transaction_type === 'Exchange Replacement');
+        expect(rep.engineParts.productSales).toBe(122);
+        expect(rep.trueLineCaptured).toBe(122);
+        expect(rep.work).toContain('[Replacement Funded]');
+        expect(rep.revenueDerivation.startsWith('True Line Value:')).toBe(true);
+        expect(rep.revenueDerivation).toContain('capped from $130.00 list');
+    });
+
+    test('FX-D19b-2 (pin): money on the replacement row widens the allowance (unchanged 7764)', () => {
+        const p = run(FX['FX-D19b-2']());
+        expect(summarize(p)).toMatchObject({ net: 7764, residual: 0 });
+        expect(p.find(r => r.transaction_type === 'Exchange Replacement').revenueDerivation).not.toContain('capped');
+    });
+
+    test('FX-D19b-3 (pin): no donor, no cap', () => {
+        expect(summarize(run(FX['FX-D19b-3']()))).toMatchObject({ charges: 8500, fees: 277, net: 5723, residual: 0 });
+    });
+
+    test('FX-D19b-4: a $0 free-swap donor gives the replacement $0 revenue', () => {
+        const p = run(FX['FX-D19b-4']());
+        expect(summarize(p)).toMatchObject({ charges: 0, gross: 0, fees: 0, postage: 500, cogs: 1000, net: -1500, residual: 0 });
+        expect(p.find(r => r.transaction_type === 'Exchange Replacement').engineParts.productSales).toBe(0);
+    });
+
+    test('FX-D19b-5: two replacements share the allowance in carrier-key order, for every input order', () => {
+        const rows = FX['FX-D19b-5']();
+        const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        perms.forEach(order => {
+            const p = run(order.map(k => rows[k]));
+            const byLi = Object.fromEntries(p.map(r => [r.line_item_id, r]));
+            expect(byLi['5002'].trueLineCaptured).toBe(60);
+            expect(byLi['5003'].trueLineCaptured).toBe(40);
+            expect(summarize(p)).toMatchObject({ charges: 10000, gross: 10000, fees: 320, postage: 1000, cogs: 2000, net: 6680, residual: 0 });
+        });
+    });
+
+    test('FX-4 (pin): donor worth more than the replacement is not capped', () => {
+        const p = run(FX['FX-4']());
+        expect(p.find(r => r.transaction_type === 'Exchange Replacement').engineParts.productSales).toBe(80);
+        expect(summarize(p).net).toBe(8260);
+    });
+});
+
+describe('Batch 1 D19c: a donor label equal to a non-donor label is counted once', () => {
+    test('FX-D19c-1 (#1019 labels only): one label counted', () => {
+        const p = run(FX['FX-D19c-1']());
+        expect(summarize(p)).toMatchObject({ charges: 13700, fees: 427, postage: 750, cogs: 2800, net: 9723, residual: 0 });
+        const donor = p.find(r => r.transaction_type === 'Pre-Ship Exchange');
+        expect(donor.actShipCost).toBe(0);
+        expect(donor.engineParts.postageBasis).toBe('None');
+    });
+
+    test('FX-D19c-2 (#1019 exact shape): D19b and D19c together', () => {
+        expect(summarize(run(FX['FX-D19c-2']()))).toMatchObject({ charges: 12400, fees: 390, postage: 750, cogs: 2800, net: 8460, residual: 0 });
+    });
+
+    test.each([
+        ['FX-5 (same cost, no tracking)', 'FX-5', 1200],
+        ['FX-D19b-1 (different costs)', 'FX-D19b-1', 3000],
+        ['FX-D19c-3 (different tracking)', 'FX-D19c-3', 1500],
+        ['FX-D19c-4 (two Standard rows)', 'FX-D19c-4', 1500],
+        ['FX-D19c-5 (blank tracking on one row)', 'FX-D19c-5', 1500],
+        ['FX-D19c-6 (matching row is voided)', 'FX-D19c-6', 1350]
+    ])('pin %s: both labels count', (_name, id, postage) => {
+        expect(summarize(run(FX[id]()))).toMatchObject({ postage, residual: 0 });
+    });
+
+    test('pins: exact nets for the negative cases', () => {
+        expect(summarize(run(FX['FX-D19c-3']())).net).toBe(8973);
+        expect(summarize(run(FX['FX-D19c-4']())).net).toBe(6180);
+        expect(summarize(run(FX['FX-D19c-5']())).net).toBe(8973);
+        expect(summarize(run(FX['FX-D19c-6']())).net).toBe(9123);
+    });
+});
+
+describe('Batch 1 D20 / D21: cost-only rows carry costs only', () => {
+    test('FX-D20-1: a fully discounted Gift never inherits the order total', () => {
+        const p = run(FX['FX-D20-1']());
+        expect(summarize(p)).toMatchObject({ charges: 10000, gross: 10000, fees: 320, postage: 600, cogs: 2800, net: 6280, residual: 0 });
+        expect(p.find(r => r.transaction_type === 'Gift').trueLineCaptured).toBe(0);
+    });
+
+    test('FX-D20-2 (pin, Q6): a Standard row with no line value keeps the order-total fallback', () => {
+        expect(summarize(run(FX['FX-D20-2']()))).toMatchObject({ charges: 10000, fees: 320, net: 9680, residual: 0 });
+    });
+
+    test('FX-D21-2: a part-discounted Gift adds nothing to net, Gross or the fee base', () => {
+        expect(summarize(run(FX['FX-D21-2']()))).toMatchObject({ charges: 0, gross: 0, fees: 0, postage: 500, cogs: 1000, net: -1500, residual: 0 });
+    });
+
+    test('FX-D21-3: shipping collected on a Warranty carrier still counts (Q-J)', () => {
+        expect(summarize(run(FX['FX-D21-3']()))).toMatchObject({ charges: 600, gross: 600, fees: 47, postage: 500, cogs: 1000, net: -947, residual: 0 });
+    });
+
+    test('a cost-only row never takes the Outstanding Balance as revenue', () => {
+        const p = run([line({ transaction_type: 'NEEDS ATTENTION', actual_sale_price: 0, total: 40, 'Outstanding Balance': 40, cogs_at_sale: 10 })]);
+        expect(summarize(p)).toMatchObject({ charges: 0, fees: 0, net: -1000, residual: 0 });
     });
 });
 
@@ -394,6 +661,69 @@ describe('Permutation invariance', () => {
             const s = summarize(a);
             expect(s.captured).toBe(s.charges - s.refunds);
         }
+    });
+});
+
+// ---------- Batch 1 seeded property test: exchange-heavy orders (own seed; the shared generator above is untouched) ----------
+const EXCH_TYPES = ['Standard', 'Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange', 'Exchange Replacement', 'Exchange Replacement',
+    'Refunded - Warranty', 'Refunded - Scrapped', 'Refunded - Restocked', 'Gift', 'Warranty', 'Cancelled'];
+
+function exchangeOrder(rand, n) {
+    const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+    const money = (max) => Math.round(rand() * max * 100) / 100;
+    const count = 2 + Math.floor(rand() * 4);
+    const shared = `TRK${n}`;
+    const rows = [];
+    for (let k = 0; k < count; k++) {
+        rows.push(line({
+            order_id: `#X${n}`,
+            line_item_id: pick([null, String(2000 + k), String(2000 + Math.floor(rand() * 9))]),
+            transaction_type: pick(EXCH_TYPES),
+            Source: pick(['web', 'eBay', 'manual']),
+            fulfillment_status: pick(['fulfilled', 'unfulfilled']),
+            lineitem_fulfillment_status: pick(['fulfilled', 'pending']),
+            internal_recipe_name: pick(['A', 'B', 'Z']),
+            qty_sold: 1 + Math.floor(rand() * 2),
+            actual_sale_price: money(150),
+            discount_amount: rand() < 0.3 ? money(20) : 0,
+            shipping: k === 0 ? money(12) : 0,
+            taxes: k === 0 ? money(9) : 0,
+            total: rand() < 0.5 ? money(300) : 0,
+            refunded_amount: rand() < 0.3 ? money(120) : 0,
+            actual_shipping_cost: pick([0, 5, 7.57]),
+            tracking_number: pick([shared, shared, null, '', `TRK${n}-${k}`]),
+            cogs_at_sale: rand() < 0.6 ? money(40) : null
+        }));
+    }
+    return rows;
+}
+
+describe('Batch 1 seeded property test (exchange-heavy orders)', () => {
+    test('400 seeded orders: permutation-stable, one carrier, Σ captured = charges − refunds, residual 0 on the constrained shape', () => {
+        const rand = mulberry32(20261226);
+        let constrained = 0;
+        for (let n = 0; n < 400; n++) {
+            const rows = exchangeOrder(rand, n);
+            const shuffled = [...rows];
+            for (let i = shuffled.length - 1; i > 0; i--) {
+                const j = Math.floor(rand() * (i + 1));
+                [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+            }
+            const a = run(rows);
+            const b = run(shuffled);
+            const byId = new Map(b.map(r => [r.id, rowSignature(r)]));
+            a.forEach(r => expect(rowSignature(r)).toEqual(byId.get(r.id)));
+            expect(a.filter(r => r.engineParts.isCarrier)).toHaveLength(1);
+            a.forEach(r => expect(r._carriesRevenue).toBeUndefined());
+            const s = summarize(a);
+            expect(s.captured).toBe(s.charges - s.refunds);
+            // Constrained shape: shipping on one (non-voided) row and no voided row at all.
+            if (!rows.some(r => r.transaction_type === 'Cancelled')) {
+                constrained += 1;
+                expect(s.residual).toBe(0);
+            }
+        }
+        expect(constrained).toBeGreaterThan(100);
     });
 });
 
