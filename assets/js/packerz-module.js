@@ -627,7 +627,9 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
                         .from('work_orders')
                         .select('wip_state')
                         .eq('wo_id', orderId);
-                    if (!woErr && woRows && woRows.length > 0 && woRows[0].wip_state && woRows[0].wip_state.qa_cleared_at) {
+                    let woState = (!woErr && woRows && woRows.length > 0) ? woRows[0].wip_state : null;
+                    if (typeof woState === 'string') { try { woState = JSON.parse(woState); } catch (_e) { woState = null; } }
+                    if (woState && typeof woState === 'object' && woState.qa_cleared_at) {
                         isCleared = true;
                     }
                 }
@@ -1164,7 +1166,14 @@ async function signoffPackerzQA() {
                     alert("Critical Database Warning: Your QA Signoff was not committed! Work order not found.");
                     return;
                 }
-                const freshState = freshRows[0].wip_state;
+                let freshState = freshRows[0].wip_state;
+                // Older rows may hold wip_state as a JSON string; parse it so the merge keeps every key.
+                if (typeof freshState === 'string') {
+                    try { freshState = JSON.parse(freshState); } catch (_e) {
+                        alert("Critical Database Warning: Your QA Signoff was not committed! The work order status data could not be read.");
+                        return;
+                    }
+                }
                 const baseState = (freshState && typeof freshState === 'object' && !Array.isArray(freshState)) ? freshState : {};
                 const mergedState = Object.assign({}, baseState, { qa_cleared_at: qaClearedAt, qa_user: qaUser });
 

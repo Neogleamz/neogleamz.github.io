@@ -1691,7 +1691,7 @@ window.splitLongBackupCells = function(rows, maxLen = BACKUP_CELL_MAX) {
                 let end = Math.min(pos + maxLen, val.length);
                 const last = val.charCodeAt(end - 1);
                 // never cut a surrogate pair (emoji) in half
-                if (end < val.length && last >= 0xD800 && last <= 0xDBFF) end--;
+                if (end < val.length && end > pos + 1 && last >= 0xD800 && last <= 0xDBFF) end--;
                 const name = part === 1 ? key : `${key}__part${part}`;
                 if (part > 1 && Object.prototype.hasOwnProperty.call(row, name)) {
                     throw new Error(`Backup column "${name}" collides with the split-cell marker for "${key}"`);

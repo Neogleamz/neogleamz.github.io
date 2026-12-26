@@ -325,8 +325,9 @@ const EXPECTED_LOCAL_ORDER = [
     'socialz-module', 'tipz-module', 'barcodz-module', 'label-designer', 'labelz-module',
     'system-nav-scroll', 'editz-dispatch-module',
 ];
-// Known odd stamp (not bumped by the version script); tracked as a follow-up.
-const VERSION_STAMP_EXCEPTIONS = { 'label-designer': '1' };
+// Local scripts whose stamp is deliberately not the version-script format. None since 2026-12-25
+// (label-designer moved from a fixed "?v=1" to the normal stamp so the version script bumps it).
+const VERSION_STAMP_EXCEPTIONS = {};
 // Lines in index.html that hold an on<event>= attribute. Batch 5 took this from 13 to 0 (hover moved to
 // stylesheet classes, the snapshot resizer to a data-mousedown token); script-src no longer allows them.
 const MAX_INLINE_HANDLER_LINES = 0;

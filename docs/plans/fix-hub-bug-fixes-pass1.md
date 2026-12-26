@@ -218,6 +218,7 @@ This section is the plan's single leftovers list. Format: `<item> [Files: ...] -
 - The disabled Upload button shows its hint as a tooltip only -> 🚫 No task: by design
 - Spool totals and the non-template print path are not capped at 500 -> 🚫 No task: below threshold
 - Master Reference Mermaid node and notes -> ✅ Fixed (this batch's ledger commit)
+- Ship-review minors (a text-typed status value on older work orders, the label designer script kept a fixed cache stamp, a split-loop guard for tiny limits) -> ✅ Fixed (ship-it review commit)
 
 ## Batch 1 evidence
 - Tests: 46 suites, 2027 tests passing (baseline 42 / 1874); ESLint 0; XSS scanner unchanged (0 new); inline handler lines in assets/js 3 -> 1.
