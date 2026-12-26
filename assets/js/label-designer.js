@@ -389,9 +389,10 @@ function ldRender() {
     
     const parseVal = (val) => {
         if (!val) return '';
-        return val.replace(/\{\{PRODUCT_NAME\}\}/g, ctxName)
-                  .replace(/\{\{SKU\}\}/g, ctxSku)
-                  .replace(/\{\{BARCODE\}\}/g, ctxBarcode);
+        // Replacer functions: a "$&"-style sequence inside the value is inserted literally.
+        return val.replace(/\{\{PRODUCT_NAME\}\}/g, () => ctxName)
+                  .replace(/\{\{SKU\}\}/g, () => ctxSku)
+                  .replace(/\{\{BARCODE\}\}/g, () => ctxBarcode);
     };
 
     // Convert inches to pixels for display. Browsers assume 96 DPI for CSS 'in' units.
@@ -608,6 +609,15 @@ function ldPrintNumber(value, fallback) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+// Spool quantity as a whole number from 0 to LD_PRINT_MAX_QTY (anything unreadable or negative is 0).
+const LD_PRINT_MAX_QTY = 500;
+
+function ldPrintQty(value) {
+    const n = Math.floor(Number(value));
+    if (Number.isNaN(n) || n < 0) return 0;
+    return Math.min(n, LD_PRINT_MAX_QTY);
+}
+
 function ldPrintKeyword(value, allowed, fallback) {
     const v = String(value);
     return allowed.includes(v) ? v : fallback;
@@ -650,8 +660,11 @@ window.click_ldPrintState = function() {
         ? window.barcodzSpoolQueue 
         : [{ name: 'Template Demo', slug: '123456789', qty: 1 }];
 
+    let anyCapped = false;
     itemsToPrint.forEach(item => {
-        for (let q = 0; q < item.qty; q++) {
+        const qty = ldPrintQty(item.qty);
+        if (Number(item.qty) > LD_PRINT_MAX_QTY) anyCapped = true;
+        for (let q = 0; q < qty; q++) {
             totalPrinted++;
             printHtml += '<div class="ld-page">';
             
@@ -660,9 +673,10 @@ window.click_ldPrintState = function() {
             const ctxSku = typeof window.getItemSKUValue === 'function' ? window.getItemSKUValue(item.name) : item.slug;
             const parseVal = (val) => {
                 if (!val) return '';
-                return val.replace(/\{\{PRODUCT_NAME\}\}/g, ctxName)
-                          .replace(/\{\{SKU\}\}/g, ctxSku)
-                          .replace(/\{\{BARCODE\}\}/g, ctxBarcode);
+                // Replacer functions: a "$&"-style sequence inside the value is inserted literally.
+                return val.replace(/\{\{PRODUCT_NAME\}\}/g, () => ctxName)
+                          .replace(/\{\{SKU\}\}/g, () => ctxSku)
+                          .replace(/\{\{BARCODE\}\}/g, () => ctxBarcode);
             };
 
             window.ldState.elements.forEach(el => {
@@ -711,6 +725,9 @@ window.click_ldPrintState = function() {
     });
     
     printHtml += '</body></html>';
+    if (anyCapped && typeof setMasterStatus === 'function') {
+        setMasterStatus(`Label quantity capped at ${LD_PRINT_MAX_QTY} per item.`, 'mod-error');
+    }
     doc.open();
     doc.write(printHtml);
     doc.close();
@@ -730,6 +747,7 @@ window.click_ldPrintState = function() {
                         <div style="font-size:48px; margin-bottom:10px;">🖨️</div>
                         <h2 style="margin:0 0 10px 0; color:var(--text-heading);">Print Verification</h2>
                         <p style="color:var(--text-main); margin-bottom:20px;">Did all <b>${totalPrinted}</b> labels print successfully?</p>
+                        ${anyCapped ? `<p style="color:var(--text-muted); margin-bottom:20px;">Some quantities were capped at ${LD_PRINT_MAX_QTY} labels per item.</p>` : ''}
                         <div style="display:flex; gap:10px; justify-content:center;">
                             <button class="btn-green" data-click="click_confirmPrintSuccess" data-total="${totalPrinted}" data-size="${window.ldState.paperProfile || (window.ldState.widthIn + 'x' + window.ldState.heightIn)}" style="padding:10px 20px; font-weight:bold; font-size:16px; cursor:pointer;">✅ Yes</button>
                             <button class="btn-red" data-click="click_cancelPrintSuccess" style="padding:10px 20px; font-weight:bold; font-size:16px; cursor:pointer;">❌ No</button>

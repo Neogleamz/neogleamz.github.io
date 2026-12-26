@@ -204,3 +204,156 @@ describe('label print document: escapes interpolated label values', () => {
         expect(style).toContain('justify-content:flex-end;');
     });
 });
+
+// --- Hub bug fixes pass 1, item 5: replacement-pattern text and the print quantity -------------------
+// A product name, SKU or barcode that contains "$&", "$'", a back-tick-dollar pair or "$1" must print
+// exactly as typed (String.replace treats those as special unless a replacer function is used), and the
+// spool quantity is coerced to a whole number from 0 to 500.
+
+const TRICKY = [
+    { label: '$&', value: 'Pro $& Kit' },
+    { label: "$'", value: "Pro $' Kit" },
+    { label: '`$ (back-tick dollar)', value: 'Pro $`' + ' Kit' },
+    { label: '$1', value: 'Pro $1 Kit' },
+];
+
+function pageCount(html) {
+    return (html.match(/class="ld-page"/g) || []).length;
+}
+
+describe('label print document: replacement-pattern text prints literally', () => {
+    test.each(TRICKY)('print: product name, SKU and barcode containing $label stay literal', ({ value }) => {
+        window.barcodzSpoolQueue = [{ name: value, slug: value, qty: 1 }];
+        window.getItemSKUValue = jest.fn(() => value);
+        const { parsed } = print();
+
+        const spans = [...parsed.querySelectorAll('.ld-page span')].map((s) => s.textContent);
+        expect(spans).toEqual([value, `SKU: ${value}`, 'Made by "Neogleamz"']);
+        const caption = parsed.querySelector('.ld-page img').nextElementSibling;
+        expect(caption.textContent).toBe(value);
+        expect(window.bwipjs.toCanvas.mock.calls[0][1].text).toBe(value);
+    });
+
+    test.each(TRICKY)('preview: product name, SKU and barcode containing $label stay literal', ({ value }) => {
+        document.body.insertAdjacentHTML('beforeend', '<div id="ldCanvas"></div>');
+        try {
+            window.barcodzSpoolQueue = [{ name: value, slug: value, qty: 1 }];
+            window.getItemSKUValue = jest.fn(() => value);
+            window.ldState.previewSlug = value;
+            window.ldState.selectedId = null;
+            window.ldState.elements = [
+                { id: 'el_a', type: 'text', x: 0.1, y: 0.1, width: 1.5, height: 0.3, value: '{{PRODUCT_NAME}}', fontSize: 14, fontWeight: 'bold', textAlign: 'center' },
+                { id: 'el_b', type: 'text', x: 0.1, y: 0.5, width: 1.5, height: 0.3, value: 'SKU: {{SKU}}', fontSize: 10, fontWeight: 'normal', textAlign: 'left' },
+            ];
+            window.click_ldAddBarcode();
+            const canvas = document.getElementById('ldCanvas');
+            const spans = [...canvas.querySelectorAll('span')].map((s) => s.textContent);
+            expect(spans).toEqual([value, `SKU: ${value}`]);
+            const caption = canvas.querySelector('canvas').nextElementSibling;
+            expect(caption.textContent).toBe(value);
+            expect(window.bwipjs.toCanvas.mock.calls[0][1].text).toBe(value);
+        } finally {
+            window.ldState.previewSlug = null;
+            document.getElementById('ldCanvas').remove();
+        }
+    });
+});
+
+describe('label print document: quantity is a whole number from 0 to 500', () => {
+    beforeEach(() => {
+        window.setMasterStatus = jest.fn();
+        window.ldState.elements = [window.ldState.elements[0]];
+    });
+    afterEach(() => {
+        delete window.setMasterStatus;
+    });
+
+    test.each([
+        ['3', 3],
+        [3, 3],
+        [-1, 0],
+        ['abc', 0],
+        ['', 0],
+        [null, 0],
+        [undefined, 0],
+        [2.7, 2],
+        ['2.7', 2],
+        [NaN, 0],
+        [500, 500],
+    ])('quantity %p prints %p pages', (qty, expected) => {
+        window.barcodzSpoolQueue = [{ name: 'Trail Lytz', slug: 'TRAIL-7', qty }];
+        if (expected === 0) {
+            // Nothing to print: the routine still writes one (empty) document, with no pages in it.
+            const { html } = print();
+            expect(pageCount(html)).toBe(0);
+        } else {
+            const { html } = print();
+            expect(pageCount(html)).toBe(expected);
+        }
+        expect(window.setMasterStatus).not.toHaveBeenCalled();
+    });
+
+    test('a huge quantity is capped at 500 and the status bar says so', () => {
+        window.barcodzSpoolQueue = [{ name: 'Trail Lytz', slug: 'TRAIL-7', qty: 1e9 }];
+        const { html } = print();
+        expect(pageCount(html)).toBe(500);
+        expect(window.setMasterStatus).toHaveBeenCalledTimes(1);
+        const [msg, cls] = window.setMasterStatus.mock.calls[0];
+        expect(msg).toContain('500');
+        expect(msg.toLowerCase()).toContain('capped');
+        expect(cls).toBe('mod-error');
+    });
+
+    test('600 is capped to 500; two items add up and only the capped one is cut', () => {
+        window.barcodzSpoolQueue = [
+            { name: 'A', slug: 'A-1', qty: 600 },
+            { name: 'B', slug: 'B-1', qty: '2' },
+        ];
+        const { html } = print();
+        expect(pageCount(html)).toBe(502);
+        expect(window.setMasterStatus).toHaveBeenCalledTimes(1);
+    });
+
+    test('the print-verification pop-up carries the capped sentence and the real total', () => {
+        window.click_confirmPrintSuccess = jest.fn();
+        const iframe = document.getElementById('ldPrintEngineIframe');
+        iframe.contentWindow.print = jest.fn();
+        jest.clearAllTimers();
+        try {
+            window.barcodzSpoolQueue = [{ name: 'Trail Lytz', slug: 'TRAIL-7', qty: 600 }];
+            print();
+            jest.advanceTimersByTime(4000);
+            const modal = document.getElementById('printConfirmModal');
+            expect(modal).not.toBeNull();
+            expect(modal.textContent).toContain('500');
+            expect(modal.textContent.toLowerCase()).toContain('capped');
+            expect(modal.querySelector('[data-total]').getAttribute('data-total')).toBe('500');
+        } finally {
+            const modal = document.getElementById('printConfirmModal');
+            if (modal) modal.remove();
+            delete window.click_confirmPrintSuccess;
+            jest.clearAllTimers();
+        }
+    });
+
+    test('the pop-up has no capped sentence when nothing was capped', () => {
+        window.click_confirmPrintSuccess = jest.fn();
+        const iframe = document.getElementById('ldPrintEngineIframe');
+        iframe.contentWindow.print = jest.fn();
+        jest.clearAllTimers();
+        try {
+            window.barcodzSpoolQueue = [{ name: 'Trail Lytz', slug: 'TRAIL-7', qty: 3 }];
+            print();
+            jest.advanceTimersByTime(4000);
+            const modal = document.getElementById('printConfirmModal');
+            expect(modal).not.toBeNull();
+            expect(modal.textContent.toLowerCase()).not.toContain('capped');
+            expect(modal.querySelector('[data-total]').getAttribute('data-total')).toBe('3');
+        } finally {
+            const modal = document.getElementById('printConfirmModal');
+            if (modal) modal.remove();
+            delete window.click_confirmPrintSuccess;
+            jest.clearAllTimers();
+        }
+    });
+});
