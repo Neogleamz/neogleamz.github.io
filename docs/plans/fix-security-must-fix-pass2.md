@@ -202,7 +202,7 @@ None. No table, column, view, rule, routine, right or setting is created, change
 
 ## Out-of-scope findings
 This section is also the plan's follow-ups list.
-- 6 minor items below threshold (cosmetic, naming, copy tidy-ups in the touched pairing pages). Nothing else qualifies.
+- 6 minor items below threshold (cosmetic, naming, copy tidy-ups in the touched pairing pages). Nothing else qualifies. → 🚫 No task: below threshold
 
 ## Follow-ups
 ### Dispositions after Batch 2 (owner "proceed", all defaults, 2026-12-24)

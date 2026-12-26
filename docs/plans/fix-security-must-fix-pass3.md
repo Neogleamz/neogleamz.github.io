@@ -201,7 +201,7 @@ None. No button, modal or element is added, removed or moved; the Mermaid Archit
 This section is also the plan's follow-ups list. Each item is website scope; below-threshold items are only counted.
 - The SOP media picker's file listing, move/copy and folder creation lacked a read or change rule → ✅ Fixed (this batch's code commit; admin-only read and change rules)
 - Public reads of the bucket stay open by design (Owner question 2) → 🚫 No task: by design
-- 2 minor documentation and cleanup items below threshold.
+- 2 minor documentation and cleanup items below threshold. → 🚫 No task: below threshold
 
 ## Follow-ups
 Single leftovers list is the section above. Dispositions are recorded after the owner's "proceed" and the batch (format: `<item> → ✅ Fixed (<sha>) | 📌 Tracked in <slug> | 📥 Logged to <slug | Inbox> | 🚫 No task: <reason>`). Nothing is logged by this plan; subagents never create tasks.
