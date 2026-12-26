@@ -53,7 +53,7 @@ Run when the owner invokes `/wind-down` or clearly ends the session. This is the
    - Never stop port 5500 (the owner's IDE Live Server) or any IDE process (e.g. `Antigravity IDE.exe`, `Code.exe`); report it as "IDE-hosted Live Server, left running". Stop only servers and background shells this session started. Report other listeners without stopping them.
    - Close the Playwright browser (`browser_close`) and any brainstorming Visual Companion server this session started.
 
-9. **Next priority:** ask *"What is the #1 priority for our next session?"* (output section 5) as a clickable question, with the 2-3 candidates as options (top candidate first, "(Recommended)"). When the owner answers, move that task to the top of **its own** priority section (change its P-level only with the owner's consent), state the resulting order in plain English, and commit it as `chore(ledger): set next-session priority` (push on `main`).
+9. **Next priority:** ask *"What is the #1 priority for our next session?"* (output section 5) as a clickable question whose options are **runnable commands** relevant right then (owner, 2026-12-25), top candidate first with "(Recommended)": for example "Run /bucketlist — <next task, batch> (Recommended)", "Run /ship-it — <branch waiting to ship>", "Run /release — vX.Y.Z patch" (the level worked out first, as in [release.md](.claude/commands/release.md) step 1) or "Done for today". Pick the 2-4 that fit the moment (open tasks, unshipped branches, unreleased work). A clicked command runs at once (its own gates still apply). Whichever task the choice points at, move it to the top of **its own** priority section (change its P-level only with the owner's consent), state the resulting order in plain English, and commit it as `chore(ledger): set next-session priority` (push on `main`); skip the commit when the order is already right.
 
 ---
 
@@ -106,7 +106,7 @@ Report every trap and loose end from steps 3–4 as a `> [!WARNING]` block. Do N
 ```
 
 ### 5. 🎯 Next Session Prompt
-Render a `> [!IMPORTANT]` block asking the owner for their next-session priority. Suggest 2-3 candidates from the top of the active ledger (P0 first), each with a one-line plain-English reason. Then ask it as a clickable question (`AskUserQuestion`) with those candidates as the options.
+Render a `> [!IMPORTANT]` block asking the owner for their next-session priority. Suggest 2-4 candidates (P0 first, then the top of the active ledger, plus any branch waiting to ship or unreleased work), each with a one-line plain-English reason. Then ask it as a clickable question (`AskUserQuestion`) whose options are the runnable commands from step 9 (for example "Run /bucketlist — Hub Bug Fixes Batch 2 (Recommended)" / "Done for today").
 
 ### 6. 🛹 Sign-Off
 End with a thematic SK8Lytz sign-off line in *italics* (e.g. *"Skates docked. Lights dimmed. See you on the next session."*).
