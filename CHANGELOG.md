@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [Unreleased]
+
+### ✨ Features & Bug Fixes
+- `fix/hub-bug-fixes` (progress — pass 1 in `1068478`) : **Hub Bug Fixes** — The NEXUZ → BRAINZ spreadsheet export runs again, with a reason line under the button and very long text handled. SOP uploads go to the item's folder and need an item chosen. Alias Enter-to-save and TIPZ click-away save work, and SKUs with quotes work. Label print shows names literally and caps quantities at 500. The work-order QA sign-off is fixed. The task stays open for its remaining batch.
+
 ## [1.6.7] - 2026-12-25
 
 ### ✨ Features & Bug Fixes
