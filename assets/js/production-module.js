@@ -45,8 +45,14 @@ window.closeMediaModal = function() { try { document.getElementById('mediaModal'
 window.execRT = function(cmd, val=null) { document.execCommand(cmd, false, val); }
 function getRTToolbar() { return `<div class="rt-toolbar"><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="bold" title="Bold"><b>B</b></button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="italic" title="Italic"><i>I</i></button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="underline" title="Underline"><u>U</u></button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="strikeThrough" title="Strikethrough"><s>S</s></button><span style="color:var(--border-input); margin:0 4px;">|</span><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="justifyLeft" title="Align Left">⬅</button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="justifyCenter" title="Align Center">⬌</button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="justifyRight" title="Align Right">➡</button><span style="color:var(--border-input); margin:0 4px;">|</span><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="insertUnorderedList" title="Bullet List">●</button><button type="button" class="rt-btn" data-mousedown="mousedown_execRT" data-action="insertOrderedList" title="Number List">1.</button><span style="color:var(--border-input); margin:0 4px;">|</span><input type="color" data-change="change_execRT" data-action="foreColor" title="Text Color" style="width:24px; height:24px; padding:0; border:none; cursor:pointer; background:transparent; flex-shrink:0;"><select data-change="change_execRT" data-action="fontSize" style="max-width:100px; min-width:0; padding:4px; font-size:12px; border:1px solid var(--border-input); border-radius:4px; background:var(--bg-input); color:var(--text-main); margin-right:4px;"><option value="3">Normal Font</option><option value="4">Large Font</option><option value="5">Huge Font</option></select></div>`; }
 
+// File-local attribute escaper: item names come from the database and are written into data-prodid="...".
+function escapeSopAttr(v) {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 window.generateEditableSOPRow = function(s, idx, prodId = 'unknown', sopType = 'batches') {
-    let safeText = s.text || ''; 
+    let safeText = s.text || '';
+    const attrProdId = escapeSopAttr(prodId);
     let attachments = [];
     
     // Legacy support
@@ -86,7 +92,7 @@ window.generateEditableSOPRow = function(s, idx, prodId = 'unknown', sopType = '
             <div class="sop-step-movers">
                 <button class="icon-btn btn-icon-sq" style="border:none; background:var(--bg-input);" data-click="click_moveSOPUp">▲</button>
                 <button class="icon-btn btn-icon-sq" style="border:none; background:var(--bg-input);" data-click="click_moveSOPDown">▼</button>
-                <button class="icon-btn btn-icon-sq" style="font-size:16px; font-weight:900; border:none; background:#3b82f6; color:white; margin-top:auto;" data-click="click_addSOPRow" data-prodid="${prodId}" data-soptype="${sopType}">+</button>
+                <button class="icon-btn btn-icon-sq" style="font-size:16px; font-weight:900; border:none; background:#3b82f6; color:white; margin-top:auto;" data-click="click_addSOPRow" data-prodid="${attrProdId}" data-soptype="${sopType}">+</button>
                 <button class="btn-red-muted icon-btn btn-icon-sq" style="margin-top:5px;" data-click="click_removeSOPRow">✕</button>
             </div>
             <div class="sop-text-container">
@@ -100,7 +106,7 @@ window.generateEditableSOPRow = function(s, idx, prodId = 'unknown', sopType = '
 
                         <button type="button" data-mousedown="mousedown_smartPhotoPaste" style="font-size:10px; font-weight:bold; padding:2px 8px; border-radius:4px; border:1px solid #F59E0B; background:rgba(245,158,11,0.15); color:#F59E0B; cursor:pointer; white-space:nowrap;" title="Smart Photo Paste">📸 PHOTO</button>
 
-                        <button type="button" data-mousedown="mousedown_sopDirectUpload" data-prodid="${prodId}" data-soptype="${sopType}" style="font-size:10px; font-weight:bold; padding:2px 8px; border-radius:4px; border:1px solid #3b82f6; background:rgba(59,130,246,0.15); color:#3b82f6; cursor:pointer; white-space:nowrap;" title="Upload File to Supabase">☁️ UPLOAD MEDIA</button>
+                        <button type="button" data-mousedown="mousedown_sopDirectUpload" data-prodid="${attrProdId}" data-soptype="${sopType}" style="font-size:10px; font-weight:bold; padding:2px 8px; border-radius:4px; border:1px solid #3b82f6; background:rgba(59,130,246,0.15); color:#3b82f6; cursor:pointer; white-space:nowrap;" title="Upload File to Supabase">☁️ UPLOAD MEDIA</button>
 
                         <button type="button" data-mousedown="mousedown_smartAttachmentUrl" style="font-size:10px; font-weight:bold; padding:2px 6px; border-radius:4px; border:1px solid #10b981; background:rgba(16,185,129,0.15); color:#10b981; cursor:pointer; white-space:nowrap;">+ NEW URL</button>
 
@@ -341,8 +347,44 @@ window.removeSOPRow = removeSOPRow;
 window.moveSOPUp = moveSOPUp;
 window.moveSOPDown = moveSOPDown;
 
+/**
+ * Builds the storage path for an SOP media upload: sops/<type>/<cleaned item>/<ms>_<cleaned file>.
+ * Item and file names keep only letters, numbers, dot and dash (everything else becomes "_", runs of dots
+ * collapse), so no path separator or ".." can survive. Returns null when the type is not one of the three
+ * SOP editors or when there is no real item (empty, "unknown", or a name with no letter or number).
+ *
+ * @param {string} sopType 'batches' | 'layerz' | 'packerz'
+ * @param {string} prodId The chosen item name (data-prodid).
+ * @param {string} fileName The picked file's name.
+ * @param {number} [nowMs] Timestamp prefix; defaults to Date.now().
+ * @returns {string|null}
+ */
+window.buildSopUploadPath = function(sopType, prodId, fileName, nowMs) {
+    if (!['batches', 'layerz', 'packerz'].includes(sopType)) return null;
+    if (typeof prodId !== 'string') return null;
+    const rawItem = prodId.trim();
+    if (rawItem === '' || rawItem.toLowerCase() === 'unknown') return null;
+    const clean = (s) => s.replace(/[^a-zA-Z0-9.-]/g, '_').replace(/\.{2,}/g, '_');
+    const item = clean(rawItem);
+    if (!/[a-zA-Z0-9]/.test(item) || item.toLowerCase() === 'unknown') return null;
+    const file = clean(String(fileName == null ? '' : fileName)) || 'file';
+    const stamp = (typeof nowMs === 'number' && Number.isFinite(nowMs)) ? Math.trunc(nowMs) : Date.now();
+    return `sops/${sopType}/${item}/${stamp}_${file}`;
+};
+
 window.triggerSopDirectUpload = function(btn) {
     try {
+        const prodId = btn.getAttribute('data-prodid') || '';
+        const sopType = btn.getAttribute('data-soptype') || 'batches';
+
+        // No chosen item: never open the picker and never upload (files used to land in a placeholder folder).
+        if (window.buildSopUploadPath(sopType, prodId, 'probe', 0) === null) {
+            const refusal = 'Select an item first, then upload.';
+            if (typeof window.showToast === 'function') window.showToast(refusal, 'error');
+            else alert(refusal);
+            return;
+        }
+
         let input = document.getElementById('sopDirectUploadInput');
         if (!input) {
             input = document.createElement('input');
@@ -352,20 +394,7 @@ window.triggerSopDirectUpload = function(btn) {
             input.accept = 'image/*,video/*,application/pdf,.doc,.docx,.xls,.xlsx,.txt';
             document.body.appendChild(input);
         }
-        let prodId = btn.getAttribute('data-prodid') || '';
-        let sopType = btn.getAttribute('data-soptype') || 'batches';
-        
-        if (!prodId) {
-            if (sopType === 'batches') {
-                let sel = document.getElementById('sopMasterProductSelect');
-                if (sel) prodId = sel.value;
-            } else if (sopType === 'packerz') {
-                let sel = document.getElementById('packerzAdminRecipeSelect');
-                if (sel) prodId = sel.value;
-            }
-        }
-        if (!prodId) prodId = 'unknown';
-        
+
         input.onchange = async function(e) {
             let file = e.target.files[0];
             if (!file) return;
@@ -375,9 +404,9 @@ window.triggerSopDirectUpload = function(btn) {
             btn.style.pointerEvents = 'none';
             
             try {
-                let cleanName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-                let path = `sops/${sopType}/${prodId}/${Date.now()}_${cleanName}`;
-                
+                const path = window.buildSopUploadPath(sopType, prodId, file.name, Date.now());
+                if (!path) throw new Error('No item selected');
+
                 const { _data, error } = await supabaseClient.storage.from('sop-media').upload(path, file);
                 if (error) throw error;
                 

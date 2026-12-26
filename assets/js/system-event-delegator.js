@@ -1736,6 +1736,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'keydown_enter_triggerForceSync':
                     if (typeof window.triggerForceSync === 'function') window.triggerForceSync();
                     break;
+                case 'keydown_enter_saveAliasBarcode': {
+                    // Same call as the row's SAVE click; the SAVE button is passed so executeWithButtonAction locks it
+                    event.preventDefault();
+                    const saveBtn = el.parentElement ? el.parentElement.querySelector('[data-click="click_saveAliasBarcode"]') : null;
+                    if (typeof window.saveAliasBarcode === 'function') window.saveAliasBarcode(el.getAttribute('data-sku'), el.value, saveBtn);
+                    break;
+                }
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
@@ -2121,6 +2128,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'focus_storeOldVal':
                     if (typeof window.focus_storeOldVal === 'function') window.focus_storeOldVal(el);
                     break;
+                case 'focus_tipzEditorHighlight':
+                    if (typeof window.focus_tipzEditorHighlight === 'function') window.focus_tipzEditorHighlight(el);
+                    break;
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
@@ -2142,6 +2152,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'blur_updateDBCell':
                     if (typeof window.blur_updateDBCell === 'function') window.blur_updateDBCell(el);
+                    break;
+                case 'blur_saveTipzInline':
+                    if (typeof window.blur_saveTipzInline === 'function') window.blur_saveTipzInline(el);
                     break;
                 case 'blur_teSaveTitle':
                     if(typeof window.teUpdateTaskTitle==='function' && window.currentOpenTaskId) {

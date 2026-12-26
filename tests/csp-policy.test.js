@@ -325,8 +325,9 @@ const EXPECTED_LOCAL_ORDER = [
     'socialz-module', 'tipz-module', 'barcodz-module', 'label-designer', 'labelz-module',
     'system-nav-scroll', 'editz-dispatch-module',
 ];
-// Known odd stamp (not bumped by the version script); tracked as a follow-up.
-const VERSION_STAMP_EXCEPTIONS = { 'label-designer': '1' };
+// Local scripts whose stamp is deliberately not the version-script format. None since 2026-12-25
+// (label-designer moved from a fixed "?v=1" to the normal stamp so the version script bumps it).
+const VERSION_STAMP_EXCEPTIONS = {};
 // Lines in index.html that hold an on<event>= attribute. Batch 5 took this from 13 to 0 (hover moved to
 // stylesheet classes, the snapshot resizer to a data-mousedown token); script-src no longer allows them.
 const MAX_INLINE_HANDLER_LINES = 0;
@@ -529,9 +530,10 @@ describe('script placement (Batch 4)', () => {
 // refused by the browser anyway; the pins keep the source from growing new ones.
 // Plan: docs/plans/chore-backend-security-hardening-pass5.md (Step 1).
 // ---------------------------------------------------------------------------------------------------
-// The three known on<event>= lines inside run-time templates (inventory-module, system-app-core,
-// tipz-module): tracked in the Follow-up Inbox; the sanitizer strips them. The count must not grow.
-const MAX_JS_INLINE_HANDLER_LINES = 3;
+// The one known on<event>= line left inside a run-time template (inventory-module.js:2803): the sanitizer
+// strips it. The system-app-core and tipz-module lines became delegator tokens in fix/hub-bug-fixes pass 1.
+// The count must not grow.
+const MAX_JS_INLINE_HANDLER_LINES = 1;
 const INLINE_SCRIPT_ROUTES = [
     ['setAttribute(on...)', /setAttribute\(\s*['"`]on/i],
     ["createElement('script')", /createElement\(\s*['"`]script['"`]/i],
@@ -568,7 +570,7 @@ describe('no other inline-script routes (Batch 5)', () => {
         expect(checkInlineScriptRoutes(JS_FILES)).toEqual([]);
     });
 
-    test('inline on<event>= attribute lines in assets/js do not grow past the 3 known dead template handlers', () => {
+    test('inline on<event>= attribute lines in assets/js do not grow past the 1 known dead template handler', () => {
         expect(jsInlineHandlerLineCount(JS_FILES)).toBeLessThanOrEqual(MAX_JS_INLINE_HANDLER_LINES);
     });
 

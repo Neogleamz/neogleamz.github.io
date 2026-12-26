@@ -622,11 +622,14 @@ window.loadActiveSOP = async function(orderId, sku, recipe, type = 'packerz', ro
                         isCleared = true;
                     }
                 } else {
+                    // Batchez / Layerz: the QA sign-off lives inside the work order's wip_state JSON.
                     const { data: woRows, error: woErr } = await supabaseClient
-                        .from('production_wos')
-                        .select('qa_cleared_at')
+                        .from('work_orders')
+                        .select('wip_state')
                         .eq('wo_id', orderId);
-                    if (!woErr && woRows && woRows.length > 0 && woRows[0].qa_cleared_at) {
+                    let woState = (!woErr && woRows && woRows.length > 0) ? woRows[0].wip_state : null;
+                    if (typeof woState === 'string') { try { woState = JSON.parse(woState); } catch (_e) { woState = null; } }
+                    if (woState && typeof woState === 'object' && woState.qa_cleared_at) {
                         isCleared = true;
                     }
                 }
@@ -1146,19 +1149,61 @@ async function signoffPackerzQA() {
                     return;
                 }
             } else {
-                // For Batchez/Layerz, clear QA in production_wos table!
-                const { error: updErr } = await supabaseClient.from('production_wos')
-                    .update({
-                        qa_cleared_at: new Date().toISOString(),
-                        qa_user: window.currentActiveUser || 'System'
-                    })
+                // For Batchez/Layerz, store the QA sign-off inside the work order's wip_state JSON.
+                // Read the fresh wip_state first so keys written by other sessions are kept, merge only the two QA keys.
+                const qaClearedAt = new Date().toISOString();
+                const qaUser = (window.currentUser && window.currentUser.email) || 'System';
+
+                const { data: freshRows, error: readErr } = await supabaseClient.from('work_orders')
+                    .select('wip_state')
                     .eq('wo_id', orderId);
+                if (readErr) {
+                    console.error("QA Work Order read rejected:", readErr);
+                    alert("Critical Database Warning: Your QA Signoff was not committed! " + readErr.message);
+                    return;
+                }
+                if (!freshRows || freshRows.length === 0) {
+                    alert("Critical Database Warning: Your QA Signoff was not committed! Work order not found.");
+                    return;
+                }
+                let freshState = freshRows[0].wip_state;
+                // Older rows may hold wip_state as a JSON string; parse it so the merge keeps every key.
+                if (typeof freshState === 'string') {
+                    try { freshState = JSON.parse(freshState); } catch (_e) {
+                        alert("Critical Database Warning: Your QA Signoff was not committed! The work order status data could not be read.");
+                        return;
+                    }
+                }
+                const baseState = (freshState && typeof freshState === 'object' && !Array.isArray(freshState)) ? freshState : {};
+                const mergedState = Object.assign({}, baseState, { qa_cleared_at: qaClearedAt, qa_user: qaUser });
+
+                const { data: updRows, error: updErr } = await supabaseClient.from('work_orders')
+                    .update({ wip_state: mergedState })
+                    .eq('wo_id', orderId)
+                    .select('wo_id');
 
                 if (updErr) {
-                    console.error("QA Production WO Update rejected:", updErr);
+                    console.error("QA Work Order update rejected:", updErr);
                     alert("Critical Database Warning: Your QA Signoff was not committed! " + updErr.message);
                     return;
                 }
+                if (!updRows || updRows.length === 0) {
+                    alert("Critical Database Warning: Your QA Signoff was not committed! No rows were updated (work order not found or not allowed).");
+                    return;
+                }
+
+                // Patch the in-memory copies: production saves write the whole wip_state from memory,
+                // so a copy without the sign-off would erase it on the next save.
+                const patchQaState = (wo) => {
+                    if (!wo || wo.wo_id !== orderId) return;
+                    if (!wo.wip_state || typeof wo.wip_state !== 'object') wo.wip_state = {};
+                    wo.wip_state.qa_cleared_at = qaClearedAt;
+                    wo.wip_state.qa_user = qaUser;
+                };
+                if (typeof workOrdersDB !== 'undefined' && Array.isArray(workOrdersDB)) {
+                    workOrdersDB.forEach(patchQaState);
+                }
+                if (typeof currentWO !== 'undefined') patchQaState(currentWO);
             }
         }
         archiveSOPSnapshot(orderId, sku, recipe, telemetryData);

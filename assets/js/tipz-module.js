@@ -93,7 +93,7 @@
                     </div>
                     
                     <div class="sop-text-container" style="border:1px solid transparent; border-radius:4px; transition:0.2s;">
-                        <div id="tip_editor_${t.id}" class="sop-text-rich" contenteditable="true" onblur="saveTipzInline(${t.id})" style="font-size:14px; color:var(--text-main); line-height:1.4; outline:none; min-height:22px; padding:2px 4px;" onfocus="this.parentElement.style.border='1px solid #0ea5e9'; this.parentElement.style.background='var(--bg-input)'">${t.suggestion}</div>
+                        <div id="tip_editor_${t.id}" class="sop-text-rich" contenteditable="true" data-id="${t.id}" data-blur="blur_saveTipzInline" data-focus="focus_tipzEditorHighlight" style="font-size:14px; color:var(--text-main); line-height:1.4; outline:none; min-height:22px; padding:2px 4px;">${t.suggestion}</div>
                     </div>
                 </div>`;
             });
@@ -186,6 +186,29 @@
             alert("Error updating: " + error.message);
         }
     }
+
+    // Delegator targets (data-blur / data-focus tokens on the tip editor; replace the dead inline onblur / onfocus).
+    const tipzSavesInFlight = new Set();
+    window.saveTipzInline = saveTipzInline;
+    window.blur_saveTipzInline = async function(el) {
+        const raw = el.getAttribute('data-id');
+        const id = raw === null || raw.trim() === '' ? NaN : Number(raw);
+        if (!Number.isFinite(id)) return;
+        if (tipzSavesInFlight.has(id)) return; // fast blur-focus-blur must not write twice
+        tipzSavesInFlight.add(id);
+        try {
+            await window.saveTipzInline(id);
+        } catch (err) {
+            console.error('Tipz inline save failed:', err);
+        } finally {
+            tipzSavesInFlight.delete(id);
+        }
+    };
+    window.focus_tipzEditorHighlight = function(el) {
+        if (!el.parentElement) return;
+        el.parentElement.style.border = '1px solid #0ea5e9';
+        el.parentElement.style.background = 'var(--bg-input)';
+    };
 
     async function deleteTipz(id) {
         if(confirm("Are you sure you want to permanently delete this Tip?")) {

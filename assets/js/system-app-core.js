@@ -880,6 +880,8 @@
     function renderAliasManager() {
         const list = document.getElementById('aliasManagerList');
         if(!list || typeof aliasDB === 'undefined') return;
+        // HTML-attribute escape for database text placed in data-sku / value / placeholder (no backslash; the browser decodes it on getAttribute)
+        const aliasAttrEsc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const search = document.getElementById('skuAliasSearch')?.value.toLowerCase() || "";
         
         // 1. Manage sub-tab selection styles and orphan count badge
@@ -959,7 +961,7 @@
                         <select id="${selectId}" style="flex:1; padding:6px; font-size:11px; background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.1); border-radius:4px; color:white; font-family:sans-serif; outline:none; height:30px;">
                             ${recipeOptions}
                         </select>
-                        <button class="btn-green-neon" data-click="click_resolveOrphanSKUMapping" data-sku="${sku.replace(/'/g, "\\'")}" data-select-id="${selectId}" style="padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px; cursor:pointer; width:auto !important; max-width:80px; height:30px; text-transform:uppercase; display:flex; align-items:center; justify-content:center;">MAP</button>
+                        <button class="btn-green-neon" data-click="click_resolveOrphanSKUMapping" data-sku="${aliasAttrEsc(sku)}" data-select-id="${selectId}" style="padding:6px 12px; font-size:10px; font-weight:900; border-radius:4px; cursor:pointer; width:auto !important; max-width:80px; height:30px; text-transform:uppercase; display:flex; align-items:center; justify-content:center;">MAP</button>
                     </div>
                 </div>`;
             });
@@ -1046,7 +1048,7 @@
                         aliasesHtml += `
                         <div style="display:flex; align-items:center; gap:8px; background:rgba(0,0,0,0.15); padding:6px 10px; border-radius:6px; border:1px solid rgba(255,255,255,0.02); margin-bottom:4px; flex-wrap:wrap; width:100%; box-sizing:border-box; border-left: 3px solid ${isPrimary ? '#10b981' : (isShopifyMatch ? 'rgba(16, 185, 129, 0.25)' : '#4b5563')};">
                             <!-- Primary Alias Selection Button -->
-                            <button title="Set as Primary Spool Target" data-click="click_togglePrimaryAliasMapping" data-sku="${sku.replace(/'/g, "\\'")}" style="width: auto !important; cursor:pointer; font-size:8px; padding:4px 8px; border-radius:4px; font-weight:900; height:24px; margin:0 4px 0 0; line-height:1; display:flex; align-items:center; justify-content:center; transition: all 0.2s ease; ${isPrimary ? 'background:#10b981 !important; border:1px solid #10b981 !important; color:#000000 !important;' : 'background:rgba(234,179,8,0.15) !important; border:1px solid #eab308 !important; color:#eab308 !important;'};">${isPrimary ? 'LINKED' : 'LINK'}</button>
+                            <button title="Set as Primary Spool Target" data-click="click_togglePrimaryAliasMapping" data-sku="${aliasAttrEsc(sku)}" style="width: auto !important; cursor:pointer; font-size:8px; padding:4px 8px; border-radius:4px; font-weight:900; height:24px; margin:0 4px 0 0; line-height:1; display:flex; align-items:center; justify-content:center; transition: all 0.2s ease; ${isPrimary ? 'background:#10b981 !important; border:1px solid #10b981 !important; color:#000000 !important;' : 'background:rgba(234,179,8,0.15) !important; border:1px solid #eab308 !important; color:#eab308 !important;'};">${isPrimary ? 'LINKED' : 'LINK'}</button>
                             
                             <!-- Storefront SKU name and Resolved SKU/Barcode -->
                             <div style="flex:1; min-width:140px; display:flex; flex-direction:column; gap:2px;">
@@ -1061,12 +1063,12 @@
                             <!-- Barcode input and Save -->
                             <div style="display:flex; align-items:center; gap:4px; width:220px; max-width:100%;">
                                 <span style="font-size:9px; color:var(--text-muted); font-weight:bold; text-transform:uppercase; margin-right:2px;">BC:</span>
-                                <input type="text" id="aliasBarcodeVal_${sku.replace(/[^a-zA-Z0-9_-]/g, '_')}" value="${barcodeVal}" style="flex:1; padding:4px 6px; font-size:10px; background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.1); border-radius:4px; color:#f8fafc; font-family:'JetBrains Mono', monospace; outline:none; height:24px;" placeholder="${resolvedAliasBarcode}" onkeypress="if(event.key==='Enter') { event.preventDefault(); window.saveAliasBarcode('${sku.replace(/'/g, "\\'")}', this.value); }">
-                                <button class="btn-green-neon" data-click="click_saveAliasBarcode" data-sku="${sku.replace(/'/g, "\\'")}" style="padding:4px 8px; font-size:8px; font-weight:900; border-radius:4px; cursor:pointer; width:auto !important; height:24px; display:flex; align-items:center; justify-content:center;">SAVE</button>
+                                <input type="text" id="aliasBarcodeVal_${sku.replace(/[^a-zA-Z0-9_-]/g, '_')}" value="${aliasAttrEsc(barcodeVal)}" data-keydown="keydown_enter_saveAliasBarcode" data-sku="${aliasAttrEsc(sku)}" style="flex:1; padding:4px 6px; font-size:10px; background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.1); border-radius:4px; color:#f8fafc; font-family:'JetBrains Mono', monospace; outline:none; height:24px;" placeholder="${aliasAttrEsc(resolvedAliasBarcode)}">
+                                <button class="btn-green-neon" data-click="click_saveAliasBarcode" data-sku="${aliasAttrEsc(sku)}" style="padding:4px 8px; font-size:8px; font-weight:900; border-radius:4px; cursor:pointer; width:auto !important; height:24px; display:flex; align-items:center; justify-content:center;">SAVE</button>
                             </div>
 
                             <!-- Unlink Button -->
-                            <button title="Remove Mapping" class="btn-unlink-alias" data-click="click_removeAliasMapping" data-sku="${sku.replace(/'/g, "\\'")}" style="width: auto !important; cursor:pointer; font-size:8px; padding:4px 8px; border-radius:4px; font-weight:900; height:24px; margin:0; line-height:1; display:flex; align-items:center; justify-content:center;">UNMAP</button>
+                            <button title="Remove Mapping" class="btn-unlink-alias" data-click="click_removeAliasMapping" data-sku="${aliasAttrEsc(sku)}" style="width: auto !important; cursor:pointer; font-size:8px; padding:4px 8px; border-radius:4px; font-weight:900; height:24px; margin:0; line-height:1; display:flex; align-items:center; justify-content:center;">UNMAP</button>
                         </div>`;
                     });
 
@@ -1081,7 +1083,7 @@
 
                     h += `<div style="display:flex; flex-direction:column; flex-shrink:0; background:rgba(0,0,0,0.25); border:1px solid rgba(45, 212, 191, 0.2); border-left:4px solid #f97316; border-radius:8px; margin-bottom:6px; width:100%; box-sizing:border-box; overflow:hidden;">
                         <!-- Card Header (Toggle Expansion on Click) -->
-                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; gap:12px; cursor:pointer; user-select:none;" data-click="click_toggleAliasCardExpand" data-sku="${recipeName.replace(/'/g, "\\'")}">
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; gap:12px; cursor:pointer; user-select:none;" data-click="click_toggleAliasCardExpand" data-sku="${aliasAttrEsc(recipeName)}">
                             <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:0;">
                                 <div style="display:flex; flex-direction:column; gap:2px; flex:1; min-width:0;">
                                     <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">

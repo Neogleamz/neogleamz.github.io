@@ -1493,7 +1493,9 @@ const APP_TABLES = [
 ];
 
 const IGNORED_TABLES = [
-    'registered_groups', 'shared_scenes', 'sk8lytz_app_settings', 'parsed_session_stats', 'crew_members', 'crew_memberships', 'user_profiles', 'crew_sessions', 'push_tokens', 'crews', 'admin_audit_logs', 'user_saved_presets', 'daemon_status', 'registered_devices', 'custom_builder_presets', 'led_diagnostics', 'sk8lytz_picks', 'remote_debug_logs', 'skate_sessions', 'product_catalog', 'telemetry_errors', 'spatial_ref_sys', 'telemetry_snapshots', 'discovered_devices_telemetry', 'skate_spots', 'hardware_blacklist', 'feature_flags', 'user_lifetime_stats', 'device_group_members', 'production_wos', 'team_members', 'task_dependencies', 'task_templates', 'template_subtasks', 'shopify_webhook_logs'
+    'registered_groups', 'shared_scenes', 'sk8lytz_app_settings', 'parsed_session_stats', 'crew_members', 'crew_memberships', 'user_profiles', 'crew_sessions', 'push_tokens', 'crews', 'admin_audit_logs', 'user_saved_presets', 'daemon_status', 'registered_devices', 'custom_builder_presets', 'led_diagnostics', 'sk8lytz_picks', 'remote_debug_logs', 'skate_sessions', 'product_catalog', 'telemetry_errors', 'spatial_ref_sys', 'telemetry_snapshots', 'discovered_devices_telemetry', 'skate_spots', 'hardware_blacklist', 'feature_flags', 'user_lifetime_stats', 'device_group_members', 'production_wos', 'team_members', 'task_dependencies', 'task_templates', 'template_subtasks', 'shopify_webhook_logs',
+    // SK8Lytz phone app tables: the Hub never reads or writes them; listed here only so the export guard skips them.
+    'crash_telemetry', 'spot_sessions'
 ];
 
 // Backup list (NEXUZ -> BRAINZ). Filled when the BRAINZ pane opens and after FULL SQL BACKUP.
@@ -1649,10 +1651,80 @@ window.executeSqlRestore = async function(target) {
     }
 };
 
+// Reason line under the export button (#exportBackupMsg). Text only (textContent), never markup.
+// States: hidden (idle / while exporting), mod-error (reason), mod-success ("Backup downloaded.", cleared after 4 s).
+let exportBackupMsgTimer = null;
+function setExportBackupMsg(text, cls) {
+    clearTimeout(exportBackupMsgTimer);
+    const el = document.getElementById('exportBackupMsg');
+    if (!el) return;
+    if (!text) {
+        el.textContent = '';
+        el.className = 'mod-status status-idle';
+        el.style.display = 'none';
+        return;
+    }
+    el.textContent = text;
+    el.className = `mod-status ${cls}`;
+    el.style.display = 'block';
+    if (cls === 'mod-success') {
+        exportBackupMsgTimer = setTimeout(() => setExportBackupMsg(''), 4000);
+    }
+}
+
+// Excel refuses any cell over 32,767 characters (a few tipz.suggestion rich-text values are ~310,000).
+// On export an over-long text cell is split into `col`, `col__part2`, `col__part3`, ...; on restore the parts
+// are joined back. Parts are only consumed when the base column exists, the parts are consecutive from 2,
+// and each part is a string, so a real column that merely ends in `__partN` is left alone.
+const BACKUP_CELL_MAX = 32000; // safely below the 32,767 limit
+window.splitLongBackupCells = function(rows, maxLen = BACKUP_CELL_MAX) {
+    if (!Array.isArray(rows)) return rows;
+    return rows.map(row => {
+        if (!row || typeof row !== 'object') return row;
+        let out = null;
+        for (const key of Object.keys(row)) {
+            const val = row[key];
+            if (typeof val !== 'string' || val.length <= maxLen) continue;
+            if (!out) out = { ...row };
+            let pos = 0; let part = 1;
+            while (pos < val.length) {
+                let end = Math.min(pos + maxLen, val.length);
+                const last = val.charCodeAt(end - 1);
+                // never cut a surrogate pair (emoji) in half
+                if (end < val.length && end > pos + 1 && last >= 0xD800 && last <= 0xDBFF) end--;
+                const name = part === 1 ? key : `${key}__part${part}`;
+                if (part > 1 && Object.prototype.hasOwnProperty.call(row, name)) {
+                    throw new Error(`Backup column "${name}" collides with the split-cell marker for "${key}"`);
+                }
+                out[name] = val.slice(pos, end);
+                pos = end; part++;
+            }
+        }
+        return out || row;
+    });
+};
+
+window.joinSplitBackupCells = function(row) {
+    if (!row || typeof row !== 'object') return row;
+    const out = { ...row };
+    for (const key of Object.keys(row)) {
+        if (/__part\d+$/.test(key) || typeof out[key] !== 'string') continue;
+        let n = 2; let joined = out[key];
+        while (Object.prototype.hasOwnProperty.call(row, `${key}__part${n}`) && typeof row[`${key}__part${n}`] === 'string') {
+            joined += row[`${key}__part${n}`];
+            delete out[`${key}__part${n}`];
+            n++;
+        }
+        out[key] = joined;
+    }
+    return out;
+};
+
 window.executeExport = async function() {
     await executeWithButtonAction('btnExportBackup', '⏳ EXPORTING...', '✅ EXPORTED!', async () => {
+        setExportBackupMsg('');
         setMasterStatus("Exporting...", "mod-working"); sysLog("Exporting full system backup...");
-        
+
         const { data: activeTables, error: rpcError } = await supabaseClient.rpc('get_active_schema_tables');
         if (rpcError) throw rpcError;
         
@@ -1663,8 +1735,9 @@ window.executeExport = async function() {
         
         if (unhandledTables.length > 0) {
             const msg = `FATAL EXPORT ERROR: Unhandled active tables found: ${unhandledTables.join(', ')}. Please update APP_TABLES or IGNORED_TABLES.`;
-            alert(msg);
-            throw new Error(msg);
+            const guardError = new Error(msg);
+            guardError.exportReason = `Export stopped: the database has tables the backup does not know about (${unhandledTables.join(', ')}). Nothing was exported.`;
+            throw guardError;
         }
 
         const wb = XLSX.utils.book_new();
@@ -1683,6 +1756,7 @@ window.executeExport = async function() {
             } else if (tableName === 'sop_archives') {
                 exportData = data.map(r => ({ ...r, telemetry_json: typeof r.telemetry_json === 'object' ? JSON.stringify(r.telemetry_json) : r.telemetry_json }));
             }
+            exportData = window.splitLongBackupCells(exportData);
             const ws = XLSX.utils.json_to_sheet(exportData); XLSX.utils.book_append_sheet(wb, ws, sheetName);
         }
         
@@ -1692,10 +1766,13 @@ window.executeExport = async function() {
         
         const now = new Date(); const dateStr = now.toISOString().split('T')[0]; const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-');
         XLSX.writeFile(wb, `Neogleamz_Full_Backup_${dateStr}_${timeStr}.xlsx`);
-        setMasterStatus("Export Complete!", "mod-success"); 
+        setMasterStatus("Export Complete!", "mod-success");
+        setExportBackupMsg('Backup downloaded.', 'mod-success');
         setTimeout(()=>{ setMasterStatus("Ready.", "status-idle"); }, 3000);
     }).catch(e => {
-        sysLog(e.message, true); setMasterStatus("Export Error", "mod-error"); 
+        sysLog(e.message, true); setMasterStatus("Export Error", "mod-error");
+        const reason = e.exportReason || (e.code === '42501' ? 'Export needs an admin account.' : `Export failed: ${e.message || e}`);
+        setExportBackupMsg(reason, 'mod-error');
     });
 }
 
@@ -1733,7 +1810,7 @@ window.handleFileSelect = function(input, isTestMode = false) {
             pendingRestoreData = {}; let html = '';
             
             workbook.SheetNames.forEach(sheetName => {
-                const roa = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+                const roa = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]).map(r => window.joinSplitBackupCells(r));
                 if(roa.length > 0) { 
                     pendingRestoreData[sheetName] = roa; 
                     importTrace(`Processed Sheet [${sheetName}]: ${roa.length} valid row(s).`, false, termId);
@@ -1804,7 +1881,7 @@ async function commitLiveRestore(dataDict) {
 
         let iterIdx = 1; let ttlChecks = sheetNames.length;
         for (let sheetName of sheetNames) {
-            const rawData = dataDict[sheetName]; 
+            const rawData = dataDict[sheetName].map(r => window.joinSplitBackupCells(r)); // join any split long cells before the row is written
             sysLog(`Restoring sheet: ${sheetName}`);
             
             let tableName = ''; let conflictKey = ''; let parsedData = rawData;
@@ -2674,9 +2751,12 @@ window.change_handleShopifyBillingUpload = async function(e) {
  * @returns {string} The fully composed high-fidelity HTML split-pane string.
  */
 window.buildUnifiedSopLayoutHTML = function(options) {
+    // Function-local (no shared global name): makes an item name safe inside a double-quoted HTML attribute; the browser decodes it on read.
+    const sopAttrEscape = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const isEdit = options.isEdit !== false;
     const sopType = options.sopType || 'batches'; // 'batches' or 'packerz'
     const prodId = options.prodId || 'unknown';
+    const prodIdAttr = sopAttrEscape(prodId);
     const grpId = options.grpId || 'dashboard';
     const isInline = grpId !== 'dashboard';
     
@@ -2751,7 +2831,12 @@ window.buildUnifiedSopLayoutHTML = function(options) {
     const cameraClickAction = 'click_openSOPSnapshotCamera_production';
 
     let printBtn = `<button class="sop-print-btn" data-click="click_printActiveSOP" style="background:rgba(16,185,129,0.1); border:1px solid #10b981; color:#10b981;">🖨️ Print</button>`;
-    let uploadBtn = `<button data-mousedown="mousedown_sopDirectUpload" data-soptype="${sopType}" data-target-textarea="${qaTextareaId}" style="background:rgba(59,130,246,0.15); border:1px solid #3b82f6; color:#3b82f6;" title="Upload File to Supabase">☁️ Upload</button>`;
+    // No item chosen yet (prodId 'unknown'): the button is disabled with a hint and never opens the file picker.
+    const uploadNeedsItem = String(prodId).toLowerCase() === 'unknown';
+    const uploadBtnAttrs = uploadNeedsItem
+        ? 'disabled aria-disabled="true" title="Select an item first" style="background:rgba(59,130,246,0.15); border:1px solid #3b82f6; color:#3b82f6; opacity:0.5; cursor:not-allowed;"'
+        : 'title="Upload File to Supabase" style="background:rgba(59,130,246,0.15); border:1px solid #3b82f6; color:#3b82f6;"';
+    let uploadBtn = `<button data-mousedown="mousedown_sopDirectUpload" data-prodid="${prodIdAttr}" data-soptype="${sopType}" data-target-textarea="${qaTextareaId}" ${uploadBtnAttrs}>☁️ Upload</button>`;
     let photoBtn = `<button data-click="${cameraClickAction}" style="background:rgba(245,158,11,0.15); border:1px solid #F59E0B; color:#F59E0B;">📸 Photo</button>`;
     let guideBtn = `<button data-click="click_openSOPTokenGuide" style="background:rgba(245,158,11,0.1); border:1px solid #F59E0B; color:#F59E0B;">❓ Guide</button>`;
     let previewBtn = `<button data-click="click_toggleDashboardPreview" style="background:rgba(59,130,246,0.1); border:1px solid #3b82f6; color:#3b82f6;">👁️ Preview</button>`;
@@ -2766,7 +2851,7 @@ window.buildUnifiedSopLayoutHTML = function(options) {
                       <h3 style="margin:0; color:var(--text-heading); font-size:16px;">${richTextHeader}</h3>
                   </div>
                   <div id="${rowsWrapperId}" style="display:flex; flex-direction:column; gap:15px; overflow-y:auto; flex-grow:1;">${rowsHtml}</div>
-                  <button class="btn-green" style="margin-top:20px; padding:15px; font-size:14px; font-weight:bold; letter-spacing:1px; outline:1px dashed #10b981; outline-offset:-4px; width: 100% !important;" ${addRowClickAttr} data-prodid="${prodId}" data-soptype="${sopType}">+ ADD PROCEDURE STEP</button>
+                  <button class="btn-green" style="margin-top:20px; padding:15px; font-size:14px; font-weight:bold; letter-spacing:1px; outline:1px dashed #10b981; outline-offset:-4px; width: 100% !important;" ${addRowClickAttr} data-prodid="${prodIdAttr}" data-soptype="${sopType}">+ ADD PROCEDURE STEP</button>
                </div>`;
 
     const mousedownHandler = 'mousedown_initProductionSopResize_event';
