@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.9] - 2026-12-26
+
+### ✨ Features & Bug Fixes
+- `fix/hub-followups` (progress — pass 1 in `d962773`) : **Hub Follow-ups** — A MAKERZ work order open on screen now takes in changes from another signed-in session without losing your own quick step clicks, and the quick saves (step checkbox, check all in group, pause/resume, scrap draft) read the latest saved steps and change only their own. Rich text loaded from the database (TIPZ tips, SOP steps, QA and checklist lines, SOP archive rows) now goes through a stricter cleaner that keeps formatting, https images with click-to-zoom and pasted pictures, and checklist markers can no longer add controls. The task stays open for its remaining batch.
+
 ## [1.6.8] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
