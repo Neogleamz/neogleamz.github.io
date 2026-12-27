@@ -512,6 +512,32 @@ window.updateBOMQty = async function(cell) { try { let v = parseFloat(cell.inner
 window.removePart = async function(btn) { try { if(!currentProduct) return; let k = btn.getAttribute('data-key').replace(/\\'/g, "'"); let arr = productsDB[currentProduct]; for(let i=arr.length-1; i>=0; i--) { if(String(arr[i].item_key || arr[i].di_item_id || arr[i].name) === k) { arr.splice(i, 1); } } await window.syncRecipe(currentProduct); window.renderProductBOM(); window.renderProductList(); } catch(e) { sysLog(e.message, true); } }
 window.addPartToProduct = async function() { try { if(!currentProduct) return alert("Select product."); let k = document.getElementById('partSelector').value; let q = parseFloat(document.getElementById('partQty').value) || 0; if(q<=0 || !k) return alert("Invalid inputs."); if(k === 'RECIPE:::' + currentProduct) return alert("No self nesting."); let ex = productsDB[currentProduct].find(p => String(p.item_key || p.di_item_id || p.name) === k); if(ex) { ex.quantity = (parseFloat(ex.quantity)||0) + q; ex.qty = ex.quantity; } else productsDB[currentProduct].push({item_key: k, quantity: q}); await window.syncRecipe(currentProduct); window.renderProductBOM(); window.renderProductList(); } catch(e) { sysLog(e.message, true); } }
 let recipeModalMode = '';
+// Fixed texts for the recipe confirm window. Database error text is never shown or logged.
+const RECIPE_MODAL_MSG = Object.freeze({
+    deleteHasSales: "This recipe has sales history and can't be deleted.",
+    deleteFailed: 'Could not delete the recipe. Try again.',
+    createFailed: 'Could not create the recipe. Try again.',
+    partListSaveFailed: 'Recipe deleted, but some recipes that used it could not be updated. Reload and check them.'
+});
+/** An error whose message is one of the fixed texts above, so it is safe to show on screen. */
+function recipeModalSafeError(text) {
+    const err = new Error(text);
+    err.recipeModalSafe = true;
+    return err;
+}
+/** The database error code reduced to a short safe token for the log (never the message). */
+function recipeModalErrorCode(error) {
+    const code = (error && error.code !== undefined && error.code !== null) ? String(error.code) : '';
+    return /^[0-9A-Za-z]{1,10}$/.test(code) ? code : 'none';
+}
+/**
+ * Maps a Supabase delete error to a fixed text. Code 23503 (foreign-key refusal) means the recipe still
+ * has sales history: the sales link is the only link on this delete that refuses instead of cascading.
+ * Never returns the error's own message, details or hint.
+ */
+window.mapRecipeDeleteError = function(error) {
+    return recipeModalErrorCode(error) === '23503' ? RECIPE_MODAL_MSG.deleteHasSales : RECIPE_MODAL_MSG.deleteFailed;
+};
 window.showRecipeModal = function(mode) {
     recipeModalMode = mode;
     const m = document.getElementById('recipeActionModal');
@@ -528,6 +554,7 @@ window.showRecipeModal = function(mode) {
         b.style.background = '';
         b.disabled = false;
     }
+    p.style.color = 'var(--text-main)';
 
     if(mode === 'create') {
         t.innerText = "Create New Recipe";
@@ -549,28 +576,44 @@ window.showRecipeModal = function(mode) {
     }
 }
 window.submitRecipeModal = async function() {
-    await executeWithButtonAction('recipeModalConfirmBtn', 'PROCESSING...', '✅ DONE!', async () => {
-        if(recipeModalMode === 'create') {
-            let val = document.getElementById('recipeModalInput').value;
-            if(val) await window.executeCreateNewProduct(val);
-        } else if(recipeModalMode === 'delete') {
-            await window.executeDeleteCurrentProduct();
+    const mode = recipeModalMode;
+    try {
+        await executeWithButtonAction('recipeModalConfirmBtn', 'PROCESSING...', '✅ DONE!', async () => {
+            if(mode === 'create') {
+                const val = document.getElementById('recipeModalInput').value;
+                if(val) await window.executeCreateNewProduct(val);
+            } else if(mode === 'delete') {
+                await window.executeDeleteCurrentProduct();
+            }
+            // Reached only when the action succeeded.
+            document.getElementById('recipeActionModal').style.display='none';
+        });
+    } catch(e) {
+        // The button already shows its error state; keep the window open with a readable fixed message.
+        const safe = !!(e && e.recipeModalSafe === true);
+        const text = safe ? e.message : (mode === 'create' ? RECIPE_MODAL_MSG.createFailed : RECIPE_MODAL_MSG.deleteFailed);
+        if (!safe) sysLog('Recipe action failed: ' + text, true);
+        const p = document.getElementById('recipeModalText');
+        if (p) {
+            p.textContent = text;
+            p.style.color = '#ef4444';
         }
-        document.getElementById('recipeActionModal').style.display='none';
-    });
+    }
 }
 
-window.executeCreateNewProduct = async function(n) { 
-    try { 
-        if(!n || !n.trim() || productsDB[n.trim()]) return; 
-        n = n.trim(); 
-        productsDB[n] = []; 
-        laborDB[n] = {time:0, rate:0}; 
-        pricingDB[n] = {msrp:0, wholesale:0}; 
-        isSubassemblyDB[n] = false; 
+window.executeCreateNewProduct = async function(n) {
+    if(!n || !n.trim() || productsDB[n.trim()]) return;
+    n = n.trim();
+    productsDB[n] = [];
+    laborDB[n] = {time:0, rate:0};
+    pricingDB[n] = {msrp:0, wholesale:0};
+    isSubassemblyDB[n] = false;
+    const undoMemory = () => { delete productsDB[n]; delete laborDB[n]; delete pricingDB[n]; delete isSubassemblyDB[n]; };
 
-        // 1. Insert master record into full_landed_costs
-        const { data: flcData, error: flcError } = await supabaseClient.from('full_landed_costs').insert({
+    // 1. Insert master record into full_landed_costs
+    let flcResult;
+    try {
+        flcResult = await supabaseClient.from('full_landed_costs').insert({
             parcel_no: 'RECIPE_AUTO',
             di_item_id: 'RECIPE-' + Date.now(),
             order_no: 'MANUAL',
@@ -580,51 +623,116 @@ window.executeCreateNewProduct = async function(n) {
             quantity: 1,
             order_date: new Date().toISOString().split('T')[0]
         }).select('item_uuid').single();
-        if (flcError) throw new Error(flcError.message);
-        
-        let newUuid = flcData.item_uuid;
+    } catch(_e) {
+        flcResult = null;
+    }
+    const newUuid = (flcResult && !flcResult.error && flcResult.data) ? flcResult.data.item_uuid : null;
+    if (!newUuid) {
+        undoMemory();
+        sysLog(`Recipe create failed (code ${recipeModalErrorCode(flcResult && flcResult.error)}): ${RECIPE_MODAL_MSG.createFailed}`, true);
+        throw recipeModalSafeError(RECIPE_MODAL_MSG.createFailed);
+    }
 
-        // Map the new UUID immediately
-        window.uuidMap = window.uuidMap || {};
-        window.uuidMap[`RECIPE:::${n}`] = newUuid;
-        window.uuidToNameMap = window.uuidToNameMap || {};
-        window.uuidToNameMap[newUuid] = `RECIPE:::${n}`;
+    // Map the new UUID immediately
+    window.uuidMap = window.uuidMap || {};
+    window.uuidMap[`RECIPE:::${n}`] = newUuid;
+    window.uuidToNameMap = window.uuidToNameMap || {};
+    window.uuidToNameMap[newUuid] = `RECIPE:::${n}`;
 
-        // 2. Insert into product_recipes using UUID
-        await supabaseClient.from('product_recipes').insert({
-            product_item_uuid: newUuid, 
-            components: [], 
-            labor_time_mins: 0, 
-            labor_rate_hr: 0, 
-            msrp: 0, 
-            wholesale_price: 0, 
-            is_subassembly: false, 
-            is_3d_print: false, 
+    // 2. Insert into product_recipes using UUID
+    let prResult;
+    try {
+        prResult = await supabaseClient.from('product_recipes').insert({
+            product_item_uuid: newUuid,
+            components: [],
+            labor_time_mins: 0,
+            labor_rate_hr: 0,
+            msrp: 0,
+            wholesale_price: 0,
+            is_subassembly: false,
+            is_3d_print: false,
             print_time_mins: 0
-        }); 
-        currentProduct = n; 
-        window.renderProductList(); 
-        window.renderProductBOM(); 
-        if(typeof populateDropdowns === 'function') populateDropdowns(); 
-    } catch(e) { sysLog(e.message, true); } 
+        });
+    } catch(_e) {
+        prResult = null;
+    }
+    if (!prResult || prResult.error) {
+        // Remove the master row created in step 1 (it has no sales yet) so a retry does not leave a duplicate.
+        const undoFailedText = 'Recipe create: the partly created recipe could not be removed. Reload and check the recipe list.';
+        try {
+            const undo = await supabaseClient.from('full_landed_costs').delete().eq('item_uuid', newUuid);
+            if (!undo || undo.error) sysLog(undoFailedText, true);
+        } catch(_e) {
+            sysLog(undoFailedText, true);
+        }
+        delete window.uuidMap[`RECIPE:::${n}`];
+        delete window.uuidToNameMap[newUuid];
+        undoMemory();
+        sysLog(`Recipe create failed (code ${recipeModalErrorCode(prResult && prResult.error)}): ${RECIPE_MODAL_MSG.createFailed}`, true);
+        throw recipeModalSafeError(RECIPE_MODAL_MSG.createFailed);
+    }
+
+    currentProduct = n;
+    // Screen refresh after a completed create: a fault here is logged, not shown as a failed create.
+    try { window.renderProductList(); } catch(_e) { sysLog('Recipe created; list refresh fault.', true); }
+    try { window.renderProductBOM(); } catch(_e) { sysLog('Recipe created; parts refresh fault.', true); }
+    try { if(typeof populateDropdowns === 'function') populateDropdowns(); } catch(_e) { sysLog('Recipe created; dropdown refresh fault.', true); }
 }
 
-window.executeDeleteCurrentProduct = async function() { 
-    try { 
-        if(!currentProduct) return; 
-        sysLog(`Deleting ${currentProduct}`); 
-        let pUuid = window.uuidMap['RECIPE:::' + currentProduct];
-        if(!pUuid) throw new Error("UUID missing for " + currentProduct);
-        // Cascade delete via full_landed_costs!
-        const {error} = await supabaseClient.from('full_landed_costs').delete().eq('item_uuid', pUuid);
-        if(error) throw new Error(error.message); 
-        
-        delete productsDB[currentProduct]; delete laborDB[currentProduct]; delete pricingDB[currentProduct]; delete isSubassemblyDB[currentProduct]; 
-        delete window.uuidMap['RECIPE:::' + currentProduct];
-        delete window.uuidToNameMap[pUuid];
-        
-        let ups = []; Object.keys(productsDB).forEach(n => { let arr = productsDB[n]; let oL = arr.length; for(let i=arr.length-1; i>=0; i--) { if(String(arr[i].item_key || arr[i].di_item_id || arr[i].name) === 'RECIPE:::'+currentProduct) { arr.splice(i, 1); } } if(arr.length !== oL) { let tUuid = window.uuidMap['RECIPE:::'+n]; if(tUuid) ups.push(supabaseClient.from('product_recipes').update({components: window.translateRecipeForDB(arr)}).eq('product_item_uuid', tUuid)); } }); if(ups.length>0) await Promise.all(ups); currentProduct = null; if(typeof populateDropdowns === 'function') populateDropdowns(); window.renderProductList(); 
-    } catch(e) { sysLog(e.message, true); } 
+window.executeDeleteCurrentProduct = async function() {
+    if(!currentProduct) return;
+    const name = currentProduct;
+    sysLog(`Deleting ${name}`);
+    const pUuid = (window.uuidMap || {})['RECIPE:::' + name];
+    if(!pUuid) {
+        sysLog(`Recipe delete stopped (no id): ${RECIPE_MODAL_MSG.deleteFailed}`, true);
+        throw recipeModalSafeError(RECIPE_MODAL_MSG.deleteFailed);
+    }
+    // The database refuses this delete while sales rows point at the recipe; every other link cascades.
+    let result;
+    try {
+        result = await supabaseClient.from('full_landed_costs').delete().eq('item_uuid', pUuid);
+    } catch(_e) {
+        result = null;
+    }
+    if (!result || result.error) {
+        const err = result ? result.error : null;
+        const text = window.mapRecipeDeleteError(err);
+        sysLog(`Recipe delete failed (code ${recipeModalErrorCode(err)}): ${text}`, true);
+        throw recipeModalSafeError(text);
+    }
+
+    // The delete is done. A fault from here on is logged, never shown as a failed delete.
+    let partListSaveFailed = false;
+    try {
+        delete productsDB[name]; delete laborDB[name]; delete pricingDB[name]; delete isSubassemblyDB[name];
+        delete window.uuidMap['RECIPE:::' + name];
+        if (window.uuidToNameMap) delete window.uuidToNameMap[pUuid];
+
+        const ups = [];
+        Object.keys(productsDB).forEach(n => {
+            const arr = productsDB[n];
+            const oL = arr.length;
+            for(let i=arr.length-1; i>=0; i--) { if(String(arr[i].item_key || arr[i].di_item_id || arr[i].name) === 'RECIPE:::'+name) { arr.splice(i, 1); } }
+            if(arr.length !== oL) {
+                const tUuid = window.uuidMap['RECIPE:::'+n];
+                if(tUuid) ups.push(supabaseClient.from('product_recipes').update({components: window.translateRecipeForDB(arr)}).eq('product_item_uuid', tUuid));
+            }
+        });
+        if(ups.length>0) {
+            const saves = await Promise.allSettled(ups);
+            partListSaveFailed = saves.some(s => s.status !== 'fulfilled' || !s.value || s.value.error);
+        }
+    } catch(_e) {
+        partListSaveFailed = true;
+    }
+    currentProduct = null;
+    try { if(typeof populateDropdowns === 'function') populateDropdowns(); } catch(_e) { sysLog('Recipe deleted; dropdown refresh fault.', true); }
+    try { window.renderProductList(); } catch(_e) { sysLog('Recipe deleted; list refresh fault.', true); }
+    if (partListSaveFailed) {
+        sysLog(RECIPE_MODAL_MSG.partListSaveFailed, true);
+        if (typeof window.showToast === 'function') window.showToast(RECIPE_MODAL_MSG.partListSaveFailed, 'error');
+    }
 }
 
 window.autoCreateCustomLabel = async function(eventOrBtn) {
