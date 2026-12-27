@@ -18,11 +18,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Clean sweep — all P0 blockers/hotfixes successfully completed and archived!* ✅
 
 ### 🟠 P1 High Priority (Active Epics)
-### Target: `main`
-**Epic: Pending Database Item (branch `chore/pending-db-item`)**
-*(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 32 default), from feat/profit-numbers-fix Batch 3.)*
-
-- [🚀] `chore/pending-db-item` : **Pending Database Item** - One open item found during Batch 3 of feat/profit-numbers-fix. The owner confirms the intent at the plan stop. Details are held outside the repo until fixed. [Type: backend] [Files: tools/SK8Lytz_App_Master_Reference.md] {FU: one open item to settle at the Batch 4 plan stop (from feat/profit-numbers-fix batch 3 plan 2026-12-27) → done} *Batch 1 of 1 done in commit `f01f355` (owner 'proceed' 2026-12-27, all defaults; owner decision: refuse deleting a recipe that has sales history): the sales ledger's link to recipes now refuses a delete instead of cascading (migration applied with its self-check and a built-in refused-delete proof; the other recipe links keep cascading); MAKERZ → RECIPEZ Delete Recipe shows a clear message and keeps the window open, and Create Recipe and post-delete part-list saves now report failures. Owner local check passed (refused, recipe kept). 3303/3303 tests (was 3254), ESLint 0, XSS 0 new; SQL applied: yes (constraint only, no data). Pass plan: [docs/plans/chore-pending-db-item.md](../docs/plans/chore-pending-db-item.md).* Shipped pass 1 (refuse deleting a recipe that has sales history; recipe save errors shown) in bfa91d5 on 2026-12-27 — released v1.7.2. Done (close gate passed).
+*Clean sweep — all P1 tasks completed and archived (2026-12-27).* ✅
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
 *Empty after the 2026-12-25 ledger consolidation (merged into the three P1 tasks).*
@@ -62,6 +58,12 @@ This document acts as the permanent, living task tracker integrated directly wit
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Epic: Pending Database Item (branch `chore/pending-db-item`)**
+*(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 32 default), from feat/profit-numbers-fix Batch 3.)*
+
+- [🚀] `chore/pending-db-item` : **Pending Database Item** - One open item found during Batch 3 of feat/profit-numbers-fix. The owner confirms the intent at the plan stop. Details are held outside the repo until fixed. [Type: backend] [Files: tools/SK8Lytz_App_Master_Reference.md] {FU: one open item to settle at the Batch 4 plan stop (from feat/profit-numbers-fix batch 3 plan 2026-12-27) → done} *Batch 1 of 1 done in commit `f01f355` (owner 'proceed' 2026-12-27, all defaults; owner decision: refuse deleting a recipe that has sales history): the sales ledger's link to recipes now refuses a delete instead of cascading (migration applied with its self-check and a built-in refused-delete proof; the other recipe links keep cascading); MAKERZ → RECIPEZ Delete Recipe shows a clear message and keeps the window open, and Create Recipe and post-delete part-list saves now report failures. Owner local check passed (refused, recipe kept). 3303/3303 tests (was 3254), ESLint 0, XSS 0 new; SQL applied: yes (constraint only, no data). Pass plan: [docs/plans/chore-pending-db-item.md](../docs/plans/chore-pending-db-item.md).* Shipped pass 1 (refuse deleting a recipe that has sales history; recipe save errors shown) in bfa91d5 on 2026-12-27 — released v1.7.2. Done (close gate passed).
 
 ### Target: `main`
 **Epic: Refund Amount Sync (branch `fix/refund-amount-sync`)**
