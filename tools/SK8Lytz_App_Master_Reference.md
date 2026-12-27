@@ -69,7 +69,9 @@ graph LR
         Makerz -.-> MK_Control[BATCHEZ Pane<br>DOM: paneProdControl]
         Makerz -.-> MK_Print[LAYERZ Pane<br>DOM: paneProdPrint]
         
-        MK_Builder --> RecipeModal[Recipe Action Modal<br>Btn: + CREATE]
+        MK_Builder --> RecipeModal[Recipe Action Modal<br>DOM: recipeActionModal<br>Btn: + CREATE]
+        MK_Builder --> RecipeDeleteBtn["Delete Recipe<br>Btn: Delete Recipe (opens Recipe Action Modal in delete mode)"]
+        RecipeDeleteBtn --> RecipeDeleteConfirm["Confirm delete<br>Btn: Delete (recipeModalConfirmBtn) / Cancel<br>Refused if the recipe has sales history: message shown, modal stays open"]
         MK_Builder --> RecipeManagerModal[RECIPE MANAGER STAGING Modal<br>Btn: 🛠️ MANAGER]
         MK_Builder --> BulkAddModal[Bulk Add Modal<br>Btn: BULK ADD]
         MK_Builder --> RecipeAddPart[Add BOM Part Action<br>Btn: Add Part]
@@ -565,7 +567,8 @@ Known verified tables currently in active use across the JavaScript modules:
 - `shopify_webhook_logs`: Forensic audit trail and replay cache for incoming Shopify/Etsy API webhooks. Fields: `id` (PK, UUID), `shopify_event_id` (UNIQUE TEXT), `topic` (TEXT), `payload` (JSONB), `status` (TEXT), `created_at` (TIMESTAMP WITH TIME ZONE). Read rule since 2026-12-24 (Batch 3): `shopify_webhook_logs_admin_select`, SELECT `TO authenticated USING ((SELECT public.is_admin()))` (admin accounts only); written only by the service role (the two edge functions). See Read Access below.
 
 ### Products & Costs
-- `full_landed_costs`: Calculates absolute profitability (`parcel_no`, `di_item_id`, `neogleamz_product`, `quantity`, `lot_multiplier`).
+- `full_landed_costs`: Calculates absolute profitability (`parcel_no`, `di_item_id`, `neogleamz_product`, `quantity`, `lot_multiplier`). `item_uuid` (uuid, NOT NULL, UNIQUE, default `gen_random_uuid()`) is the key other tables link to; recipe masters use `parcel_no` 'RECIPE_AUTO'.
+  - Recipe delete rules (2026-12-27, `20261227130000_sales_link_refuse_recipe_delete.sql`): `sales_ledger.recipe_item_uuid` → `item_uuid` is `fk_sl_recipe` ON DELETE RESTRICT (a recipe with sales history cannot be deleted; code 23503, shown in MAKERZ → RECIPEZ as "This recipe has sales history and can't be deleted."). The other links delete with the recipe (ON DELETE CASCADE): `fk_sa_recipe` (storefront_aliases), `fk_pack_sop_recipe` (pack_ship_sops), `fk_recipes_product` and `fk_recipes_filament` (product_recipes), `fk_wo_product` (work_orders), `fk_label_product` (label_designs), `fk_prod_sop_product` (production_sops), `fk_pq_part` (print_queue), `fk_inv_consumption_item` (inventory_consumption), `fk_inv_adj_item` (inventory_adjustments_log). Rollback: `docs/plans/chore-pending-db-item_ROLLBACK.sql`.
 - `storefront_aliases`: Maps external platform SKUs to internal recipe names.
 
 ### Manufacturing (Cofoundry)
@@ -714,7 +717,7 @@ To strictly enforce standard Vanilla JS interaction mapping within `index.html`,
 
 #### 3. MAKERZ (Production Ecosystem)
 - **`paneProdBuilder` (RECIPEZ)**:
-  - Contains `recipeActionModal` triggers to actively map Raw Goods arrays against Final SKUs.
+  - Contains `recipeActionModal` triggers to actively map Raw Goods arrays against Final SKUs, and to create and delete recipes (delete is refused for a recipe with sales history; failures show a fixed message and keep the modal open).
   - Integrates the `Recipe Integrity Manager` (`recipeManagerModal`) which utilizes an intelligent "Fix All" bulk-predictions loop (`window.applyAllRecipeSuggestions`) to iteratively fuzzy-match and auto-repair orphaned Component Keys dynamically before committing changes back to the Supabase layer.
   - `#recipeSearchInput` / `#recipeSearchEmptyState`: client-side live filter (`window.filterRecipeList`) over recipe names, case-insensitive substring match, applied simultaneously across all 4 recipe categories (RETAIL, SUB-ASSEMBLIES, 3D PRINTS, CUSTOM LABELZ). No DB write; restores prior category collapse/expand state on clear; shows `#recipeSearchEmptyState` when zero matches.
 - **`paneProdControl` (BATCHEZ)**:
