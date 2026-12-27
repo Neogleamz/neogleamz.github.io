@@ -57,7 +57,7 @@ Plain-English labels used here: "Refunded amount" is the `refunded_amount` colum
 | How | `supabase/migrations/<timestamp>_repair_refunded_amount_one_row.sql` applied with `npx supabase db query --linked -f <file>`, after validation | Webhook Events Log window, select the stored event, press **Manually Run Selected** |
 | Result | refunded amount 11.97, refunded tax 0 on that one row, nothing else | Same values, written by the real webhook code |
 | Safety | Guarded by id, source and `refunded_amount = 0`; zero rows matched means "changed since review" and is reported; rollback file ready | Rewrites the whole row from the payload (fees locked, so unchanged) |
-| Reliability | Deterministic | Not confirmed reliable; an unrelated admin-tool issue is open |
+| Reliability | Deterministic | Not confirmed reliable (owner replay path unverified) |
 | **Decision** | **Recommended** | Fallback if the owner prefers it |
 
 ## What changes, by file

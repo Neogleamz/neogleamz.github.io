@@ -1,3 +1,10 @@
+-- WEBHOOK ROLLBACK (no SQL): the shopify-webhook change in this task is a behaviour-identical code move.
+--   Trigger: after the /ship-it deploy, an unsigned test request returns a server fault instead of 401, the
+--   function logs show start-up errors, or a real order update stops storing refunded_amount.
+--   Rollback: redeploy the previous source (main before this merge, live v58): copy
+--   `git show 59f7667:supabase/functions/shopify-webhook/index.ts` into the function folder, then
+--   `npx supabase functions deploy shopify-webhook --no-verify-jwt --project-ref qefmeivpjyaukbwadgaz`.
+--
 -- ROLLBACK for supabase/migrations/20261227120000_repair_refunded_amount_one_row.sql
 -- Plan:  docs/plans/fix-refund-amount-sync.md
 -- Apply: npx supabase db query --linked -f docs/plans/fix-refund-amount-sync_ROLLBACK.sql
