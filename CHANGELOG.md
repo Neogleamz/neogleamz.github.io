@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.11] - 2026-12-26
+
+### ✨ Features & Bug Fixes
+- `feat/profit-numbers-fix` (progress — pass 2 in `5ca4bd6`) : **Profit Numbers Fix** — Groundwork for real processing fees and exact refunded tax: the sales ledger can now store where a fee came from and the exact tax refunded, and a new admin-only dated fee-rate table (seeded with today's rates) lets the profit engine price fees by channel and sale date. Edits, alias fixes, Sandbox commits and the ledger BACKFILL never replace a real fee with an estimate; BACKFILL now refreshes older Refunded rows too; the XLSX backup includes the rate table and skips a listed table that does not exist yet. No profit number changes in this release. The task stays open for its remaining batches.
+
 ## [1.6.10] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
