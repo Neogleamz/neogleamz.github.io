@@ -81,7 +81,7 @@ Dispatcher (not a builder), in a **separate `chore(ledger)` commit** after valid
 
 Must keep passing, no edit expected: `tests/work-order-merge.test.js`, `tests/work-order-step-tracking.test.js`, `tests/comment-sync.test.js` (pins `selectPrintJob` / `deletePrintJob`), `tests/pairing-cyclecount-wiring.test.js` (phone-page harness slices the page source by byte markers: do not add a `<script>` block inside the body), `tests/csp-policy.test.js` (script order and SRI pins: do not add, remove or reorder script tags in `tools/remote-scanner.html` or `index.html`), `tests/pairing-hub-wiring.test.js`.
 
-Not touched: `index.html`, `tools/remote-capture.html`, `assets/js/pairing-engine.js`, `package.json`, `scripts/*`, `eslint.config.mjs` (new code uses `window.` access; no new global needed), any migration, any edge function.
+Not touched except its version stamps (the pre-commit hook re-stamps them): `index.html`. Not touched: `tools/remote-capture.html`, `assets/js/pairing-engine.js`, `package.json`, `scripts/*`, `eslint.config.mjs` (new code uses `window.` access; no new global needed), any migration, any edge function.
 
 ## Implementation Steps
 Step 0 (dispatcher): `git branch --show-current` is `fix/hub-followups-2`; `npm test` and `npx eslint .` baselines saved; `node scripts/xss-audit.js > scratch/xss-before-hf2.txt`. Implementers never commit; one batch commit after validation. **Line numbers are as at commit 3bab70d: re-read each range before editing, they will shift.**
