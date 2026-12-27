@@ -22,6 +22,16 @@ function formatPrintTime(mins) {
 }
 
 let currentPrintJob = null;
+let layerzRunModalJobId = null; // the job the "Complete Bed Run" modal was opened for
+
+// Registers pending notes for a print job save that is about to be sent (see system-realtime-sync.js).
+// Returns a handle: done(true) after the save succeeded, done(false) after it failed. A no-op when the helper is absent.
+function trackPrintWrite(job, wipBlock, fields) {
+    if (typeof window !== 'undefined' && typeof window.neoPrintTrack === 'function') {
+        return window.neoPrintTrack(job, { wip: wipBlock, fields });
+    }
+    return { done() {} };
+}
 
 async function refreshPrintQueue() {
     try {
@@ -45,9 +55,22 @@ async function refreshPrintQueue() {
             });
         }
         
+        // The selected job keeps its own object: merge the fetched row into it (same rule as the live feed, pending
+        // local changes kept) and put it into the fresh list. A failure leaves the list as fetched.
+        try {
+            if (data && currentPrintJob && window.NeoRealtimeSync && typeof window.NeoRealtimeSync.reconcileSelectedJob === 'function') {
+                const freshIdx = data.findIndex(r => String(r.id) === String(currentPrintJob.id));
+                if (freshIdx !== -1 && data[freshIdx] !== currentPrintJob) {
+                    const merged = window.NeoRealtimeSync.reconcileSelectedJob(currentPrintJob, data[freshIdx], window.neoPrintPending, Date.now());
+                    data[freshIdx] = currentPrintJob;
+                    if (merged.unreadable) sysLog('A reloaded print job had an unreadable step block; kept the local copy.', true);
+                }
+            }
+        } catch (mergeErr) { console.warn('[refreshPrintQueue] Selected print job merge skipped:', mergeErr && mergeErr.message ? mergeErr.message : mergeErr); }
+
         printQueueDB = data;
         renderPrintQueue();
-        
+
         // Auto-select first active job if none selected
         const activePrints = printQueueDB.filter(p => p.status !== 'Archived');
         if (!currentPrintJob && activePrints.length > 0) {
@@ -180,6 +203,27 @@ function selectPrintJob(id) {
     if (currentPrintJob) {
         renderActivePrintJob(currentPrintJob.id);
     }
+}
+
+// Called before the selected job is redrawn after a live update: when the selected job was deleted or archived
+// by another session, move the selection to the first active job (or hide the panel when none is left).
+// Returns true when it changed the selection. A selected job that is still valid is left alone.
+function reconcilePrintSelection() {
+    if (!currentPrintJob || !Array.isArray(printQueueDB)) return false;
+    const selectedId = currentPrintJob.id;
+    const inList = printQueueDB.find(j => String(j.id) === String(selectedId));
+    if (inList && inList.status !== 'Archived') return false;
+
+    const next = printQueueDB.find(j => j.status !== 'Archived') || null;
+    if (next) {
+        selectPrintJob(next.id);
+    } else {
+        currentPrintJob = null;
+        renderPrintQueue();
+        const main = document.getElementById('printMainArea');
+        if (main) main.style.display = 'none';
+    }
+    return true;
 }
 
 function renderActivePrintJob(id) {
@@ -542,7 +586,19 @@ function renderActivePrintJob(id) {
     }
 }
 
+// A yield modal belongs to the job it was opened for. If another window removed or archived that job,
+// the selection has moved on; refuse instead of recording the yield against a different job.
+function printModalJobMoved(modalId, openedForId) {
+    if (openedForId && currentPrintJob && String(currentPrintJob.id) === String(openedForId)) return false;
+    const modal = document.getElementById(modalId);
+    if (modal) modal.style.display = 'none';
+    setMasterStatus("This print job was changed in another window. Nothing was saved.", "mod-error");
+    return true;
+}
+
 window.submitFinalizePrint = async function() {
+    const idEl = document.getElementById('finalizePrintJobId');
+    if (printModalJobMoved('finalizePrintModal', idEl ? idEl.value : '')) return;
     let btn = document.querySelector('[data-click="click_submitFinalizePrint"]');
     await window.executeWithButtonAction(btn, 'LOGGING...', '✅ LOGGED', async () => {
         let success = parseFloat(document.getElementById('finalizePrintSuccess').value) || 0;
@@ -692,15 +748,18 @@ async function executePrintInventoryMath(partName, successQ, failedQ, isScrapTic
 
 async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess = null, finalFailed = null) {
     if (!currentPrintJob) return;
+    const job = currentPrintJob; // every step below works on the job that was selected when the click started
+    let track = null; // pending-note handle for the save below (settled on success, removed on failure)
     try {
-        let currentWip = currentPrintJob.wip_state || {};
+        let currentWip = job.wip_state || {};
+        if (!job.wip_state) job.wip_state = currentWip; // keep the block attached so a live merge updates the same object
         let hasRuns = currentWip.runs && currentWip.runs.length > 0;
 
         if (newStatus === 'Completed' && !bypassModal) {
-            document.getElementById('finalizePrintName').value = currentPrintJob.part_name;
-            document.getElementById('finalizePrintJobId').value = currentPrintJob.id;
+            document.getElementById('finalizePrintName').value = job.part_name;
+            document.getElementById('finalizePrintJobId').value = job.id;
             
-            let isAlreadyDone = currentPrintJob.status === 'Archived' || currentPrintJob.status === 'Completed' || currentPrintJob.completed;
+            let isAlreadyDone = job.status === 'Archived' || job.status === 'Completed' || job.completed;
             let btn = document.querySelector('[data-click="click_submitFinalizePrint"]');
 
             if (isAlreadyDone) {
@@ -718,7 +777,7 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
                     btn.disabled = true;
                 }
             } else {
-                let qty = parseFloat(currentPrintJob.qty) || 0;
+                let qty = parseFloat(job.qty) || 0;
                 if (hasRuns) {
                     qty = currentWip.runs.reduce((sum, r) => sum + (parseFloat(r.success_qty) || 0), 0);
                 }
@@ -746,15 +805,15 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
             return;
         }
 
-        sysLog(`Print Job ${currentPrintJob.id} -> ${newStatus}`);
+        sysLog(`Print Job ${job.id} -> ${newStatus}`);
         setMasterStatus("Updating Status...", "mod-working");
 
         const updatePayload = { status: newStatus };
         
         // Accumulate time for the previous stage if running
-        if (currentPrintJob.status === 'Printing' && currentWip.stage_start_time && !currentWip.is_paused) {
+        if (job.status === 'Printing' && currentWip.stage_start_time && !currentWip.is_paused) {
             currentWip.elapsed_printing = (currentWip.elapsed_printing || 0) + (Date.now() - currentWip.stage_start_time);
-        } else if (currentPrintJob.status === 'Cleaned' && currentWip.stage_start_time && !currentWip.is_paused) {
+        } else if (job.status === 'Cleaned' && currentWip.stage_start_time && !currentWip.is_paused) {
             currentWip.elapsed_cleaned = (currentWip.elapsed_cleaned || 0) + (Date.now() - currentWip.stage_start_time);
         }
 
@@ -783,20 +842,29 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
         if (newStatus === 'Completed') {
             updatePayload.completed_at = new Date().toISOString();
             updatePayload.status = 'Archived';
-            
+        }
+
+        // Note the values about to be saved before the first await, so a live update arriving while the inventory
+        // math or task sync runs cannot rewind the step block that is about to be written.
+        const noteFields = { status: updatePayload.status };
+        if (updatePayload.started_at !== undefined) noteFields.started_at = updatePayload.started_at;
+        if (updatePayload.completed_at !== undefined) noteFields.completed_at = updatePayload.completed_at;
+        track = trackPrintWrite(job, currentWip, noteFields);
+
+        if (newStatus === 'Completed') {
             if (!hasRuns) {
-                let successQ = finalSuccess !== null ? finalSuccess : (parseFloat(currentPrintJob.qty) || 0);
+                let successQ = finalSuccess !== null ? finalSuccess : (parseFloat(job.qty) || 0);
                 let failedQ = finalFailed !== null ? finalFailed : 0;
-                let isScrapTicket = currentPrintJob.label && currentPrintJob.label.includes('[SCRAP REBUILD]');
-                await executePrintInventoryMath(currentPrintJob.part_name, successQ, failedQ, isScrapTicket, currentPrintJob.wo_id, currentPrintJob.label);
+                let isScrapTicket = job.label && job.label.includes('[SCRAP REBUILD]');
+                await executePrintInventoryMath(job.part_name, successQ, failedQ, isScrapTicket, job.wo_id, job.label);
                 
                 if (typeof window.teSyncTask === 'function') {
-                    await window.teSyncTask('layerz', currentPrintJob.id, 'comment', {
+                    await window.teSyncTask('layerz', job.id, 'comment', {
                         content: `🧼 Print Job Finalized: ${successQ} parts successful, ${failedQ} parts failed/scrapped.`
                     });
-                    if (currentPrintJob.wo_id && currentPrintJob.wo_id.startsWith('WO-')) {
-                        let cleanPart = currentPrintJob.part_name.startsWith('RECIPE:::') ? currentPrintJob.part_name.replace('RECIPE:::', '') : currentPrintJob.part_name.split(':::')[0];
-                        await window.teSyncTask('batchez', currentPrintJob.wo_id, 'comment', {
+                    if (job.wo_id && job.wo_id.startsWith('WO-')) {
+                        let cleanPart = job.part_name.startsWith('RECIPE:::') ? job.part_name.replace('RECIPE:::', '') : job.part_name.split(':::')[0];
+                        await window.teSyncTask('batchez', job.wo_id, 'comment', {
                             content: `🧼 Print Job Finalized (Part: ${cleanPart}): ${successQ} parts successful, ${failedQ} parts failed/scrapped.`
                         });
                     }
@@ -807,16 +875,16 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
                 let successQ = finalSuccess !== null ? finalSuccess : Math.max(0, totalSuccessFromRuns - failedQ);
                 
                 if (failedQ > 0) {
-                    await executeCleaningInventoryMath(currentPrintJob.part_name, failedQ, currentPrintJob.wo_id, currentPrintJob.label);
+                    await executeCleaningInventoryMath(job.part_name, failedQ, job.wo_id, job.label);
                 }
                 
                 if (typeof window.teSyncTask === 'function') {
-                    await window.teSyncTask('layerz', currentPrintJob.id, 'comment', {
+                    await window.teSyncTask('layerz', job.id, 'comment', {
                         content: `🧼 Cleaning Stage Completed: ${successQ} parts cleaned successfully, ${failedQ} parts scrapped during cleaning.`
                     });
-                    if (currentPrintJob.wo_id && currentPrintJob.wo_id.startsWith('WO-')) {
-                        let cleanPart = currentPrintJob.part_name.startsWith('RECIPE:::') ? currentPrintJob.part_name.replace('RECIPE:::', '') : currentPrintJob.part_name.split(':::')[0];
-                        await window.teSyncTask('batchez', currentPrintJob.wo_id, 'comment', {
+                    if (job.wo_id && job.wo_id.startsWith('WO-')) {
+                        let cleanPart = job.part_name.startsWith('RECIPE:::') ? job.part_name.replace('RECIPE:::', '') : job.part_name.split(':::')[0];
+                        await window.teSyncTask('batchez', job.wo_id, 'comment', {
                             content: `🧼 Cleaning Stage Completed (Part: ${cleanPart}): ${successQ} parts cleaned successfully, ${failedQ} parts scrapped during cleaning.`
                         });
                     }
@@ -824,12 +892,13 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
             }
         }
 
-        const { error } = await supabaseClient.from('print_queue').update(updatePayload).eq('id', currentPrintJob.id);
+        const { error } = await supabaseClient.from('print_queue').update(updatePayload).eq('id', job.id);
         if (error) throw error;
+        track.done(true);
         
-        let oldJobId = currentPrintJob.id;
-        currentPrintJob.status = updatePayload.status || newStatus;
-        if(currentPrintJob.status === 'Archived') {
+        let oldJobId = job.id;
+        job.status = updatePayload.status || newStatus;
+        if (job.status === 'Archived' && currentPrintJob === job) {
             currentPrintJob = printQueueDB.find(j => j.status !== 'Archived') || null;
         }
 
@@ -844,6 +913,7 @@ async function advancePrintStatus(newStatus, bypassModal = false, finalSuccess =
         }
         await refreshPrintQueue();
     } catch (e) {
+        if (track) track.done(false);
         sysLog(e.message, true);
         setMasterStatus("Update Error", "mod-error");
     }
@@ -866,6 +936,7 @@ async function deletePrintJob() {
 
         const { error } = await supabaseClient.from('print_queue').delete().eq('id', localJob.id);
         if (error) throw new Error(error.message);
+        if (window.neoPrintPending) window.neoPrintPending.clear(localJob.id);
 
         if (typeof window.teSyncTask === 'function') {
             await window.teSyncTask('layerz', localJob.id, 'delete');
@@ -1021,8 +1092,10 @@ async function submitManualPrint() {
     
     async function togglePrintTimerPause() {
         if (!currentPrintJob) return;
-        let w = currentPrintJob.wip_state || {};
-        let stageKey = currentPrintJob.status === 'Printing' ? 'elapsed_printing' : 'elapsed_cleaned';
+        const job = currentPrintJob; // the job selected when the click started
+        let w = job.wip_state || {};
+        if (!job.wip_state) job.wip_state = w;
+        let stageKey = job.status === 'Printing' ? 'elapsed_printing' : 'elapsed_cleaned';
         
         if (!w.is_paused) {
             // Pausing
@@ -1037,9 +1110,16 @@ async function submitManualPrint() {
             w.is_paused = false;
         }
         
-        const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', currentPrintJob.id);
-        if (error) sysLog("Timer Toggle Error: " + error.message, true);
-        else renderActivePrintJob(currentPrintJob.id);
+        const track = trackPrintWrite(job, w, null);
+        let ok = false;
+        try {
+            const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', job.id);
+            ok = !error;
+            if (error) sysLog("Timer Toggle Error: " + error.message, true);
+            else if (currentPrintJob && currentPrintJob.id === job.id) renderActivePrintJob(job.id);
+        } finally {
+            track.done(ok);
+        }
     };
 
     // --- Sub-Run Manager Bindings ---
@@ -1048,7 +1128,9 @@ async function submitManualPrint() {
         let qty = parseFloat(document.getElementById('layerzNewRunQty')?.value) || 0;
         if (qty <= 0) return alert("Must specify a run quantity greater than 0.");
         
-        let w = currentPrintJob.wip_state || {};
+        const job = currentPrintJob; // the job selected when the click started
+        let w = job.wip_state || {};
+        if (!job.wip_state) job.wip_state = w;
         if (!w.runs) w.runs = [];
         w.active_run = {
             run_id: 'r_' + Date.now(),
@@ -1058,14 +1140,22 @@ async function submitManualPrint() {
             elapsed: 0
         };
         
-        const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', currentPrintJob.id);
-        if (error) sysLog("Start Run Error: " + error.message, true);
-        else renderActivePrintJob(currentPrintJob.id);
+        const track = trackPrintWrite(job, w, null);
+        let ok = false;
+        try {
+            const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', job.id);
+            ok = !error;
+            if (error) sysLog("Start Run Error: " + error.message, true);
+            else if (currentPrintJob && currentPrintJob.id === job.id) renderActivePrintJob(job.id);
+        } finally {
+            track.done(ok);
+        }
     };
 
     async function toggleLayerzRunPause() {
         if (!currentPrintJob || !currentPrintJob.wip_state || !currentPrintJob.wip_state.active_run) return;
-        let w = currentPrintJob.wip_state;
+        const job = currentPrintJob; // the job selected when the click started
+        let w = job.wip_state;
         let r = w.active_run;
         
         if (!r.is_paused) {
@@ -1077,9 +1167,16 @@ async function submitManualPrint() {
             r.is_paused = false;
         }
         
-        const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', currentPrintJob.id);
-        if (error) sysLog("Pause Run Error: " + error.message, true);
-        else renderActivePrintJob(currentPrintJob.id);
+        const track = trackPrintWrite(job, w, null);
+        let ok = false;
+        try {
+            const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', job.id);
+            ok = !error;
+            if (error) sysLog("Pause Run Error: " + error.message, true);
+            else if (currentPrintJob && currentPrintJob.id === job.id) renderActivePrintJob(job.id);
+        } finally {
+            track.done(ok);
+        }
     };
 
     function closeLayerzRunCompleteModal() {
@@ -1089,6 +1186,7 @@ async function submitManualPrint() {
     function openLayerzRunCompleteModal() {
         if (!currentPrintJob || !currentPrintJob.wip_state || !currentPrintJob.wip_state.active_run) return;
         let r = currentPrintJob.wip_state.active_run;
+        layerzRunModalJobId = currentPrintJob.id;
         document.getElementById('layerzRunPartName').value = currentPrintJob.part_name;
         document.getElementById('layerzRunSuccessQty').value = r.run_qty;
         document.getElementById('layerzRunScrapQty').value = 0;
@@ -1106,6 +1204,9 @@ async function submitManualPrint() {
     };
 
     async function submitLayerzRun() {
+        const openedFor = layerzRunModalJobId;
+        layerzRunModalJobId = null;
+        if (printModalJobMoved('layerzRunCompleteModal', openedFor)) return;
         if (!currentPrintJob || !currentPrintJob.wip_state || !currentPrintJob.wip_state.active_run) return;
         let success = parseFloat(document.getElementById('layerzRunSuccessQty').value) || 0;
         let scrap = parseFloat(document.getElementById('layerzRunScrapQty').value) || 0;
@@ -1113,7 +1214,8 @@ async function submitManualPrint() {
         document.getElementById('layerzRunCompleteModal').style.display = 'none';
         setMasterStatus("Recording Yield...", "mod-working");
         
-        let w = currentPrintJob.wip_state;
+        const job = currentPrintJob; // the job selected when the click started
+        let w = job.wip_state;
         let r = w.active_run;
         
         if (!r.is_paused && r.start_time) r.elapsed = (r.elapsed || 0) + (Date.now() - r.start_time);
@@ -1122,26 +1224,29 @@ async function submitManualPrint() {
         r.is_paused = true;
         r.start_time = null;
         
+        let track = null;
         try {
-            let isScrapTicket = currentPrintJob.label && currentPrintJob.label.includes('[SCRAP REBUILD]');
-            await executePrintInventoryMath(currentPrintJob.part_name, success, scrap, isScrapTicket, currentPrintJob.wo_id, currentPrintJob.label, true);
+            let isScrapTicket = job.label && job.label.includes('[SCRAP REBUILD]');
+            await executePrintInventoryMath(job.part_name, success, scrap, isScrapTicket, job.wo_id, job.label, true);
             
             w.completed_by_email = window.currentUser ? window.currentUser.email : 'guest_operator';
             w.completed_by_id = window.currentUser ? window.currentUser.id : null;
             w.runs.push(r);
             w.active_run = null;
             
-            const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', currentPrintJob.id);
+            track = trackPrintWrite(job, w, null);
+            const { error } = await supabaseClient.from('print_queue').update({ wip_state: w }).eq('id', job.id);
             if (error) throw error;
+            track.done(true);
             
             if (typeof window.teSyncTask === 'function') {
                 let runNum = w.runs.length;
-                await window.teSyncTask('layerz', currentPrintJob.id, 'comment', {
+                await window.teSyncTask('layerz', job.id, 'comment', {
                     content: `⚙️ Print Run #${runNum} Completed: ${success} parts successful, ${scrap} parts scrapped.`
                 });
-                if (currentPrintJob.wo_id && currentPrintJob.wo_id.startsWith('WO-')) {
-                    let cleanPart = currentPrintJob.part_name.startsWith('RECIPE:::') ? currentPrintJob.part_name.replace('RECIPE:::', '') : currentPrintJob.part_name.split(':::')[0];
-                    await window.teSyncTask('batchez', currentPrintJob.wo_id, 'comment', {
+                if (job.wo_id && job.wo_id.startsWith('WO-')) {
+                    let cleanPart = job.part_name.startsWith('RECIPE:::') ? job.part_name.replace('RECIPE:::', '') : job.part_name.split(':::')[0];
+                    await window.teSyncTask('batchez', job.wo_id, 'comment', {
                         content: `⚙️ Print Run #${runNum} Completed (Part: ${cleanPart}): ${success} parts successful, ${scrap} parts scrapped.`
                     });
                 }
@@ -1149,9 +1254,10 @@ async function submitManualPrint() {
             
             setMasterStatus("Yield Recorded!", "mod-success");
             setTimeout(() => setMasterStatus("Ready.", "status-idle"), 2000);
-            renderActivePrintJob(currentPrintJob.id);
+            if (currentPrintJob && currentPrintJob.id === job.id) renderActivePrintJob(job.id);
             
         } catch(e) {
+            if (track) track.done(false);
             sysLog("Submit Run Error: " + e.message, true);
         }
     };
@@ -1203,6 +1309,7 @@ initPrintTimers();
 if (typeof window !== 'undefined') {
     window.deletePrintJob = typeof deletePrintJob !== 'undefined' ? deletePrintJob : undefined;
     window.selectPrintJob = typeof selectPrintJob !== 'undefined' ? selectPrintJob : undefined;
+    window.reconcilePrintSelection = typeof reconcilePrintSelection !== 'undefined' ? reconcilePrintSelection : undefined;
     window.togglePrintTimerPause = typeof togglePrintTimerPause !== 'undefined' ? togglePrintTimerPause : undefined;
     window.startLayerzRun = typeof startLayerzRun !== 'undefined' ? startLayerzRun : undefined;
     window.toggleLayerzRunPause = typeof toggleLayerzRunPause !== 'undefined' ? toggleLayerzRunPause : undefined;

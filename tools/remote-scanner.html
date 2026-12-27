@@ -602,6 +602,165 @@
             font-weight: 800;
             max-width: 280px;
         }
+
+        /* Expected Stock tile (amber); the stock tiles are built from the PC's numbers */
+        .stock-badge--expected {
+            border-color: #f59e0b;
+            box-shadow: 0 0 10px rgba(245,158,11,0.1);
+            background: rgba(245,158,11,0.05);
+        }
+        .stock-badge--expected .stock-val {
+            font-size: 18px;
+        }
+
+        /* Cycle-count history rows, built from the PC's plain values */
+        .hist-row {
+            background: rgba(255,255,255,0.02);
+            border: 1px solid var(--border-glass);
+            border-radius: 6px;
+            overflow: hidden;
+            flex-shrink: 0;
+            transition: all 0.2s;
+        }
+        .hist-row:hover {
+            border-color: #0ea5e9;
+            background: rgba(255,255,255,0.04);
+        }
+        .hist-summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-height: 48px;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-size: 12px;
+            user-select: none;
+            outline: none;
+            list-style: none;
+        }
+        .hist-summary::-webkit-details-marker {
+            display: none;
+        }
+        .hist-summary::marker {
+            content: '';
+        }
+        .hist-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            overflow: hidden;
+            min-width: 0;
+            flex: 1;
+        }
+        .hist-right {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+        .hist-arrow {
+            color: var(--text-muted);
+            font-size: 9px;
+            display: inline-block;
+            transition: transform 0.2s;
+        }
+        .hist-row[open] .hist-arrow {
+            transform: rotate(90deg);
+        }
+        .hist-name {
+            font-weight: 800;
+            color: var(--text-main);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .hist-tag {
+            font-size: 9px;
+            color: var(--text-muted);
+            font-family: monospace;
+            background: rgba(0,0,0,0.3);
+            padding: 1px 4px;
+            border-radius: 3px;
+            border: 1px solid rgba(255,255,255,0.05);
+            flex-shrink: 0;
+        }
+        .hist-reason {
+            color: #0ea5e9;
+            font-weight: 800;
+            font-size: 9px;
+            background: rgba(14,165,233,0.1);
+            padding: 2px 6px;
+            border-radius: 4px;
+            max-width: 90px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .hist-delta {
+            border: 1px solid transparent;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 900;
+            padding: 1px 6px;
+            font-family: monospace;
+            min-width: 40px;
+            text-align: center;
+        }
+        .hist-val {
+            font-size: 10px;
+            font-weight: 900;
+            font-family: monospace;
+            min-width: 55px;
+            text-align: right;
+        }
+        .hist-detail {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 10px 12px 12px 30px;
+            border-top: 1px solid rgba(255,255,255,0.03);
+            background: rgba(0,0,0,0.15);
+            font-size: 11px;
+            color: var(--text-main);
+        }
+        .hist-detail-line {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .hist-detail-line + .hist-detail-line {
+            border-top: 1px dashed rgba(255,255,255,0.05);
+            padding-top: 6px;
+        }
+        .hist-muted {
+            color: var(--text-muted);
+        }
+        .hist-mono {
+            font-family: monospace;
+        }
+        .hist-note {
+            background: rgba(14,165,233,0.05);
+            border-left: 3px solid #0ea5e9;
+            padding: 6px 10px;
+            border-radius: 0 4px 4px 0;
+            font-style: italic;
+            margin-top: 4px;
+            overflow-wrap: anywhere;
+        }
+        .hist-empty,
+        .hist-error {
+            text-align: center;
+            padding: 20px;
+            font-size: 12px;
+        }
+        .hist-empty {
+            color: var(--text-muted);
+        }
+        .hist-error {
+            color: var(--error);
+        }
     </style>
 </head>
 <body>
@@ -676,9 +835,9 @@
                         <span class="stock-label" style="color: #ef4444;">SCRAPPED</span>
                         <span id="ccMobileScrapVal" class="stock-val" style="color: #ef4444;">—</span>
                     </div>
-                    <div class="stock-badge" style="border-color: #f59e0b; box-shadow: 0 0 10px rgba(245,158,11,0.1); background: rgba(245,158,11,0.05);">
+                    <div class="stock-badge stock-badge--expected">
                         <span class="stock-label" style="color: #f59e0b;">EXPECTED STOCK</span>
-                        <span id="ccMobileNetStockVal" class="stock-val" style="color: #f59e0b; font-size: 18px;">—</span>
+                        <span id="ccMobileNetStockVal" class="stock-val" style="color: #f59e0b;">—</span>
                     </div>
                 </div>
             </div>
@@ -812,8 +971,8 @@
             <!-- Mobile History Panel -->
             <div id="mobileWrapper_history" style="display: none; flex-direction: column; gap: 15px; margin-top: 15px;">
                 <div id="mobileHistoryContent" style="display:flex; flex-direction:column; gap:8px; max-height:400px; overflow-y:auto;">
-                    <!-- JS Injected -->
-                    <div style="text-align:center; padding:20px; color:var(--text-muted); font-size:12px;">Syncing history from PC...</div>
+                    <!-- Rows are built by the page from the PC's plain values -->
+                    <div class="hist-empty">Syncing history from PC...</div>
                 </div>
             </div>
             
@@ -921,6 +1080,224 @@
             div.innerText = dirtyHTML;
             return div.innerHTML;
         };
+
+        // PC display builders: start
+        // The PC sends plain values only (numbers, short text, a state name). This page builds the
+        // stock tiles, history rows and alert badge itself with createElement + textContent; labels
+        // and colours are the constants below, never read from a message.
+        const STOCK_TILE_IDS = Object.freeze(['ccMobilePurchasedVal', 'ccMobileProtoVal', 'ccMobileProdVal', 'ccMobileConsVal', 'ccMobileScrapVal', 'ccMobileNetStockVal']);
+        const RAW_TILES = Object.freeze([
+            { label: 'PURCHASED', color: '#3b82f6' },
+            { label: 'PROTO CONS.', color: '#c084fc' },
+            { label: 'PROD CONS.', color: '#3b82f6' },
+            { label: 'TOTAL CONS.', color: '#ef4444' },
+            { label: 'SCRAPPED', color: '#ef4444' },
+            { label: 'EXPECTED STOCK', color: '#f59e0b', expected: true }
+        ]);
+        const RECIPE_TILES = Object.freeze([
+            { label: 'PROD PRODUCED', color: '#3b82f6' },
+            { label: 'PROTO PRODUCED', color: '#c084fc' },
+            { label: 'PROD CONSUMED', color: '#ef4444' },
+            { label: 'PROTO CONSUMED', color: '#c084fc' },
+            { label: 'SCRAPPED', color: '#ef4444' },
+            { label: 'EXPECTED STOCK', color: '#f59e0b', expected: true }
+        ]);
+        const ALERT_STATES = Object.freeze({
+            reorder: Object.freeze({ text: '🚨 REORDER ALERT', background: '#ef4444', color: 'white' }),
+            healthy: Object.freeze({ text: '✅ Stock Healthy', background: '#10b981', color: 'white' })
+        });
+        const SIGN_COLORS = Object.freeze({
+            up: Object.freeze({ color: '#10b981', background: 'rgba(16,185,129,0.08)', border: 'rgba(16,185,129,0.25)' }),
+            down: Object.freeze({ color: '#ef4444', background: 'rgba(239,68,68,0.08)', border: 'rgba(239,68,68,0.25)' })
+        });
+        const HISTORY_MAX_ROWS = 100;
+        const HISTORY_TEXT_CAPS = Object.freeze({ itemName: 120, reasonCode: 60, operatorEmail: 120, dateText: 40, notes: 500 });
+        const HISTORY_LOADING_TEXT = 'Syncing history from PC...';
+        const HISTORY_EMPTY_TEXT = 'No recent adjustments logged for this item.';
+        const HISTORY_ERROR_TEXT = 'History could not be loaded on the PC. Try again from the PC.';
+        let historyShownFor = null; // item whose history (or empty/error state) the history area shows
+
+        function hasOwn(obj, key) {
+            return !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+        }
+
+        function ownField(obj, key) {
+            return hasOwn(obj, key) ? obj[key] : undefined;
+        }
+
+        // A number from a message, or null when it is not a finite number (or numeric text).
+        function toFiniteNumber(v) {
+            if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+            if (typeof v === 'string' && v.trim() !== '') {
+                const n = Number(v);
+                return Number.isFinite(n) ? n : null;
+            }
+            return null;
+        }
+
+        // Up to 2 decimals without trailing zeros; a dash for anything that is not a number.
+        function fmtQty(v) {
+            const n = toFiniteNumber(v);
+            if (n === null) return '—';
+            const text = n.toFixed(2).replace(/\.?0+$/, '');
+            return text === '-0' ? '0' : text;
+        }
+
+        function capText(v, max) {
+            return typeof v === 'string' ? v.slice(0, max) : '';
+        }
+
+        function isRecipeKey(k) {
+            return typeof k === 'string' && k.indexOf('RECIPE:::') === 0;
+        }
+
+        function makeEl(tag, className, text) {
+            const el = document.createElement(tag);
+            if (className) el.className = className;
+            if (text !== undefined) el.textContent = text;
+            return el;
+        }
+
+        // Rebuilds the six stock tiles. Anything but a list of exactly six entries is ignored, so the
+        // tiles keep their last good values (or dashes).
+        function renderStockTiles(itemKey, tiles) {
+            if (!Array.isArray(tiles) || tiles.length !== STOCK_TILE_IDS.length) return;
+            const panel = document.getElementById('mobileStockPanel');
+            if (!panel) return;
+            const layout = isRecipeKey(itemKey) ? RECIPE_TILES : RAW_TILES;
+            const grid = makeEl('div', 'stock-grid');
+            grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+            grid.style.gap = '6px';
+            layout.forEach((tile, idx) => {
+                const badge = makeEl('div', tile.expected ? 'stock-badge stock-badge--expected' : 'stock-badge');
+                const label = makeEl('span', 'stock-label', tile.label);
+                label.style.color = tile.color;
+                const value = makeEl('span', 'stock-val', fmtQty(tiles[idx]));
+                value.id = STOCK_TILE_IDS[idx];
+                value.style.color = tile.color;
+                badge.appendChild(label);
+                badge.appendChild(value);
+                grid.appendChild(badge);
+            });
+            panel.replaceChildren(grid);
+        }
+
+        // Shows one fixed line (loading, empty or error) in the history area.
+        function showHistoryMessage(text, className) {
+            const box = document.getElementById('mobileHistoryContent');
+            if (box) box.replaceChildren(makeEl('div', className, text));
+        }
+
+        function resetHistoryToLoading() {
+            historyShownFor = null;
+            showHistoryMessage(HISTORY_LOADING_TEXT, 'hist-empty');
+        }
+
+        function makeDetailPair(labelText, valueText, mono) {
+            const wrap = document.createElement('div');
+            wrap.appendChild(makeEl('span', 'hist-muted', labelText + ' '));
+            wrap.appendChild(makeEl('strong', mono ? 'hist-mono' : '', valueText));
+            return wrap;
+        }
+
+        function buildHistoryRow(row) {
+            const name = capText(ownField(row, 'itemName'), HISTORY_TEXT_CAPS.itemName);
+            const reason = capText(ownField(row, 'reasonCode'), HISTORY_TEXT_CAPS.reasonCode);
+            const operator = capText(ownField(row, 'operatorEmail'), HISTORY_TEXT_CAPS.operatorEmail);
+            const dateText = capText(ownField(row, 'dateText'), HISTORY_TEXT_CAPS.dateText);
+            const notes = capText(ownField(row, 'notes'), HISTORY_TEXT_CAPS.notes);
+            const delta = toFiniteNumber(ownField(row, 'delta'));
+            const valuation = toFiniteNumber(ownField(row, 'valuationImpact'));
+            const avgCost = toFiniteNumber(ownField(row, 'avgUnitCost'));
+
+            const details = makeEl('details', 'hist-row');
+            const summary = makeEl('summary', 'hist-summary');
+
+            const left = makeEl('div', 'hist-left');
+            left.appendChild(makeEl('span', 'hist-arrow', '▶'));
+            const nameEl = makeEl('span', 'hist-name', name);
+            nameEl.setAttribute('title', name);
+            left.appendChild(nameEl);
+            left.appendChild(makeEl('span', 'hist-tag', ownField(row, 'isRecipe') === true ? 'FG' : 'Raw'));
+
+            const right = makeEl('div', 'hist-right');
+            const reasonEl = makeEl('span', 'hist-reason', reason);
+            reasonEl.setAttribute('title', reason);
+            right.appendChild(reasonEl);
+
+            const deltaColors = delta !== null && delta > 0 ? SIGN_COLORS.up : SIGN_COLORS.down;
+            const deltaEl = makeEl('span', 'hist-delta', delta === null ? '—' : (delta > 0 ? '+' : '') + fmtQty(delta));
+            deltaEl.style.color = deltaColors.color;
+            deltaEl.style.background = deltaColors.background;
+            deltaEl.style.borderColor = deltaColors.border;
+            right.appendChild(deltaEl);
+
+            const valColors = valuation !== null && valuation >= 0 ? SIGN_COLORS.up : SIGN_COLORS.down;
+            const valEl = makeEl('span', 'hist-val', valuation === null ? '—' : (valuation >= 0 ? '+$' : '-$') + Math.abs(valuation).toFixed(2));
+            valEl.style.color = valColors.color;
+            right.appendChild(valEl);
+
+            summary.appendChild(left);
+            summary.appendChild(right);
+
+            const detail = makeEl('div', 'hist-detail');
+            const who = makeEl('div', 'hist-detail-line');
+            who.appendChild(makeDetailPair('Operator:', operator, false));
+            who.appendChild(makeDetailPair('Date & Time:', dateText, true));
+            const counts = makeEl('div', 'hist-detail-line');
+            counts.appendChild(makeDetailPair('System Stock Prior:', fmtQty(ownField(row, 'previousStock')), true));
+            counts.appendChild(makeDetailPair('Physical Counted:', fmtQty(ownField(row, 'countedStock')), true));
+            counts.appendChild(makeDetailPair('Avg Unit Cost:', avgCost === null ? '—' : '$' + avgCost.toFixed(2), true));
+            detail.appendChild(who);
+            detail.appendChild(counts);
+            if (notes) detail.appendChild(makeEl('div', 'hist-note', notes));
+
+            details.appendChild(summary);
+            details.appendChild(detail);
+            return details;
+        }
+
+        // History for the item selected on this phone only; anything else (another item, an
+        // unknown status, an old message shape) is ignored.
+        function renderHistoryFromPc(payload) {
+            const selectBox = document.getElementById('ccMobileItemSelect');
+            const selected = selectBox ? selectBox.value : '';
+            const itemKey = ownField(payload, 'itemKey');
+            if (typeof itemKey !== 'string' || itemKey !== selected) return;
+            const status = ownField(payload, 'status');
+            const rows = ownField(payload, 'rows');
+            if (status === 'empty') {
+                showHistoryMessage(HISTORY_EMPTY_TEXT, 'hist-empty');
+            } else if (status === 'error') {
+                showHistoryMessage(HISTORY_ERROR_TEXT, 'hist-error');
+            } else if (status === 'ok' && Array.isArray(rows)) {
+                const box = document.getElementById('mobileHistoryContent');
+                if (!box) return;
+                const list = document.createDocumentFragment();
+                rows.slice(0, HISTORY_MAX_ROWS).forEach((row) => {
+                    if (row && typeof row === 'object' && !Array.isArray(row)) list.appendChild(buildHistoryRow(row));
+                });
+                if (list.childNodes.length === 0) {
+                    showHistoryMessage(HISTORY_EMPTY_TEXT, 'hist-empty');
+                } else {
+                    box.replaceChildren(list);
+                }
+            } else {
+                return;
+            }
+            historyShownFor = itemKey;
+        }
+
+        // Sets the alert badge from a known state name only; anything else leaves it as it is.
+        function renderAlertState(state) {
+            const alertBadge = document.getElementById('mobileAlertStatusBadge');
+            if (!alertBadge || typeof state !== 'string' || !hasOwn(ALERT_STATES, state)) return;
+            const look = ALERT_STATES[state];
+            alertBadge.textContent = look.text;
+            alertBadge.style.background = look.background;
+            alertBadge.style.color = look.color;
+        }
+        // PC display builders: end
 
         function updateStatus(state, title, subtitle) {
             statusSpinner.style.display = 'none';
@@ -1195,12 +1572,12 @@
                         cost: Number.isFinite(cost) ? cost : 0
                     };
 
-                    if (payload.gridHtml) {
-                        const gridContainer = document.getElementById('mobileStockPanel');
-                        if (gridContainer) {
-                            gridContainer.innerHTML = window.safeHTML(`<div class="stock-grid" style="grid-template-columns: repeat(3, 1fr); gap: 6px;">${payload.gridHtml}</div>`);
-                        }
-                    }
+                    // Six numbers; the page owns the labels and colours.
+                    renderStockTiles(payload.itemKey, ownField(payload, 'tiles'));
+
+                    // Another item than the one the history area shows: wait for that item's history.
+                    const stockItemKey = typeof payload.itemKey === 'string' ? payload.itemKey : '';
+                    if (stockItemKey !== historyShownFor) resetHistoryToLoading();
 
                     if (payload.planning && typeof payload.planning === 'object') {
                         renderPlanningFromPc(payload.planning, true);
@@ -1221,19 +1598,9 @@
                     renderPlanningFromPc(payload.planning, false);
                 });
 
-                // Listen for History broadcast
+                // History for the selected item: plain rows or an empty / error state.
                 onPcMessage('PC_HISTORY_UPDATE', (payload) => {
-                    if (payload && payload.html) {
-                        const histContainer = document.getElementById('mobileHistoryContent');
-                        if (histContainer) {
-                            // Defense-in-depth: payload.html is already sanitized by the sender
-                            // (inventory-module.js's refreshStockzAuditHistory now broadcasts
-                            // window.safeHTML(h) instead of raw h — see fix-remote-scanner-history-xss
-                            // plan §1) — re-sanitize here too so this sink never trusts the network
-                            // payload alone.
-                            histContainer.innerHTML = window.safeHTML(payload.html);
-                        }
-                    }
+                    renderHistoryFromPc(payload);
                 });
                 
                 // A join the server refuses (or that times out) before the first success means the
@@ -1553,6 +1920,8 @@
             activeItemCost = null;
             // A slider send still waiting would carry the previous item's numbers.
             if (planningSendTimer) { clearTimeout(planningSendTimer); planningSendTimer = null; }
+            // The previous item's history no longer applies; wait for the PC to send this item's.
+            resetHistoryToLoading();
             syncMobileDeltaValuation();
             syncMobileReconciliationValuation();
 
@@ -1625,7 +1994,6 @@
         function renderPlanningFromPc(p, moveSliders) {
             const veloPreview = document.getElementById('mobileVelocityPreview');
             const ropPreview = document.getElementById('mobileROPValPreview');
-            const alertBadge = document.getElementById('mobileAlertStatusBadge');
 
             if (moveSliders) {
                 const minVal = document.getElementById('mobileMinValPreview');
@@ -1640,17 +2008,8 @@
             if (veloPreview) veloPreview.textContent = p.velocityText || '0.00 / day';
             if (ropPreview) ropPreview.textContent = p.ropText || '0.00';
 
-            if (alertBadge && p.alertBadgeHtml) {
-                // Copy the text and colours of the PC's badge (parsed, never inserted as HTML)
-                const tempDiv = document.createElement('div');
-                tempDiv.innerHTML = window.safeHTML(p.alertBadgeHtml);
-                const child = tempDiv.firstElementChild;
-                if (child) {
-                    alertBadge.textContent = child.textContent;
-                    alertBadge.style.background = child.style.background;
-                    alertBadge.style.color = child.style.color;
-                }
-            }
+            // The badge follows a known state name ('reorder' or 'healthy'); text and colours are the page's own.
+            renderAlertState(ownField(p, 'alertState'));
         }
 
         function syncMobileDeltaValuation() {
