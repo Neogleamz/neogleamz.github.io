@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.0] - 2026-12-27
+
+### ✨ Features & Bug Fixes
+- `feat/profit-numbers-fix` : **Profit Numbers Fix** — Done (4 batches). Profit figures now use real Shopify processing fees: after the owner's backup, the real fee was copied onto 41 website orders and the exact refunded sales tax onto 6 refund rows, and stored profit was refreshed (hub net $4,019.97, gross ex-tax $6,355.21; five orders moved by a few cents to a few dollars). PROFIT FORENSICZ and ORDERZ now show "Actual" for those fees; 12 website orders with no fee to read and all marketplace orders stay "Estimated" from the dated rate table in the CHANNEL FEES card. The backfill script was rewritten to be safe to preview and re-run (preview by default, apply only the reviewed plan, undo files first). Merged in `aca8f36`.
+
 ## [1.6.14] - 2026-12-27
 
 ### ✨ Features & Bug Fixes
