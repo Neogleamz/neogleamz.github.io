@@ -597,9 +597,11 @@
             return (p && typeof p === 'object') ? p : {};
         }
 
-        // A Hub reply that names a device nonce is for this tab only when it names this tab's nonce.
+        // A Hub message is for this tab only when it names this tab's device nonce. A message without
+        // one (or with another device's) is ignored, and nothing matches before this tab has a nonce.
         function isForThisDevice(payload) {
-            return payload.deviceNonce === undefined || payload.deviceNonce === deviceNonce;
+            return typeof deviceNonce === 'string' && deviceNonce !== '' &&
+                !!payload && payload.deviceNonce === deviceNonce;
         }
 
         // Every phone-to-Hub message carries this tab's device nonce.
@@ -809,11 +811,20 @@
                 supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
                     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
                 });
-                const channelName = `neogleamz-camera-sync-${pairingId}`;
+                // Server-checked link only: no fallback to an unchecked link if the helper is out of date.
+                const engine = getEngine();
+                if (typeof engine.linkTopic !== 'function' || typeof engine.isValidLinkTopic !== 'function' || typeof engine.linkChannelOptions !== 'function') {
+                    throw new Error('The pairing helper is out of date. Reload this page or re-scan the QR code on your PC.');
+                }
+                const channelName = engine.linkTopic('camera', pairingId);
+                if (!engine.isValidLinkTopic(channelName)) {
+                    throw new Error('Please re-scan the QR code shown on your PC screen.');
+                }
+                let joinedOnce = false;
 
                 updateStatus('loading', 'Connecting to Session...', 'Building real-time bridge to desktop...');
 
-                syncChannel = supabaseClient.channel(channelName);
+                syncChannel = supabaseClient.channel(channelName, engine.linkChannelOptions());
 
                 // Hub accepted this device: the pairing is claimed, the shutter unlocks.
                 syncChannel.on('broadcast', { event: MSG.PAIRING_ACK }, (envelope) => {
@@ -833,7 +844,7 @@
                 syncChannel.on('broadcast', { event: MSG.PAIRING_REFUSED }, (envelope) => {
                     if (sessionEnded) return;
                     const payload = payloadOf(envelope);
-                    if (payload.deviceNonce === undefined ? isPaired : payload.deviceNonce !== deviceNonce) return;
+                    if (!isForThisDevice(payload)) return;
                     endSession();
                     updateStatus('error', 'Pairing code already used or expired', `${refusalText(payload.reason)} Scan the new QR code on your PC.`);
                 });
@@ -845,8 +856,9 @@
                 });
 
                 // Hub reopened its remote camera for this same pairing: reset the staged row.
-                syncChannel.on('broadcast', { event: 'LAUNCH_MOBILE_SHUTTER' }, () => {
+                syncChannel.on('broadcast', { event: 'LAUNCH_MOBILE_SHUTTER' }, (envelope) => {
                     if (!isPaired || sessionEnded) return;
+                    if (!isForThisDevice(payloadOf(envelope))) return;
                     isDesktopActive = true;
                     clearPhoneThumbnails();
                     enableShutter();
@@ -856,15 +868,18 @@
 
                 // Listen for PC staged photo deletions
                 syncChannel.on('broadcast', { event: 'PC_PHOTO_DELETE' }, (envelope) => {
+                    if (sessionEnded) return;
                     const payload = payloadOf(envelope);
+                    if (!isForThisDevice(payload)) return;
                     if (typeof payload.imageUrl === 'string' && payload.imageUrl) {
                         removePhoneStagedThumbnail(payload.imageUrl, false);
                     }
                 });
 
                 // Listen for PC save action: the pairing ends.
-                syncChannel.on('broadcast', { event: 'PC_SAVE_AND_CLOSE' }, () => {
+                syncChannel.on('broadcast', { event: 'PC_SAVE_AND_CLOSE' }, (envelope) => {
                     if (sessionEnded) return;
+                    if (!isForThisDevice(payloadOf(envelope))) return;
                     endSession();
                     const overlay = document.getElementById('phoneSuccessOverlay');
                     if (overlay) overlay.style.display = 'flex';
@@ -872,8 +887,9 @@
                 });
 
                 // Listen for PC discard action: the pairing ends.
-                syncChannel.on('broadcast', { event: 'PC_DISCARD_AND_BACK' }, () => {
+                syncChannel.on('broadcast', { event: 'PC_DISCARD_AND_BACK' }, (envelope) => {
                     if (sessionEnded) return;
+                    if (!isForThisDevice(payloadOf(envelope))) return;
                     clearPhoneThumbnails();
                     endSession();
                     updateStatus('ready', 'Session Discarded ✓', 'Photos cleared. Scan the new QR code on your PC to start again.');
@@ -883,10 +899,17 @@
                 syncChannel.subscribe((status) => {
                     if (sessionEnded) return;
                     if (status === 'SUBSCRIBED') {
+                        joinedOnce = true;
                         updateStatus('loading', 'Securing Handshake...', 'Waiting for your PC to confirm this one-time pairing code...');
                         // Handshake ping loop (also re-runs after a reconnect, as the same device)
                         startHandshake();
                     } else if (status === 'CLOSED' || status === 'TIMED_OUT' || status === 'CHANNEL_ERROR') {
+                        if (!joinedOnce) {
+                            // Refused before the first join (closed or unknown code): stop, no fallback.
+                            endSession();
+                            updateStatus('error', 'Could not join the secure link', 'Scan the new QR code on your PC.');
+                            return;
+                        }
                         stopHandshake();
                         isPaired = false;
                         disableShutter();

@@ -34,10 +34,11 @@ const USER_ID = '11111111-2222-3333-4444-555555555555';
 // ------------------------------------------------------------------ PC side: fake Realtime client
 
 const channels = [];
-function makeChannel(name) {
+function makeChannel(name, opts) {
     const handlers = {};
     const ch = {
         name,
+        opts,
         handlers,
         removed: false,
         on: jest.fn((type, filter, cb) => {
@@ -58,7 +59,7 @@ function makeChannel(name) {
 }
 
 async function flush() {
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    for (let i = 0; i < 40; i++) await Promise.resolve();
 }
 
 function currentChannel() {
@@ -113,10 +114,16 @@ beforeAll(() => {
         select: jest.fn(() => historyQuery),
         eq: jest.fn(() => historyQuery),
         order: jest.fn(() => historyQuery),
-        limit: jest.fn(() => Promise.resolve({ data: historyRows, error: null }))
+        limit: jest.fn(() => Promise.resolve({ data: historyRows, error: null })),
+        // link registration and removal (fix/hub-followups Batch 2): always accepted here
+        insert: jest.fn(() => Promise.resolve({ error: null })),
+        delete: jest.fn(() => ({
+            lt: jest.fn(() => Promise.resolve({ error: null })),
+            eq: jest.fn(() => Promise.resolve({ error: null }))
+        }))
     };
     window.supabaseClient = {
-        channel: jest.fn((name) => makeChannel(name)),
+        channel: jest.fn((name, opts) => { rewriteLikeLibrary(opts); return makeChannel(name, opts); }),
         removeChannel: jest.fn((ch) => { ch.removed = true; return Promise.resolve('ok'); }),
         from: jest.fn(() => historyQuery)
     };
@@ -152,8 +159,8 @@ afterEach(() => {
 });
 
 /** Starts a pairing on the PC and links NONCE_1; returns the PC channel with its send log cleared. */
-function linkPhoneOnPc() {
-    window.startCcPairing();
+async function linkPhoneOnPc() {
+    await window.startCcPairing();
     const ch = currentChannel();
     ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
     return ch;
@@ -168,7 +175,7 @@ function linkPhoneOnPc() {
  * one click reaches only the page loaded last.
  */
 const pageDocListeners = [];
-function loadScannerPage(hash, storedNonce) {
+function loadScannerPage(hash, storedNonce, pageJoinStatus) {
     while (pageDocListeners.length) {
         const [type, fn, opts] = pageDocListeners.pop();
         document.removeEventListener(type, fn, opts);
@@ -189,16 +196,18 @@ function loadScannerPage(hash, storedNonce) {
 
     const pageChannels = [];
     const client = {
-        channel: jest.fn((name) => {
+        channel: jest.fn((name, opts) => {
+            rewriteLikeLibrary(opts);
             const handlers = {};
             const rawSend = jest.fn(() => Promise.resolve('ok'));
             const ch = {
                 name,
+                opts,
                 handlers,
                 rawSend,
                 send: rawSend,
                 on(type, filter, cb) { handlers[filter.event] = cb; return ch; },
-                subscribe(cb) { cb('SUBSCRIBED'); return ch; },
+                subscribe(cb) { ch.statusCb = cb; cb(pageJoinStatus || 'SUBSCRIBED'); return ch; },
                 emit(event, payload) { if (handlers[event]) handlers[event]({ event, payload }); },
                 sentOf(event) { return rawSend.mock.calls.map((c) => c[0]).filter((m) => m && m.event === event); }
             };
@@ -374,8 +383,8 @@ describe('E. PC planning listener converts, clamps and ignores bad values', () =
     const LEAD_CASES = [['0', '1'], ['99', '60'], ['12', '12']];
     const BAD = ['abc', '', null, {}, undefined, '   ', NaN, Infinity];
 
-    test.each(MIN_CASES)('minTarget %p becomes %p', (raw, expected) => {
-        const ch = linkPhoneOnPc();
+    test.each(MIN_CASES)('minTarget %p becomes %p', async (raw, expected) => {
+        const ch = await linkPhoneOnPc();
         $('stockzAuditMinSlider').value = '10';
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: raw });
         expect($('stockzAuditMinSlider').value).toBe(expected);
@@ -383,16 +392,16 @@ describe('E. PC planning listener converts, clamps and ignores bad values', () =
         expect(window.updateStockzAuditROPSimulator).toHaveBeenCalledTimes(1);
     });
 
-    test.each(LEAD_CASES)('leadTime %p becomes %p', (raw, expected) => {
-        const ch = linkPhoneOnPc();
+    test.each(LEAD_CASES)('leadTime %p becomes %p', async (raw, expected) => {
+        const ch = await linkPhoneOnPc();
         $('stockzAuditLeadSlider').value = '5';
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, leadTime: raw });
         expect($('stockzAuditLeadSlider').value).toBe(expected);
         expect($('stockzAuditLeadValPreview').textContent).toBe(expected + ' days');
     });
 
-    test.each(BAD.map((b) => [b]))('a bad value %p leaves both sliders as they were', (raw) => {
-        const ch = linkPhoneOnPc();
+    test.each(BAD.map((b) => [b]))('a bad value %p leaves both sliders as they were', async (raw) => {
+        const ch = await linkPhoneOnPc();
         $('stockzAuditMinSlider').value = '10';
         $('stockzAuditLeadSlider').value = '5';
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: raw, leadTime: raw });
@@ -400,8 +409,8 @@ describe('E. PC planning listener converts, clamps and ignores bad values', () =
         expect($('stockzAuditLeadSlider').value).toBe('5');
     });
 
-    test('a message from an unpaired device is still ignored', () => {
-        const ch = linkPhoneOnPc();
+    test('a message from an unpaired device is still ignored', async () => {
+        const ch = await linkPhoneOnPc();
         $('stockzAuditMinSlider').value = '10';
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_2, minTarget: 99 });
         expect($('stockzAuditMinSlider').value).toBe('10');
@@ -425,8 +434,8 @@ describe('Q6. the PC sends the recalculated planning display back to the phone',
         window.currentAuditItemExpectedStock = 0;
     });
 
-    test('after applying the sliders it sends PC_PLANNING_UPDATE with the new numbers and the device code', () => {
-        const ch = linkPhoneOnPc();
+    test('after applying the sliders it sends PC_PLANNING_UPDATE with the new numbers and the device code', async () => {
+        const ch = await linkPhoneOnPc();
         ch.send.mockClear();
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: 40, leadTime: 7 });
         const sent = ch.sentEvents().filter((m) => m.event === 'PC_PLANNING_UPDATE');
@@ -441,8 +450,8 @@ describe('Q6. the PC sends the recalculated planning display back to the phone',
         expect(p.planning.alertBadgeHtml).toContain('REORDER ALERT');
     });
 
-    test('nothing is echoed for an unpaired device or with no item selected', () => {
-        const ch = linkPhoneOnPc();
+    test('nothing is echoed for an unpaired device or with no item selected', async () => {
+        const ch = await linkPhoneOnPc();
         ch.send.mockClear();
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_2, minTarget: 40, leadTime: 7 });
         window.currentAuditItemKey = null;
@@ -664,16 +673,51 @@ describe('phone accepts PC messages only after the link and only with this devic
     });
 });
 
+describe('server-checked link on both ends', () => {
+    test('opens server-checked link on the PC and on the phone page', async () => {
+        await linkPhoneOnPc();
+        expect(currentChannel().opts).toEqual({ config: { private: true } });
+        const { ch } = loadScannerPage('#' + PAGE_ID, NONCE_1);
+        expect(ch.name).toBe('neogleamz-cc-sync-' + PAGE_ID);
+        expect(ch.opts).toEqual({ config: { private: true } });
+    });
+
+    test.each([['CHANNEL_ERROR'], ['TIMED_OUT']])('phone: a refused secure join (%s) before the first success shows the secure-link message and sends no MOBILE_CONNECT', (status) => {
+        jest.useFakeTimers();
+        const { ch, client } = loadScannerPage('#' + PAGE_ID, NONCE_1, status);
+        jest.advanceTimersByTime(5000);
+        expect($('statusText').innerText).toBe('Could not join the secure link');
+        expect($('statusSubtext').innerText).toBe('Scan the new QR code on your PC.');
+        expect(ch.sentOf('MOBILE_CONNECT')).toHaveLength(0);
+        expect(client.removeChannel).toHaveBeenCalledWith(ch);
+        // the page stays refused: no planning send after a late acknowledgement
+        ch.emit('PAIRING_ACK', { deviceNonce: NONCE_1 });
+        setSliders(40, 7);
+        jest.advanceTimersByTime(500);
+        expect(ch.sentOf('MOBILE_PLANNING_UPDATE')).toHaveLength(0);
+    });
+
+    test('phone: a join problem after the first success keeps the current behaviour', () => {
+        const { ch, client } = loadScannerPage('#' + PAGE_ID, NONCE_1);
+        ch.statusCb('CHANNEL_ERROR');
+        expect($('statusText').innerText).toBe('Securing handshake...');
+        ch.emit('PAIRING_ACK', { deviceNonce: NONCE_1 });
+        ch.statusCb('TIMED_OUT');
+        expect($('statusText').innerText).toBe('Bridge Connected ✓');
+        expect(client.removeChannel).not.toHaveBeenCalled();
+    });
+});
+
 describe('the PC adds the device code to every message it sends to the phone', () => {
-    test('messages sent through the phone sender carry the claiming device code', () => {
-        const ch = linkPhoneOnPc();
+    test('messages sent through the phone sender carry the claiming device code', async () => {
+        const ch = await linkPhoneOnPc();
         const dir = ch.sentEvents().find((m) => m.event === 'ITEM_DIRECTORY');
         expect(dir).toBeDefined();
         expect(dir.payload.deviceNonce).toBe(NONCE_1);
     });
 
     test('the closing message carries it too', async () => {
-        const ch = linkPhoneOnPc();
+        const ch = await linkPhoneOnPc();
         ch.send.mockClear();
         window.stopCcPairing('PC_SAVE_AND_CLOSE');
         await flush();
@@ -728,3 +772,10 @@ describe('cycle-count history list shows stored text as text', () => {
         expect(INVENTORY_SRC).not.toMatch(/onmouseout\s*=\s*["']/);
     });
 });
+
+/** Mirrors the client library, which replaces `config` on the options object it is given (throws on a frozen object). */
+function rewriteLikeLibrary(opts) {
+    if (opts && !Reflect.set(opts, 'config', Object.assign({}, opts.config))) {
+        throw new TypeError("Cannot assign to read only property 'config' of object");
+    }
+}

@@ -11,6 +11,11 @@
  * acknowledged with PAIRING_ACK and every other device gets PAIRING_REFUSED. Phone messages are
  * ignored unless the pairing is claimed, unexpired and the message carries the claiming device's
  * nonce. The channel is removed and the timers cleared on every way out of the modal.
+ *
+ * fix/hub-followups Batch 2 of 2 (docs/plans/fix-hub-followups-pass2.md): the Hub registers each
+ * link with the server before it opens the channel or draws the QR code, opens it with the
+ * server-checked option, removes it on every exit, and never falls back to an unchecked link.
+ * startCcPairing is asynchronous (resolves true or false, never rejects).
  */
 const fs = require('fs');
 const path = require('path');
@@ -38,18 +43,25 @@ function bridgeBlock() {
 // ------------------------------------------------------------------ fake Realtime client
 
 const channels = [];
-function makeChannel(name) {
+let joinStatus = 'SUBSCRIBED';   // the status the fake server reports when a channel subscribes
+function makeChannel(name, opts) {
     const handlers = {};
     const ch = {
         name,
+        opts,
         handlers,
         removed: false,
+        statusCb: null,
         on: jest.fn((type, filter, cb) => {
             handlers[filter.event] = cb;
             return ch;
         }),
         send: jest.fn(() => Promise.resolve('ok')),
-        subscribe: jest.fn((cb) => { if (typeof cb === 'function') cb('SUBSCRIBED'); return ch; }),
+        subscribe: jest.fn((cb) => {
+            ch.statusCb = cb;
+            if (typeof cb === 'function') cb(joinStatus);
+            return ch;
+        }),
         emit(event, payload) {
             const h = handlers[event];
             if (!h) return undefined;
@@ -62,12 +74,38 @@ function makeChannel(name) {
 }
 
 async function flush() {
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    for (let i = 0; i < 40; i++) await Promise.resolve();
 }
 
 function currentChannel() {
     return channels[channels.length - 1];
 }
+
+// ------------------------------------------------------------------ fake link table
+// linkCalls records ['insert', row] / ['delete', topic] / ['clear-old', cutoff] in call order.
+const linkCalls = [];
+let insertResult = () => Promise.resolve({ error: null });
+function linkTable() {
+    return {
+        insert: jest.fn((row) => { linkCalls.push(['insert', row]); return insertResult(row); }),
+        delete: jest.fn(() => ({
+            lt: jest.fn((col, v) => { linkCalls.push(['clear-old', v]); return Promise.resolve({ error: null }); }),
+            eq: jest.fn((col, v) => { linkCalls.push(['delete', v]); return Promise.resolve({ error: null }); })
+        }))
+    };
+}
+const inserted = () => linkCalls.filter((c) => c[0] === 'insert').map((c) => c[1]);
+const deleted = () => linkCalls.filter((c) => c[0] === 'delete').map((c) => c[1]);
+
+/** A promise with its resolve function, for holding a registration open. */
+function deferred() {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+}
+
+const SECURE_LINK_ERROR = 'Could not start a secure link. Reload the Hub and try again.';
+const PRIVATE_OPTS = { config: { private: true } };
 
 beforeAll(() => {
     document.body.innerHTML = [
@@ -79,7 +117,8 @@ beforeAll(() => {
         '<span id="stockzAuditMobileSyncStatus">Awaiting guest connection on Wi-Fi...</span>',
         '<div id="stockzAuditMobileSessionDetails">Session Token: Loading...</div>',
         '<input id="pcLocalIPInput_audit" value="">',
-        '<select id="stockzAuditItemSelect"><option value="">--</option><option value="RAW-BEARING">Bearing</option></select>'
+        '<select id="stockzAuditItemSelect"><option value="">--</option><option value="RAW-BEARING">Bearing</option></select>',
+        '<textarea id="stockzAuditNotesInput"></textarea>'
     ].join('');
 
     let mockStorage = {};
@@ -99,8 +138,9 @@ beforeAll(() => {
     window.alert = jest.fn();
     window.QRCode = { toDataURL: jest.fn(() => Promise.resolve('data:image/png;base64,QUJD')) };
     window.supabaseClient = {
-        channel: jest.fn((name) => makeChannel(name)),
-        removeChannel: jest.fn((ch) => { ch.removed = true; return Promise.resolve('ok'); })
+        channel: jest.fn((name, opts) => { rewriteLikeLibrary(opts); return makeChannel(name, opts); }),
+        removeChannel: jest.fn((ch) => { ch.removed = true; return Promise.resolve('ok'); }),
+        from: jest.fn(() => linkTable())
     };
 
     require('../assets/js/pairing-engine.js');
@@ -113,6 +153,9 @@ beforeEach(async () => {
     if (typeof window.stopCcPairing === 'function') window.stopCcPairing();
     await flush();
     channels.length = 0;
+    linkCalls.length = 0;
+    joinStatus = 'SUBSCRIBED';
+    insertResult = () => Promise.resolve({ error: null });
     window.supabaseClient.channel.mockClear();
     window.supabaseClient.removeChannel.mockClear();
     window.QRCode.toDataURL.mockClear();
@@ -135,7 +178,7 @@ describe('cycle-count pairing: start', () => {
     });
 
     test('opens a channel named only from a fresh 32-hex pairing id (no account data)', async () => {
-        expect(window.startCcPairing()).toBe(true);
+        await expect(window.startCcPairing()).resolves.toBe(true);
         await flush();
         expect(window.supabaseClient.channel).toHaveBeenCalledTimes(1);
         const name = window.supabaseClient.channel.mock.calls[0][0];
@@ -146,17 +189,156 @@ describe('cycle-count pairing: start', () => {
         expect(name).not.toContain('guest');
     });
 
+    test('opens server-checked link: registered first, then opened with the checked option', async () => {
+        await window.startCcPairing();
+        const name = window.supabaseClient.channel.mock.calls[0][0];
+        expect(window.supabaseClient.channel.mock.calls[0][1]).toEqual(PRIVATE_OPTS);
+        expect(window.supabaseClient.channel.mock.calls[0][1]).not.toBe(window.PairingEngine.LINK_CHANNEL_OPTIONS);
+        expect(Object.isFrozen(window.supabaseClient.channel.mock.calls[0][1])).toBe(false);
+        // the link row carries the name only; the server decides owner and expiry
+        expect(inserted()).toEqual([{ topic: name }]);
+    });
+
     test('a new pairing id each time', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const first = window.supabaseClient.channel.mock.calls[0][0];
-        window.startCcPairing();
+        await window.startCcPairing();
         const second = window.supabaseClient.channel.mock.calls[1][0];
         expect(first).not.toBe(second);
         expect(channels[0].removed).toBe(true);
     });
 
+    test('shows the loading text while the link is registered, with no QR code yet', async () => {
+        const hold = deferred();
+        insertResult = () => hold.promise;
+        const img = document.getElementById('stockzAuditMobileQRCodeImg');
+        img.setAttribute('src', 'data:image/png;base64,T0xE');
+        const started = window.startCcPairing();
+        await flush();
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).toBe('Generating one-time QR code...');
+        expect(img.getAttribute('src')).toBeNull();
+        expect(window.supabaseClient.channel).not.toHaveBeenCalled();
+        expect(window.QRCode.toDataURL).not.toHaveBeenCalled();
+        hold.resolve({ error: null });
+        await expect(started).resolves.toBe(true);
+        expect(window.supabaseClient.channel).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+        ['a refused registration', () => Promise.resolve({ error: { message: 'denied' } })],
+        ['a failed request', () => Promise.reject(new Error('offline'))]
+    ])('shows secure-link error and draws no QR when registration fails (%s)', async (_label, result) => {
+        insertResult = result;
+        await expect(window.startCcPairing()).resolves.toBe(false);
+        await flush();
+        expect(window.supabaseClient.channel).not.toHaveBeenCalled();
+        expect(window.QRCode.toDataURL).not.toHaveBeenCalled();
+        expect(document.getElementById('stockzAuditMobileQRCodeImg').getAttribute('src')).toBeNull();
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).toBe(SECURE_LINK_ERROR);
+        expect(document.getElementById('stockzAuditMobileSessionDetails').textContent).toBe('');
+    });
+
+    test.each([['CHANNEL_ERROR'], ['TIMED_OUT']])('a refused secure join (%s) stops the pairing and shows the secure-link error', async (status) => {
+        joinStatus = status;
+        await expect(window.startCcPairing()).resolves.toBe(false);
+        await flush();
+        const ch = currentChannel();
+        expect(ch.removed).toBe(true);
+        expect(window.QRCode.toDataURL).not.toHaveBeenCalled();
+        expect(document.getElementById('stockzAuditMobileQRCodeImg').getAttribute('src')).toBeNull();
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).toBe(SECURE_LINK_ERROR);
+        expect(deleted()).toEqual([ch.name]);
+        // nothing reopens it, and no unchecked channel is ever tried
+        expect(window.supabaseClient.channel).toHaveBeenCalledTimes(1);
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        expect(ch.send).not.toHaveBeenCalled();
+    });
+
+    test('a secure join refused while the QR code is being drawn leaves no QR code', async () => {
+        let finishDraw;
+        window.QRCode.toDataURL.mockImplementationOnce(() => new Promise((r) => { finishDraw = r; }));
+        let refuse;
+        window.supabaseClient.channel.mockImplementationOnce((name, opts) => {
+            const c = makeChannel(name, opts);
+            c.subscribe = jest.fn((cb) => { refuse = () => cb('CHANNEL_ERROR'); return c; });
+            return c;
+        });
+        await expect(window.startCcPairing()).resolves.toBe(true);
+        refuse();
+        finishDraw('data:image/png;base64,QUJD');
+        await flush();
+        expect(currentChannel().removed).toBe(true);
+        expect(document.getElementById('stockzAuditMobileQRCodeImg').getAttribute('src')).toBeNull();
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).toBe(SECURE_LINK_ERROR);
+    });
+
+    test('a join problem after the first success keeps the pairing (the client rejoins by itself)', async () => {
+        await window.startCcPairing();
+        const ch = currentChannel();
+        ch.statusCb('CHANNEL_ERROR');
+        ch.statusCb('TIMED_OUT');
+        await flush();
+        expect(ch.removed).toBe(false);
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        await flush();
+        expect(ch.sentEvents().some((m) => m.event === 'PAIRING_ACK')).toBe(true);
+    });
+
+    test('no stale channel after stop during registration', async () => {
+        const hold = deferred();
+        insertResult = () => hold.promise;
+        const started = window.startCcPairing();
+        await flush();
+        const topic = inserted()[0].topic;
+        await window.closeStockzAuditModal();
+        const removedBefore = deleted().filter((t) => t === topic).length;
+        hold.resolve({ error: null });
+        await expect(started).resolves.toBe(false);
+        await flush();
+        expect(window.supabaseClient.channel).not.toHaveBeenCalled();
+        expect(window.QRCode.toDataURL).not.toHaveBeenCalled();
+        // the row stored after Close is removed again once the registration finishes
+        expect(deleted().filter((t) => t === topic).length).toBe(removedBefore + 1);
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).not.toBe(SECURE_LINK_ERROR);
+    });
+
+    test('a restart during registration opens only the newest link', async () => {
+        const hold = deferred();
+        insertResult = () => hold.promise;
+        const first = window.startCcPairing();
+        await flush();
+        const firstTopic = inserted()[0].topic;
+        insertResult = () => Promise.resolve({ error: null });
+        await expect(window.startCcPairing()).resolves.toBe(true);
+        const removedBefore = deleted().filter((t) => t === firstTopic).length;
+        hold.resolve({ error: null });
+        await expect(first).resolves.toBe(false);
+        await flush();
+        expect(window.supabaseClient.channel).toHaveBeenCalledTimes(1);
+        expect(window.supabaseClient.channel.mock.calls[0][0]).not.toBe(firstTopic);
+        expect(deleted().filter((t) => t === firstTopic).length).toBe(removedBefore + 1);
+        expect(deleted()).not.toContain(currentChannel().name);
+        expect(currentChannel().removed).toBe(false);
+        expect(document.getElementById('stockzAuditMobileSyncStatus').textContent).toBe('Waiting for phone to scan...');
+    });
+
+    test('opening the already-open modal while the link registers does not start a second link', async () => {
+        const hold = deferred();
+        insertResult = () => hold.promise;
+        document.getElementById('stockzAuditModal').style.display = 'none';
+        window.openStockzAuditModal('', 'audit');
+        await flush();
+        window.openStockzAuditModal('', 'audit');
+        await flush();
+        expect(inserted()).toHaveLength(1);
+        hold.resolve({ error: null });
+        await flush();
+        expect(window.supabaseClient.channel).toHaveBeenCalledTimes(1);
+        expect(window.supabaseClient.channel.mock.calls[0][0]).toBe(inserted()[0].topic);
+    });
+
     test('draws the QR locally with the id in the fragment only, and shows only the last 4 characters', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         await flush();
         const id = currentChannel().name.replace('neogleamz-cc-sync-', '');
         expect(window.QRCode.toDataURL).toHaveBeenCalledTimes(1);
@@ -175,7 +357,7 @@ describe('cycle-count pairing: start', () => {
         const saved = Object.getOwnPropertyDescriptor(window, 'crypto');
         Object.defineProperty(window, 'crypto', { value: undefined, configurable: true });
         try {
-            expect(window.startCcPairing()).toBe(false);
+            await expect(window.startCcPairing()).resolves.toBe(false);
         } finally {
             Object.defineProperty(window, 'crypto', saved);
         }
@@ -188,7 +370,7 @@ describe('cycle-count pairing: start', () => {
         const savedQr = window.QRCode;
         window.QRCode = undefined;
         try {
-            window.startCcPairing();
+            await window.startCcPairing();
             await flush();
         } finally {
             window.QRCode = savedQr;
@@ -201,7 +383,7 @@ describe('cycle-count pairing: start', () => {
 
 describe('cycle-count pairing: handshake', () => {
     test('the first device gets PAIRING_ACK; no session or token is ever sent', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1, timestamp: 1 });
         await flush();
@@ -214,7 +396,7 @@ describe('cycle-count pairing: handshake', () => {
     });
 
     test('a second device is refused with a reason; the first device can re-claim', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_2 });
@@ -229,7 +411,7 @@ describe('cycle-count pairing: handshake', () => {
     });
 
     test('a handshake without a valid nonce gets no reply', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { timestamp: 1 });
         ch.emit('MOBILE_CONNECT', { deviceNonce: 'not-a-nonce' });
@@ -247,7 +429,7 @@ describe('cycle-count pairing: one guard on every phone message', () => {
     ];
 
     test.each(GUARDED)('%s is ignored before the claim, without a nonce, with another nonce', async (event, payload, spy) => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         window.currentAuditItemKey = 'RAW-BEARING';
         ch.emit(event, Object.assign({ deviceNonce: NONCE_1 }, payload));
@@ -264,7 +446,7 @@ describe('cycle-count pairing: one guard on every phone message', () => {
     });
 
     test('planning, preview and frame messages are guarded too; frames must be image data URLs', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         const screen = document.getElementById('stockzAuditMobilePreviewScreen');
         screen.removeAttribute('src');
@@ -290,9 +472,65 @@ describe('cycle-count pairing: one guard on every phone message', () => {
         }
     });
 
+    test.each([
+        ['negative', -1],
+        ['above the cap', 1000001],
+        ['not a number', 'abc'],
+        ['exponent text', '1e3'],
+        ['infinite', Infinity],
+        ['a boolean', true],
+        ['missing', undefined]
+    ])('bounds remote save-count input: ignores a quantity that is %s', async (_label, qty) => {
+        await window.startCcPairing();
+        const ch = currentChannel();
+        window.currentAuditItemKey = 'RAW-BEARING';
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        await ch.emit('MOBILE_SAVE_COUNT', { deviceNonce: NONCE_1, value: 'RAW-BEARING', qty });
+        await flush();
+        expect(window.submitStockzAudit).not.toHaveBeenCalled();
+    });
+
+    test('bounds remote save-count input: zero and the cap are accepted; long notes are cut', async () => {
+        await window.startCcPairing();
+        const ch = currentChannel();
+        window.currentAuditItemKey = 'RAW-BEARING';
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        const notes = document.getElementById('stockzAuditNotesInput');
+        await ch.emit('MOBILE_SAVE_COUNT', { deviceNonce: NONCE_1, value: 'RAW-BEARING', qty: 0, notes: 'n'.repeat(600) });
+        await flush();
+        expect(window.submitStockzAudit).toHaveBeenCalledTimes(1);
+        expect(notes.value).toHaveLength(window.PairingEngine.AUDIT_NOTES_MAX);
+        await ch.emit('MOBILE_SAVE_COUNT', { deviceNonce: NONCE_1, value: 'RAW-BEARING', qty: '1000000', notes: 'ok' });
+        await flush();
+        expect(window.submitStockzAudit).toHaveBeenCalledTimes(2);
+        expect(notes.value).toBe('ok');
+    });
+
+    test.each([['NOT-IN-LIST'], ['constructor'], ['__proto__'], ['toString'], [42]])('refuses unknown item keys: %p', async (key) => {
+        await window.startCcPairing();
+        const ch = currentChannel();
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        ch.emit('MOBILE_ITEM_SELECTED', { deviceNonce: NONCE_1, value: key });
+        window.currentAuditItemKey = key;
+        await ch.emit('MOBILE_SAVE_COUNT', { deviceNonce: NONCE_1, value: key, qty: 3 });
+        await flush();
+        expect(window.selectStockzAuditItem).not.toHaveBeenCalled();
+        expect(window.submitStockzAudit).not.toHaveBeenCalled();
+        window.currentAuditItemKey = null;
+    });
+
+    test('an item selection for a listed key (or the blank choice) is passed on', async () => {
+        await window.startCcPairing();
+        const ch = currentChannel();
+        ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        ch.emit('MOBILE_ITEM_SELECTED', { deviceNonce: NONCE_1, value: 'RAW-BEARING' });
+        ch.emit('MOBILE_ITEM_SELECTED', { deviceNonce: NONCE_1, value: '' });
+        expect(window.selectStockzAuditItem.mock.calls).toEqual([['RAW-BEARING'], ['']]);
+    });
+
     test('messages to the claimed pairing are ignored once it has expired', async () => {
         jest.useFakeTimers({ now: 1_700_000_000_000 });
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
         const PE = window.PairingEngine;
@@ -304,7 +542,7 @@ describe('cycle-count pairing: one guard on every phone message', () => {
 
 describe('cycle-count pairing: every exit removes the channel and clears timers', () => {
     test('the modal Close removes the channel; later messages are ignored', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
         await window.closeStockzAuditModal();
@@ -317,7 +555,7 @@ describe('cycle-count pairing: every exit removes the channel and clears timers'
     });
 
     test("the phone's Discard closes the modal and removes the channel", async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
         ch.emit('MOBILE_DISCARD_AND_BACK', { deviceNonce: NONCE_1 });
@@ -326,9 +564,38 @@ describe('cycle-count pairing: every exit removes the channel and clears timers'
         expect(document.getElementById('stockzAuditModal').style.display).toBe('none');
     });
 
+    test('removes the link on Close, renewal and phone Discard', async () => {
+        // Close
+        await window.startCcPairing();
+        const closed = currentChannel().name;
+        await window.closeStockzAuditModal();
+        await flush();
+        expect(deleted()).toEqual([closed]);
+
+        // phone Discard
+        document.getElementById('stockzAuditModal').style.display = 'flex';
+        await window.startCcPairing();
+        const discarded = currentChannel();
+        discarded.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
+        discarded.emit('MOBILE_DISCARD_AND_BACK', { deviceNonce: NONCE_1 });
+        await flush();
+        expect(deleted()).toEqual([closed, discarded.name]);
+
+        // renewal of an unclaimed link
+        document.getElementById('stockzAuditModal').style.display = 'flex';
+        jest.useFakeTimers({ now: 1_700_000_000_000 });
+        await window.startCcPairing();
+        const renewed = currentChannel().name;
+        jest.advanceTimersByTime(window.PairingEngine.UNCLAIMED_TTL_MS + 100);
+        await flush();
+        expect(currentChannel().name).not.toBe(renewed);
+        expect(deleted()).toEqual([closed, discarded.name, renewed]);
+        expect(inserted().map((r) => r.topic)).toEqual([closed, discarded.name, renewed, currentChannel().name]);
+    });
+
     test('no timer survives Close (no new pairing appears later)', async () => {
         jest.useFakeTimers({ now: 1_700_000_000_000 });
-        window.startCcPairing();
+        await window.startCcPairing();
         await window.closeStockzAuditModal();
         const count = window.supabaseClient.channel.mock.calls.length;
         jest.advanceTimersByTime(window.PairingEngine.CLAIMED_MAX_MS + window.PairingEngine.UNCLAIMED_TTL_MS);
@@ -339,7 +606,7 @@ describe('cycle-count pairing: every exit removes the channel and clears timers'
 describe('cycle-count pairing: renewal and IP override', () => {
     test('an unclaimed pairing is replaced after 10 minutes and the QR is redrawn', async () => {
         jest.useFakeTimers({ now: 1_700_000_000_000 });
-        window.startCcPairing();
+        await window.startCcPairing();
         await flush();
         const first = currentChannel();
         expect(window.QRCode.toDataURL).toHaveBeenCalledTimes(1);
@@ -355,7 +622,7 @@ describe('cycle-count pairing: renewal and IP override', () => {
 
     test('a claimed pairing is not replaced at 10 minutes', async () => {
         jest.useFakeTimers({ now: 1_700_000_000_000 });
-        window.startCcPairing();
+        await window.startCcPairing();
         const ch = currentChannel();
         ch.emit('MOBILE_CONNECT', { deviceNonce: NONCE_1 });
         jest.advanceTimersByTime(window.PairingEngine.UNCLAIMED_TTL_MS + 100);
@@ -365,7 +632,7 @@ describe('cycle-count pairing: renewal and IP override', () => {
     });
 
     test('"Update" on the IP override redraws the QR for the same pairing', async () => {
-        window.startCcPairing();
+        await window.startCcPairing();
         await flush();
         const ch = currentChannel();
         const id = ch.name.replace('neogleamz-cc-sync-', '');
@@ -386,7 +653,19 @@ describe('source checks: inventory-module.js', () => {
         expect(block).not.toMatch(/currentUser/);
         expect(block).not.toMatch(/Math\.random/);
         expect(block).toMatch(/generatePairingId\(window\.crypto\)/);
-        expect(block).toMatch(/channel\(`neogleamz-cc-sync-\$\{pairingId\}`\)/);
+        expect(block).toMatch(/channel\(PE\.linkTopic\('cc', pairingId\), PE\.linkChannelOptions\(\)\)/);
+        expect(block).not.toMatch(/`neogleamz-cc-sync-\$\{/);
+    });
+
+    test('pins fail-closed link start: registration is awaited before the channel opens', () => {
+        const start = INVENTORY_SRC.indexOf('window.startCcPairing = async function');
+        expect(start).toBeGreaterThan(-1);
+        const body = INVENTORY_SRC.slice(start, INVENTORY_SRC.indexOf('\n};', start));
+        const reg = body.indexOf('await PE.registerLink(supabaseClient, topic)');
+        const open = body.indexOf('ccOpenPairingChannel(');
+        expect(reg).toBeGreaterThan(-1);
+        expect(open).toBeGreaterThan(reg);
+        expect(body).not.toMatch(/\.channel\(/);
     });
 
     test('no third-party QR host and no session or token transfer anywhere in the module', () => {
@@ -425,11 +704,18 @@ describe('source checks: tools/remote-scanner.html', () => {
         expect(SCANNER_SRC).toMatch(/PAIRING_REFUSED/);
     });
 
+    test('opens server-checked link: the page builds the link name with the engine and the checked option', () => {
+        expect(SCANNER_SRC).toMatch(/PE\.linkTopic\('cc', pairingId\)/);
+        expect(SCANNER_SRC).toMatch(/PE\.isValidLinkTopic\(channelName\)/);
+        expect(SCANNER_SRC).toMatch(/supabaseClient\.channel\(channelName, PE\.linkChannelOptions\(\)\)/);
+        expect(SCANNER_SRC).not.toMatch(/\.channel\(channelName\)/);
+    });
+
     /**
      * Runs the page's inline script (wrapped in a function so each load is isolated) against the
      * page's own markup and a fake Realtime client, inside this test window.
      */
-    function loadScannerPage(hash, storedNonce) {
+    function loadScannerPage(hash, storedNonce, pageJoinStatus) {
         const w = window;
         let host = document.getElementById('scannerPageHost');
         if (!host) {
@@ -447,16 +733,18 @@ describe('source checks: tools/remote-scanner.html', () => {
 
         const pageChannels = [];
         const client = {
-            channel: jest.fn((name) => {
+            channel: jest.fn((name, opts) => {
+                rewriteLikeLibrary(opts);
                 const handlers = {};
                 const rawSend = jest.fn(() => Promise.resolve('ok'));
                 const ch = {
                     name,
+                    opts,
                     handlers,
                     rawSend,
                     send: rawSend,
                     on(type, filter, cb) { handlers[filter.event] = cb; return ch; },
-                    subscribe(cb) { cb('SUBSCRIBED'); return ch; },
+                    subscribe(cb) { cb(pageJoinStatus || 'SUBSCRIBED'); return ch; },
                     emit(event, payload) { if (handlers[event]) handlers[event]({ event, payload }); }
                 };
                 pageChannels.push(ch);
@@ -509,11 +797,26 @@ describe('source checks: tools/remote-scanner.html', () => {
         const { w, pageChannels, intervals } = loadScannerPage('#' + PAGE_ID, NONCE_1);
         expect(pageChannels).toHaveLength(1);
         expect(pageChannels[0].name).toBe('neogleamz-cc-sync-' + PAGE_ID);
+        expect(pageChannels[0].opts).toEqual(PRIVATE_OPTS);
         intervals[0]();
         const ping = pageChannels[0].rawSend.mock.calls[0][0];
         expect(ping.event).toBe('MOBILE_CONNECT');
         expect(ping.payload.deviceNonce).toBe(NONCE_1);
         expect(w.sessionStorage.getItem('sk8lytz_cc_scanner_device_nonce')).toBe(NONCE_1);
+    });
+
+    test.each([['CHANNEL_ERROR'], ['TIMED_OUT']])('page: a refused secure join (%s) shows the secure-link message and sends nothing', (status) => {
+        const { w, client, pageChannels, intervals } = loadScannerPage('#' + PAGE_ID, NONCE_1, status);
+        const ch = pageChannels[0];
+        expect(w.document.getElementById('statusText').innerText).toBe('Could not join the secure link');
+        expect(w.document.getElementById('statusSubtext').innerText).toBe('Scan the new QR code on your PC.');
+        expect(intervals).toHaveLength(0);
+        expect(ch.rawSend).not.toHaveBeenCalled();
+        expect(client.removeChannel).toHaveBeenCalledWith(ch);
+        expect(client.channel).toHaveBeenCalledTimes(1);
+        // a late acknowledgement cannot revive it
+        ch.emit('PAIRING_ACK', { deviceNonce: NONCE_1 });
+        expect(w.document.getElementById('statusText').innerText).toBe('Could not join the secure link');
     });
 
     test('page: creates and keeps a fresh nonce when none is stored', () => {
@@ -569,3 +872,10 @@ describe('source checks: tools/remote-scanner.html', () => {
         expect(SCANNER_SRC).not.toMatch(/supabase-js@2"/);
     });
 });
+
+/** Mirrors the client library, which replaces `config` on the options object it is given (throws on a frozen object). */
+function rewriteLikeLibrary(opts) {
+    if (opts && !Reflect.set(opts, 'config', Object.assign({}, opts.config))) {
+        throw new TypeError("Cannot assign to read only property 'config' of object");
+    }
+}

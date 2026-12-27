@@ -1016,12 +1016,23 @@
                     throw new Error('Supabase SDK missing.');
                 }
 
+                // The link is opened with server-checked access only; an old cached pairing
+                // helper without the link API stops here instead of opening an unchecked link.
+                if (typeof PE.linkTopic !== 'function' || typeof PE.isValidLinkTopic !== 'function' || typeof PE.linkChannelOptions !== 'function') {
+                    updateStatus('error', 'Pairing Unavailable', 'The pairing helper is out of date. Reload this page.');
+                    return;
+                }
+                const channelName = PE.linkTopic('cc', pairingId);
+                if (!PE.isValidLinkTopic(channelName)) {
+                    updateStatus('error', 'Pairing Code Missing', 'Invalid pairing link. Scan the QR code on your PC again.');
+                    return;
+                }
+
                 supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-                const channelName = `neogleamz-cc-sync-${pairingId}`;
 
                 updateStatus('loading', 'Connecting...', 'Opening the pairing channel...');
 
-                syncChannel = supabaseClient.channel(channelName);
+                syncChannel = supabaseClient.channel(channelName, PE.linkChannelOptions());
                 attachDeviceNonce(syncChannel, deviceNonce);
 
                 // PAIRING_ACK for this device is the go signal: start the camera and cockpit.
@@ -1224,7 +1235,25 @@
                     }
                 });
                 
+                // A join the server refuses (or that times out) before the first success means the
+                // link is not valid (closed, renewed or expired on the PC): show it and stop. After
+                // the first success the client rejoins by itself, so later reports change nothing.
+                let everJoined = false;
                 syncChannel.subscribe((status) => {
+                    if (status === 'SUBSCRIBED') everJoined = true;
+                    if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && !everJoined && !hasSession && !pairingRefused) {
+                        pairingRefused = true;
+                        isDesktopActive = false;
+                        if (handshakeInterval) {
+                            clearInterval(handshakeInterval);
+                            handshakeInterval = null;
+                        }
+                        updateStatus('error', 'Could not join the secure link', 'Scan the new QR code on your PC.');
+                        const refusedChannel = syncChannel;
+                        syncChannel = null;
+                        try { supabaseClient.removeChannel(refusedChannel); } catch (e) { /* already gone */ }
+                        return;
+                    }
                     if (status === 'SUBSCRIBED' && !hasSession && !pairingRefused) {
                         updateStatus('loading', 'Securing handshake...', 'Waiting for PC to confirm this device...');
 

@@ -613,3 +613,300 @@ describe('renderQrToImage', () => {
         expect(img.getAttribute('src')).toBe('data:image/png;base64,NEW');
     });
 });
+
+// ------------------------------------------------------------------------------------------------
+// fix/hub-followups Batch 2 of 2 - server-checked link helpers and save-count input bounds.
+// Plan: docs/plans/fix-hub-followups-pass2.md (Builder A).
+// ------------------------------------------------------------------------------------------------
+
+const LINK_TABLE = 'phone_links';
+const CC_TOPIC = 'neogleamz-cc-sync-' + ID_A;
+const CAMERA_TOPIC = 'neogleamz-camera-sync-' + ID_A;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A minimal stand-in for the database client: from(table) offers delete().lt/eq and insert().
+ * Every call is recorded in order in `calls`; each step's result can be overridden.
+ */
+function makeLinkClient(opts) {
+    const o = opts || {};
+    const calls = [];
+    const result = (key) => {
+        const v = o[key];
+        if (typeof v === 'function') return v();
+        return Promise.resolve(v === undefined ? { error: null } : v);
+    };
+    return {
+        calls,
+        from: jest.fn((table) => {
+            calls.push(['from', table]);
+            return {
+                delete: () => {
+                    calls.push(['delete']);
+                    return {
+                        lt: (col, val) => { calls.push(['lt', col, val]); return result('cleanup'); },
+                        eq: (col, val) => { calls.push(['eq', col, val]); return result('remove'); }
+                    };
+                },
+                insert: (row) => { calls.push(['insert', row]); return result('insert'); }
+            };
+        })
+    };
+}
+
+describe('link topics (server-checked link names)', () => {
+    test('exposes the two frozen link name prefixes', () => {
+        expect(PE.LINK_TOPIC_PREFIXES).toEqual({ cc: 'neogleamz-cc-sync-', camera: 'neogleamz-camera-sync-' });
+        expect(Object.isFrozen(PE.LINK_TOPIC_PREFIXES)).toBe(true);
+    });
+
+    test('linkTopic builds the name for both link kinds', () => {
+        expect(PE.linkTopic('cc', ID_A)).toBe(CC_TOPIC);
+        expect(PE.linkTopic('camera', ID_A)).toBe(CAMERA_TOPIC);
+    });
+
+    test.each([
+        ['unknown kind', 'other', ID_A],
+        ['inherited kind', 'toString', ID_A],
+        ['missing kind', undefined, ID_A],
+        ['bad id', 'cc', 'abc'],
+        ['uppercase id', 'camera', ID_A.toUpperCase()],
+        ['missing id', 'cc', undefined],
+    ])('linkTopic throws a TypeError for %s', (_label, kind, id) => {
+        expect(() => PE.linkTopic(kind, id)).toThrow(TypeError);
+    });
+
+    test('isValidLinkTopic accepts exactly the two shapes', () => {
+        expect(PE.isValidLinkTopic(CC_TOPIC)).toBe(true);
+        expect(PE.isValidLinkTopic(CAMERA_TOPIC)).toBe(true);
+        expect(PE.isValidLinkTopic(PE.linkTopic('cc', PE.generatePairingId(webcrypto)))).toBe(true);
+    });
+
+    test.each([
+        ['uppercase id', 'neogleamz-cc-sync-' + ID_A.toUpperCase()],
+        ['31 hex', 'neogleamz-cc-sync-' + ID_A.slice(1)],
+        ['33 hex', 'neogleamz-camera-sync-' + ID_A + 'a'],
+        ['other prefix', 'neogleamz-other-sync-' + ID_A],
+        ['no prefix', ID_A],
+        ['trailing text', CC_TOPIC + ':x'],
+        ['trailing newline', CC_TOPIC + '\n'],
+        ['leading text', 'x' + CC_TOPIC],
+        ['empty', ''],
+        ['null', null],
+        ['number', 42],
+    ])('isValidLinkTopic rejects %s', (_label, value) => {
+        expect(PE.isValidLinkTopic(value)).toBe(false);
+    });
+
+    test('LINK_TOPIC_RE matches what linkTopic builds and is not stateful', () => {
+        expect(PE.LINK_TOPIC_RE).toBeInstanceOf(RegExp);
+        expect(PE.LINK_TOPIC_RE.test(CC_TOPIC)).toBe(true);
+        expect(PE.LINK_TOPIC_RE.test(CAMERA_TOPIC)).toBe(true);
+        expect(PE.LINK_TOPIC_RE.global).toBe(false);
+        expect(PE.LINK_TOPIC_RE.sticky).toBe(false);
+    });
+});
+
+describe('linkChannelOptions (fresh server-checked option per channel)', () => {
+    test('equals the server-checked channel option', () => {
+        expect(PE.linkChannelOptions()).toEqual({ config: { private: true } });
+    });
+
+    test('returns a new, unfrozen object on every call', () => {
+        const a = PE.linkChannelOptions();
+        const b = PE.linkChannelOptions();
+        expect(a).not.toBe(b);
+        expect(a.config).not.toBe(b.config);
+        expect(Object.isFrozen(a)).toBe(false);
+        expect(Object.isFrozen(a.config)).toBe(false);
+    });
+
+    test('survives the client library rewriting its config', () => {
+        'use strict';
+        const opts = PE.linkChannelOptions();
+        expect(() => { opts.config = Object.assign({ broadcast: { self: false } }, opts.config); }).not.toThrow();
+        expect(opts.config.private).toBe(true);
+        expect(PE.linkChannelOptions()).toEqual({ config: { private: true } });
+    });
+});
+
+describe('LINK_CHANNEL_OPTIONS (pins server-checked link access)', () => {
+    test('is exactly the server-checked channel option', () => {
+        expect(PE.LINK_CHANNEL_OPTIONS).toEqual({ config: { private: true } });
+    });
+
+    test('is frozen all the way down', () => {
+        expect(Object.isFrozen(PE.LINK_CHANNEL_OPTIONS)).toBe(true);
+        expect(Object.isFrozen(PE.LINK_CHANNEL_OPTIONS.config)).toBe(true);
+    });
+});
+
+describe('registerLink (register link)', () => {
+    test('clears links older than 24 hours, then inserts only the topic, and reports ok', async () => {
+        const client = makeLinkClient();
+        const r = await PE.registerLink(client, CC_TOPIC, T0);
+        expect(r).toEqual({ ok: true });
+        expect(client.calls).toEqual([
+            ['from', LINK_TABLE],
+            ['delete'],
+            ['lt', 'created_at', new Date(T0 - DAY_MS).toISOString()],
+            ['from', LINK_TABLE],
+            ['insert', { topic: CC_TOPIC }]
+        ]);
+    });
+
+    test('sends no expiry or owner field (the server decides those)', async () => {
+        const client = makeLinkClient();
+        await PE.registerLink(client, CAMERA_TOPIC, T0);
+        const insert = client.calls.find((c) => c[0] === 'insert');
+        expect(Object.keys(insert[1])).toEqual(['topic']);
+    });
+
+    test('uses the current time when no time is passed', async () => {
+        const client = makeLinkClient();
+        const before = Date.now();
+        await PE.registerLink(client, CC_TOPIC);
+        const after = Date.now();
+        const cutoff = Date.parse(client.calls.find((c) => c[0] === 'lt')[2]);
+        expect(cutoff).toBeGreaterThanOrEqual(before - DAY_MS);
+        expect(cutoff).toBeLessThanOrEqual(after - DAY_MS);
+    });
+
+    test('a bad time falls back to the current time instead of sending a broken cutoff', async () => {
+        const client = makeLinkClient();
+        expect(await PE.registerLink(client, CC_TOPIC, NaN)).toEqual({ ok: true });
+        const cutoff = client.calls.find((c) => c[0] === 'lt')[2];
+        expect(Number.isFinite(Date.parse(cutoff))).toBe(true);
+    });
+
+    test('a failed or throwing clean-up does not stop the registration', async () => {
+        const c1 = makeLinkClient({ cleanup: { error: { message: 'nope' } } });
+        expect(await PE.registerLink(c1, CC_TOPIC, T0)).toEqual({ ok: true });
+        const c2 = makeLinkClient({ cleanup: () => Promise.reject(new Error('down')) });
+        expect(await PE.registerLink(c2, CC_TOPIC, T0)).toEqual({ ok: true });
+        const c3 = makeLinkClient({ cleanup: () => { throw new Error('sync'); } });
+        expect(await PE.registerLink(c3, CC_TOPIC, T0)).toEqual({ ok: true });
+        expect(c3.calls.some((c) => c[0] === 'insert')).toBe(true);
+    });
+
+    test('an insert error reports rejected with the message', async () => {
+        const client = makeLinkClient({ insert: { error: { message: 'denied' } } });
+        expect(await PE.registerLink(client, CC_TOPIC, T0)).toEqual({ ok: false, reason: 'rejected', message: 'denied' });
+    });
+
+    test('an insert that rejects, throws or returns nothing reports failed and never throws', async () => {
+        const c1 = makeLinkClient({ insert: () => Promise.reject(new Error('offline')) });
+        expect(await PE.registerLink(c1, CC_TOPIC, T0)).toEqual({ ok: false, reason: 'failed' });
+        const c2 = makeLinkClient({ insert: () => { throw new Error('sync'); } });
+        expect(await PE.registerLink(c2, CC_TOPIC, T0)).toEqual({ ok: false, reason: 'failed' });
+        const c3 = makeLinkClient({ insert: null });
+        expect(await PE.registerLink(c3, CC_TOPIC, T0)).toEqual({ ok: false, reason: 'failed' });
+    });
+
+    test('a missing or broken client reports failed and never throws', async () => {
+        await expect(PE.registerLink(null, CC_TOPIC, T0)).resolves.toEqual({ ok: false, reason: 'failed' });
+        await expect(PE.registerLink({}, CC_TOPIC, T0)).resolves.toEqual({ ok: false, reason: 'failed' });
+        const throwing = { from: () => { throw new Error('boom'); } };
+        await expect(PE.registerLink(throwing, CC_TOPIC, T0)).resolves.toEqual({ ok: false, reason: 'failed' });
+    });
+
+    test.each([
+        ['other prefix', 'room-1'],
+        ['bad id', 'neogleamz-cc-sync-abc'],
+        ['null', null],
+    ])('an invalid topic (%s) is refused without calling the client', async (_label, topic) => {
+        const client = makeLinkClient();
+        expect(await PE.registerLink(client, topic, T0)).toEqual({ ok: false, reason: 'invalid_topic' });
+        expect(client.from).not.toHaveBeenCalled();
+    });
+});
+
+describe('revokeLink (remove link)', () => {
+    test('deletes the link by its topic and reports ok', async () => {
+        const client = makeLinkClient();
+        expect(await PE.revokeLink(client, CC_TOPIC)).toEqual({ ok: true });
+        expect(client.calls).toEqual([['from', LINK_TABLE], ['delete'], ['eq', 'topic', CC_TOPIC]]);
+    });
+
+    test('a delete error reports not ok', async () => {
+        const client = makeLinkClient({ remove: { error: { message: 'denied' } } });
+        expect(await PE.revokeLink(client, CAMERA_TOPIC)).toEqual({ ok: false });
+    });
+
+    test('never throws on a rejecting, throwing or missing client', async () => {
+        const c1 = makeLinkClient({ remove: () => Promise.reject(new Error('offline')) });
+        await expect(PE.revokeLink(c1, CC_TOPIC)).resolves.toEqual({ ok: false });
+        const c2 = makeLinkClient({ remove: () => { throw new Error('sync'); } });
+        await expect(PE.revokeLink(c2, CC_TOPIC)).resolves.toEqual({ ok: false });
+        await expect(PE.revokeLink(null, CC_TOPIC)).resolves.toEqual({ ok: false });
+        await expect(PE.revokeLink({ from: () => { throw new Error('x'); } }, CC_TOPIC)).resolves.toEqual({ ok: false });
+    });
+
+    test('an invalid topic is refused without calling the client', async () => {
+        const client = makeLinkClient();
+        expect(await PE.revokeLink(client, 'room-1')).toEqual({ ok: false });
+        expect(await PE.revokeLink(client, null)).toEqual({ ok: false });
+        expect(client.from).not.toHaveBeenCalled();
+    });
+});
+
+describe('save-count input bounds', () => {
+    test('limit constants match the approved values', () => {
+        expect(PE.AUDIT_QTY_MAX).toBe(1000000);
+        expect(PE.AUDIT_NOTES_MAX).toBe(500);
+    });
+
+    test.each([
+        [0, 0],
+        [5, 5],
+        [2.5, 2.5],
+        [1000000, 1000000],
+        ['7', 7],
+        ['2.25', 2.25],
+        [-0, 0],
+    ])('boundedAuditQuantity accepts %p', (value, expected) => {
+        expect(Object.is(PE.boundedAuditQuantity(value), expected)).toBe(true);
+    });
+
+    test.each([
+        ['negative', -1],
+        ['negative fraction', -0.5],
+        ['over the cap', 1000001],
+        ['NaN', NaN],
+        ['Infinity', Infinity],
+        ['empty string', ''],
+        ['blank string', '   '],
+        ['non-numeric string', 'abc'],
+        ['hex string', '0x10'],
+        ['exponent string', '1e3'],
+        ['negative string', '-3'],
+        ['huge string', '1000001'],
+        ['very long digit string', '9'.repeat(400)],
+        ['null', null],
+        ['undefined', undefined],
+        ['boolean', true],
+        ['array', [5]],
+        ['object', { valueOf: () => 5 }],
+    ])('boundedAuditQuantity rejects %s', (_label, value) => {
+        expect(PE.boundedAuditQuantity(value)).toBeNull();
+    });
+
+    test('boundedAuditNotes keeps short notes unchanged', () => {
+        expect(PE.boundedAuditNotes('')).toBe('');
+        expect(PE.boundedAuditNotes('recount after drop')).toBe('recount after drop');
+        expect(PE.boundedAuditNotes('a'.repeat(500))).toBe('a'.repeat(500));
+    });
+
+    test('boundedAuditNotes cuts notes to 500 characters', () => {
+        expect(PE.boundedAuditNotes('a'.repeat(501))).toBe('a'.repeat(500));
+        expect(PE.boundedAuditNotes('b'.repeat(100000)).length).toBe(500);
+    });
+
+    test('boundedAuditNotes never leaves half of a two-part character at the cut', () => {
+        expect(PE.boundedAuditNotes('a'.repeat(499) + '\u{1F600}' + 'z')).toBe('a'.repeat(499));
+    });
+
+    test.each([[null], [undefined], [42], [{}], [['x']]])('boundedAuditNotes turns non-string %p into an empty string', (value) => {
+        expect(PE.boundedAuditNotes(value)).toBe('');
+    });
+});
