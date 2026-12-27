@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.13] - 2026-12-26
+
+### ✨ Features & Bug Fixes
+- `fix/hub-followups-2` : **Hub Follow-ups 2** — A 3D print job open in MAKERZ → LAYERZ now takes in changes from another signed-in session without losing your own clicks in progress (the same protection as work orders), a job deleted or archived elsewhere moves the selection to the next active job, and the Complete Bed Run and Finalize Print Job windows refuse to save ("This print job was changed in another window. Nothing was saved.") if their job is no longer selected. The cycle-count phone page now builds its stock tiles, adjustment history and reorder badge from plain values with its own labels and colours, and shows "No recent adjustments logged for this item." or an error line when there is no history. After updating, reload open Hub tabs and phone pages once. Merged in `6826a7b`.
+
 ## [1.6.12] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
