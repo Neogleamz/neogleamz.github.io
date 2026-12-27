@@ -229,7 +229,7 @@ async function processParsedSales(rows, isTestMode = false) {
 
     if(unmapped.size > 0) {
         let uList = Array.from(unmapped); let h = `Found ${uList.length} unmapped SKU(s).<br>`;
-        uList.forEach(u => h += `<button class="btn-blue btn-sm" style="margin-top:8px; text-align:left;" data-click="click_openAliasModal" data-sku="${u.replace(/'/g, "\\'")}">🔗 Map SKU: ${u}</button>`);
+        uList.forEach(u => h += `<button class="btn-blue btn-sm" style="margin-top:8px; text-align:left;" data-click="click_openAliasModal" data-sku="${orderzEsc(u)}">🔗 Map SKU: ${orderzEsc(u)}</button>`);
         document.getElementById('unmappedSkusList').innerHTML = window.safeHTML(h);
         setMasterStatus("Action Required", "mod-error"); setSysProgress(0, 'working'); return;
     }
@@ -303,7 +303,7 @@ async function saveAliasMapping() {
         if(stillUnmapped.size === 0) executeSalesSync();
         else {
             let uList = Array.from(stillUnmapped); let h = `Found ${uList.length} unmapped SKU(s).<br>`;
-            uList.forEach(u => h += `<button class="btn-blue btn-sm" style="margin-top:8px; text-align:left;" data-click="click_openAliasModal" data-sku="${u.replace(/'/g, "\\'")}">🔗 Map SKU: ${u}</button>`);
+            uList.forEach(u => h += `<button class="btn-blue btn-sm" style="margin-top:8px; text-align:left;" data-click="click_openAliasModal" data-sku="${orderzEsc(u)}">🔗 Map SKU: ${orderzEsc(u)}</button>`);
             let elUnmapped = document.getElementById('unmappedSkusList');
             if (elUnmapped) elUnmapped.innerHTML = window.safeHTML(h);
         }
@@ -812,13 +812,32 @@ async function executeSalesSync(isTestMode = false) {
 
 function sortSales(c) { if(isResizing) return; currentSalesSort = { column: c, direction: currentSalesSort.column===c && currentSalesSort.direction==='asc' ? 'desc' : 'asc' }; window.saveSort('currentSalesSort', currentSalesSort); renderSalesTable(); }
 
+/**
+ * ORDERZ "Fee basis" badge: fixed text, attribute value and tooltip keyed by the engine's fixed feeBasis
+ * values. Look up only through hasOwnProperty; a stored source string is never shown.
+ */
+const ORDERZ_FEE_BADGE = Object.freeze({
+    'Actual': Object.freeze({ text: 'Actual', attr: 'actual', tip: 'Real fee from the Shopify payment record' }),
+    'Channel report': Object.freeze({ text: 'Report', attr: 'report', tip: 'Real fee from the channel report' }),
+    'Estimated': Object.freeze({ text: 'Estimated', attr: 'estimated', tip: 'Estimated fee from the rate table' })
+});
+const ORDERZ_FEE_NONE_TIP = 'No fee on this line';
+/** Fixed badge entry for an engine fee basis, or null (None, unknown or missing). */
+function orderzFeeBadge(feeBasis) {
+    return (typeof feeBasis === 'string' && Object.prototype.hasOwnProperty.call(ORDERZ_FEE_BADGE, feeBasis)) ? ORDERZ_FEE_BADGE[feeBasis] : null;
+}
+/** Escapes text for an HTML text node or a double-quoted attribute value (& < > " '). */
+function orderzEsc(v) {
+    return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function renderSalesTable() {
     try {
     let wrap = document.getElementById('salesTableWrap');
     if(!wrap) return;
 
     // Updated Headers based on System Standard
-    let ths = ` <th class="${currentSalesSort.column==='d'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="d" style="cursor:pointer;">Sale Date</th> <th class="${currentSalesSort.column==='o'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="o" style="cursor:pointer;">Order ID</th> <th class="${currentSalesSort.column==='src'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="src" style="cursor:pointer;">Source</th> <th class="${currentSalesSort.column==='sku'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="sku" style="cursor:pointer;">Storefront SKU</th> <th class="${currentSalesSort.column==='int'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="int" style="cursor:pointer;">Recipe</th> <th class="${currentSalesSort.column==='type'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="type" style="cursor:pointer;">Type</th> <th class="${currentSalesSort.column==='q'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="q" style="cursor:pointer;">Qty</th> <th class="${currentSalesSort.column==='p'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="p" style="cursor:pointer;">Actual Price</th> <th class="${currentSalesSort.column==='disc'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="disc" style="cursor:pointer;">Discount</th> <th class="${currentSalesSort.column==='ship'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="ship" style="cursor:pointer;">Ship Col.</th> <th class="${currentSalesSort.column==='tax'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="tax" style="cursor:pointer;">Tax Col.</th> <th class="${currentSalesSort.column==='carr'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="carr" style="cursor:pointer;">Carrier</th> <th class="${currentSalesSort.column==='trk'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="trk" style="cursor:pointer;">Tracking</th> <th class="${currentSalesSort.column==='tot'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="tot" style="cursor:pointer;">Total Captured</th> <th class="${currentSalesSort.column==='c'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="c" style="cursor:pointer;">True COGS</th> <th class="${currentSalesSort.column==='lcost'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="lcost" style="cursor:pointer;">Label Cost</th> <th class="${currentSalesSort.column==='stripe'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="stripe" style="cursor:pointer;">Stripe/eBay</th> <th class="${currentSalesSort.column==='payout'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="payout" style="cursor:pointer;">Actual Payout</th> <th class="${currentSalesSort.column==='net'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="net" style="cursor:pointer;">Actual Net</th>`;
+    let ths = ` <th class="${currentSalesSort.column==='d'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="d" style="cursor:pointer;">Sale Date</th> <th class="${currentSalesSort.column==='o'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="o" style="cursor:pointer;">Order ID</th> <th class="${currentSalesSort.column==='src'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="src" style="cursor:pointer;">Source</th> <th class="${currentSalesSort.column==='sku'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="sku" style="cursor:pointer;">Storefront SKU</th> <th class="${currentSalesSort.column==='int'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="int" style="cursor:pointer;">Recipe</th> <th class="${currentSalesSort.column==='type'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="type" style="cursor:pointer;">Type</th> <th class="${currentSalesSort.column==='q'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="q" style="cursor:pointer;">Qty</th> <th class="${currentSalesSort.column==='p'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="p" style="cursor:pointer;">Actual Price</th> <th class="${currentSalesSort.column==='disc'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="disc" style="cursor:pointer;">Discount</th> <th class="${currentSalesSort.column==='ship'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="ship" style="cursor:pointer;">Ship Col.</th> <th class="${currentSalesSort.column==='tax'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="tax" style="cursor:pointer;">Tax Col.</th> <th class="${currentSalesSort.column==='carr'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="carr" style="cursor:pointer;">Carrier</th> <th class="${currentSalesSort.column==='trk'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="trk" style="cursor:pointer;">Tracking</th> <th class="${currentSalesSort.column==='tot'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="tot" style="cursor:pointer;">Total Captured</th> <th class="${currentSalesSort.column==='c'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="c" style="cursor:pointer;">True COGS</th> <th class="${currentSalesSort.column==='lcost'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="lcost" style="cursor:pointer;">Label Cost</th> <th class="${currentSalesSort.column==='stripe'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="stripe" style="cursor:pointer;">Stripe/eBay</th> <th class="${currentSalesSort.column==='fbasis'?'sorted-'+currentSalesSort.direction:''}" data-sortcol="fbasis" style="cursor:pointer;">Fee basis</th> <th class="${currentSalesSort.column==='net'?'sorted-'+currentSalesSort.direction:''} text-right" data-sortcol="net" style="cursor:pointer;">Actual Net</th>`;
     let h = `<table style="width:100%;"><thead><tr>${ths}</tr></thead><tbody>`;
 
     const SHIP_COST = typeof ENGINE_CONFIG !== 'undefined' ? ENGINE_CONFIG.flatShipping : 8.00;
@@ -852,6 +871,9 @@ function renderSalesTable() {
         let d = parseFloat((x.forensic_discount_amount ?? x.discount_amount) || 0);
         let trueLineCaptured = (x.engineGrossCaptured || 0);
         x.trueLineCaptured = trueLineCaptured; // Store for the UI rendering below
+        // Fee basis badge text for the sort (display only, carrier row only; never written back).
+        const fbSort = (x.engineParts && x.engineParts.isCarrier) ? orderzFeeBadge(x.engineParts.feeBasis) : null;
+        x.feeBasisText = fbSort ? fbSort.text : '';
 
         totals.gross += (x.rawItemRevenue > 0 || (x.revenueDerivation && x.revenueDerivation.includes('Replacement Funded'))) ? (x.rawItemRevenue + d) : 0;
         totals.discounts += (x.rawItemRevenue > 0 || (x.revenueDerivation && x.revenueDerivation.includes('Replacement Funded'))) ? d : 0;
@@ -905,7 +927,7 @@ function renderSalesTable() {
         h += "<tr><td colspan='19' style='text-align:center;'>No sales synced yet.</td></tr>";
     } else {
         a.sort((x,y) => {
-            let map = {d:'sale_date', o:'order_id', src:'Source', sku:'storefront_sku', int:'internal_recipe_name', type:'transaction_type', q:'qty_sold', p:'actual_sale_price', c:'liveCogs', ship:'shipping', tax:'taxes', disc:'discount_amount', tot:'total', adj:'exchAdj', bal:'Outstanding Balance', stripe:'stripeFee', net:'net', carr:'carrier_name', trk:'tracking_number', lcost:'actualShipCost', payout:'dbActualPayout'};
+            let map = {d:'sale_date', o:'order_id', src:'Source', sku:'storefront_sku', int:'internal_recipe_name', type:'transaction_type', q:'qty_sold', p:'actual_sale_price', c:'liveCogs', ship:'shipping', tax:'taxes', disc:'discount_amount', tot:'total', adj:'exchAdj', bal:'Outstanding Balance', stripe:'stripeFee', net:'net', carr:'carrier_name', trk:'tracking_number', lcost:'actualShipCost', fbasis:'feeBasisText'};
             let col = map[currentSalesSort.column];
             let u = x[col]; let v = y[col];
             if (typeof u === 'number' && typeof v === 'number') return currentSalesSort.direction === 'asc' ? u - v : v - u;
@@ -915,31 +937,40 @@ function renderSalesTable() {
         });
 
         a.forEach(x => {
-            let safeSku = String(x.storefront_sku).replace(/'/g, "\\'");
+            // Database text is escaped for both text cells and attributes; the delegator reads the
+            // data-* values back with getAttribute, which returns the original value.
+            const eOrder = orderzEsc(x.order_id);
+            const eSku = orderzEsc(x.storefront_sku);
+            const eId = orderzEsc(x.id);
+            const fbEp = x.engineParts || {};
+            const fbBadge = fbEp.isCarrier ? orderzFeeBadge(fbEp.feeBasis) : null;
+            const fbTipEntry = orderzFeeBadge(fbEp.feeBasis);
+            const feeTip = fbTipEntry ? fbTipEntry.tip : ORDERZ_FEE_NONE_TIP;
+            const trkHref = x.tracking_number ? orderzEsc('https://www.google.com/search?q=' + encodeURIComponent(String(x.tracking_number))) : '';
             let netColor = x.net < 0 ? '#ef4444' : '#10b981';
 
             h += `<tr>
-            <td style="color:var(--text-muted);">${x.sale_date}</td>
-            <td class="trunc-col" style="font-weight:bold;">${x.order_id}</td>
-            <td class="trunc-col" style="color:var(--text-muted);">${x["Source"] || ''}</td>
-            <td class="trunc-col">${x.storefront_sku}</td>
-            <td class="editable trunc-col" contenteditable="true" data-focus="focus_storeOldVal" data-blur="blur_updateSaleCell" data-order="${x.order_id}" data-sku="${safeSku}" data-id="${x.id}" data-col="internal_recipe_name" data-isnum="false" style="color:#0ea5e9; font-weight:bold;">${x.internal_recipe_name || '-- UNMAPPED --'}</td>
-            <td style="padding:4px;"><select style="background:var(--bg-input); color:var(--text-main); border:1px solid var(--border-input); border-radius:4px; font-size:12px; padding:4px; outline:none;" data-change="change_updateSaleType" data-order="${x.order_id}" data-sku="${safeSku}" data-id="${x.id}">
+            <td style="color:var(--text-muted);">${orderzEsc(x.sale_date)}</td>
+            <td class="trunc-col" style="font-weight:bold;">${eOrder}</td>
+            <td class="trunc-col" style="color:var(--text-muted);">${orderzEsc(x["Source"] || '')}</td>
+            <td class="trunc-col">${eSku}</td>
+            <td class="editable trunc-col" contenteditable="true" data-focus="focus_storeOldVal" data-blur="blur_updateSaleCell" data-order="${eOrder}" data-sku="${eSku}" data-id="${eId}" data-col="internal_recipe_name" data-isnum="false" style="color:#0ea5e9; font-weight:bold;">${orderzEsc(x.internal_recipe_name || '-- UNMAPPED --')}</td>
+            <td style="padding:4px;"><select style="background:var(--bg-input); color:var(--text-main); border:1px solid var(--border-input); border-radius:4px; font-size:12px; padding:4px; outline:none;" data-change="change_updateSaleType" data-order="${eOrder}" data-sku="${eSku}" data-id="${eId}">
                 ${window.getTransactionTypeOptions(x.transaction_type)}
             </select></td>
 
-            <td class="text-right" style="font-weight:bold;">${x.qty_sold}</td>
+            <td class="text-right" style="font-weight:bold;">${orderzEsc(x.qty_sold)}</td>
             <td class="text-right" style="color:#10b981;">$${parseFloat((x.forensic_sale_price ?? x.actual_sale_price) || 0).toFixed(2)}</td>
             <td class="text-right" style="color:#f59e0b;">$${parseFloat((x.forensic_discount_amount ?? x.discount_amount) || 0).toFixed(2)}</td>
             <td class="text-right" title="${x.isCostOnlyItem && !x.isRevenueTransfer && parseFloat((x.forensic_shipping ?? x.shipping) || 0) > 0 ? 'Actual Ship Expense Override' : 'Shipping Revenue'}" style="color:${x.isCostOnlyItem && !x.isRevenueTransfer && parseFloat((x.forensic_shipping ?? x.shipping) || 0) > 0 ? '#ef4444' : 'var(--text-muted)'};">$${parseFloat((x.forensic_shipping ?? x.shipping) || 0).toFixed(2)}</td>
             <td class="text-right" style="color:var(--text-muted);">$${parseFloat((x.forensic_taxes ?? x.taxes) || 0).toFixed(2)}</td>
-            <td style="color:#0ea5e9;">${x.carrier_name || '--'}</td>
-            <td>${x.tracking_number ? `<a href="https://www.google.com/search?q=${x.tracking_number}" target="_blank" style="color:#8b5cf6; text-decoration:none; font-family:monospace;">${x.tracking_number}</a>` : '<span style="color:var(--text-muted);">--</span>'}</td>
+            <td style="color:#0ea5e9;">${orderzEsc(x.carrier_name || '--')}</td>
+            <td>${x.tracking_number ? `<a href="${trkHref}" target="_blank" style="color:#8b5cf6; text-decoration:none; font-family:monospace;">${orderzEsc(x.tracking_number)}</a>` : '<span style="color:var(--text-muted);">--</span>'}</td>
             <td class="text-right" style="font-weight:bold;">$${parseFloat((x.trueLineCaptured ?? x.total) || 0).toFixed(2)}</td>
             <td class="text-right" style="color:#ef4444; font-weight:bold;">$${x.liveCogs.toFixed(2)}</td>
             <td class="text-right" style="color:${x.actualShipCost > 15 ? '#ef4444' : '#f59e0b'}; font-weight:bold;">-$${parseFloat(x.actualShipCost || 0).toFixed(2)}</td>
-            <td class="text-right" style="color:#888;" title="${x.dbActualPayout > 0 ? 'True Platform Payout Math' : 'Estimated Engine Fee'}">${x.stripeFee < 0 ? '+' : '-'} $${Math.abs(parseFloat(x.stripeFee || 0)).toFixed(2)}</td>
-            <td class="text-right" style="color:#10b981; font-weight:bold;">${x.dbActualPayout > 0 ? '$'+parseFloat(x.dbActualPayout).toFixed(2) : '--'}</td>
+            <td class="text-right" style="color:#888;" title="${feeTip}">${x.stripeFee < 0 ? '+' : '-'} $${Math.abs(parseFloat(x.stripeFee || 0)).toFixed(2)}</td>
+            <td>${fbBadge ? `<span class="fee-basis-badge" data-fee-basis="${fbBadge.attr}" title="${fbBadge.tip}">${fbBadge.text}</span>` : ''}</td>
             <td class="text-right" style="color:${netColor}; font-weight:900;">$${x.net.toFixed(2)}</td>
             </tr>`;
         });

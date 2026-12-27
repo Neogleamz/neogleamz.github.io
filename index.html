@@ -7,7 +7,7 @@
          GitHub Pages has no custom header support, so CSP violation reporting
          is not available without migrating to a host with header control. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:4000 https://qefmeivpjyaukbwadgaz.supabase.co https://*.supabase.co wss://*.supabase.co https://corsproxy.io; img-src 'self' data: https: blob:; child-src 'self' blob:; frame-src 'self' blob: https:; worker-src 'self' blob:; media-src 'self' https://assets.mixkit.co; object-src 'none'; base-uri 'self'; form-action 'self';">
-    <script src="assets/js/system-version.js?v=v.2026.12.26.2310"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.27.0202"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Neogleamz Command Center</title>
     <link rel="icon" type="image/png" href="https://neogleamz.com/cdn/shop/files/zlogomark.png?v=1748841111">
@@ -19,9 +19,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.26.2310"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.27.0202"></script>
 
-    <script src="assets/js/system-theme-boot.js?v=v.2026.12.26.2310"></script>
+    <script src="assets/js/system-theme-boot.js?v=v.2026.12.27.0202"></script>
 
     <style>
         :root {
@@ -3012,6 +3012,44 @@
                             </div>
                         </div>
 
+                        <!-- Channel fee rates (CHANNEL FEES) -->
+                        <div class="panel-card" id="chFeeCard" style="border: 1px solid #38bdf8; border-left: 4px solid #38bdf8; display:flex; flex-direction:column; justify-content:flex-start; gap:clamp(8px,2vw,16px);">
+                            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:clamp(8px,2vw,16px); padding-bottom:10px; border-bottom:1px solid rgba(255,255,255,0.05);">
+                                <h3 style="margin:0; font-size:14px; text-transform:uppercase; flex:0 0 auto;">CHANNEL FEES</h3>
+                                <p style="margin:0; font-size:10px; color:var(--text-muted); flex:1 1 220px;">Dated processing-fee rates per sales channel. New rates are added, never edited.</p>
+                            </div>
+                            <div id="chFeeStatus" aria-live="polite" style="font-size:12px; color:var(--text-muted);"></div>
+                            <div id="chFeeBanner" style="display:none; flex-wrap:wrap; align-items:center; gap:clamp(8px,2vw,16px); padding:10px; border:1px solid #ef4444; border-radius:6px; font-size:12px;">
+                                <strong style="color:#ef4444;">Rate table unavailable</strong>
+                                <span style="flex:1 1 160px;">Using built-in defaults</span>
+                                <button type="button" id="chFeeRetryBtn" class="btn-blue" style="min-height:48px; padding:0 16px; font-weight:bold;" data-click="click_chFeeRetry">RETRY</button>
+                            </div>
+                            <ul id="chFeeList" style="list-style:none; margin:0; padding:0; display:flex; flex-direction:column;"></ul>
+                            <div id="chFeeForm" style="display:none; flex-wrap:wrap; align-items:flex-end; gap:clamp(8px,2vw,16px);">
+                                <div style="flex:1 1 clamp(140px,40%,220px); display:flex; flex-direction:column; gap:4px;">
+                                    <label for="chFeeChannel" style="font-size:11px; font-weight:bold;">Channel</label>
+                                    <select id="chFeeChannel" style="min-height:48px;"><option value="web">Web</option><option value="ebay">eBay</option><option value="etsy">Etsy</option><option value="tiktok">TikTok</option><option value="manual">Manual</option></select>
+                                </div>
+                                <div style="flex:1 1 clamp(140px,40%,220px); display:flex; flex-direction:column; gap:4px;">
+                                    <label for="chFeePct" style="font-size:11px; font-weight:bold;">Percent fee (%)</label>
+                                    <input type="text" inputmode="decimal" id="chFeePct" autocomplete="off" placeholder="2.9" style="min-height:48px;">
+                                </div>
+                                <div style="flex:1 1 clamp(140px,40%,220px); display:flex; flex-direction:column; gap:4px;">
+                                    <label for="chFeeFlat" style="font-size:11px; font-weight:bold;">Flat fee ($ per order)</label>
+                                    <input type="text" inputmode="decimal" id="chFeeFlat" autocomplete="off" placeholder="0.30" style="min-height:48px;">
+                                </div>
+                                <div style="flex:1 1 clamp(140px,40%,220px); display:flex; flex-direction:column; gap:4px;">
+                                    <label for="chFeeDate" style="font-size:11px; font-weight:bold;">Effective from</label>
+                                    <input type="date" id="chFeeDate" style="min-height:48px;">
+                                </div>
+                                <div style="flex:1 1 clamp(140px,40%,220px); display:flex; flex-direction:column; gap:4px;">
+                                    <label for="chFeeNote" style="font-size:11px; font-weight:bold;">Note</label>
+                                    <input type="text" id="chFeeNote" maxlength="120" autocomplete="off" style="min-height:48px;">
+                                </div>
+                                <button type="button" id="chFeeAddRateBtn" class="btn-green" style="flex:0 0 auto; min-height:48px; padding:0 20px; font-weight:bold;" data-click="click_chFeeAddRate">SAVE RATE</button>
+                            </div>
+                        </div>
+
                         <!-- 3b. SKU Alias Manager -->
                         <div class="panel-card" style="border-left: 4px solid #8b5cf6; display:flex; flex-direction:column;">
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid rgba(255,255,255,0.05);">
@@ -3947,6 +3985,16 @@
             #profitForensiczModal .pf-badge[data-pf-basis="estimated"], #profitForensiczModal .pf-badge[data-pf-basis="fallback"] { color: var(--pf-warn); background: var(--pf-warn-bg); }
             #profitForensiczModal .pf-badge[data-pf-basis="missing"] { color: var(--pf-bad); background: var(--pf-bad-bg); }
             #profitForensiczModal .pf-badge[data-pf-basis="passthrough"] { color: var(--pf-pass); }
+            #profitForensiczModal .pf-badge[data-pf-basis="actual"] { color: var(--pf-good); background: var(--pf-good-bg); }
+            #profitForensiczModal .pf-badge[data-pf-basis="report"] { color: var(--pf-info); background: var(--pf-info-bg); }
+            .fee-basis-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 999px; border: 1px solid currentColor; font-size: 10.5px; font-weight: 700; white-space: nowrap; color: #64748b; }
+            .fee-basis-badge[data-fee-basis="actual"] { color: #15803d; background: #ecf8f0; }
+            .fee-basis-badge[data-fee-basis="report"] { color: #1d5fae; background: #ecf3fc; }
+            .fee-basis-badge[data-fee-basis="estimated"] { color: #9a5b05; background: #fff6e3; }
+            [data-theme="dark"] .fee-basis-badge { color: #94a3b8; }
+            [data-theme="dark"] .fee-basis-badge[data-fee-basis="actual"] { color: #4ade80; background: rgba(74, 222, 128, 0.10); }
+            [data-theme="dark"] .fee-basis-badge[data-fee-basis="report"] { color: #7cb4f5; background: rgba(57, 135, 229, 0.14); }
+            [data-theme="dark"] .fee-basis-badge[data-fee-basis="estimated"] { color: #fbbf24; background: rgba(251, 191, 36, 0.10); }
 
             #profitForensiczModal .pf-xray { flex: 0 0 clamp(320px, 34vw, 460px); min-width: 0; max-height: min(62vh, 640px); overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 2px solid var(--pf-accent); border-radius: 10px; background: var(--bg-container); }
             #profitForensiczModal .pf-xtitle { margin: 0; font-size: 18px; font-weight: 400; letter-spacing: 0.04em; color: var(--text-heading); }
@@ -4759,7 +4807,7 @@
     </div>
 
     </body>
-<script src="assets/js/system-app-core.js?v=v.2026.12.26.2310"></script>
+<script src="assets/js/system-app-core.js?v=v.2026.12.27.0202"></script>
     </div>
 </div>
 
@@ -4790,23 +4838,23 @@
         </div>
     </div>
 </div>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/pairing-engine.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.26.2310"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.26.2310"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/pairing-engine.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.27.0202"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.27.0202"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -5375,7 +5423,7 @@
     </div>
 </div>
 
-<script src="assets/js/tipz-module.js?v=v.2026.12.26.2310"></script>
+<script src="assets/js/tipz-module.js?v=v.2026.12.27.0202"></script>
     <!-- JsBarcode (MIT) — Code128 + other formats, client-side only -->
     <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js" integrity="sha384-Kk5SjBOKprEnGfyBWfD2zROFd1Cu8kwOXxG2GIhYPcoDL2rBJS9P8Ud1ZMy4412a" crossorigin="anonymous"></script>
     <!-- QRCode.js (MIT) — Canvas-based QR generation, client-side only -->
@@ -5387,9 +5435,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.26.2310"></script>
-    <script src="assets/js/label-designer.js?v=v.2026.12.26.2310"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.26.2310"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.27.0202"></script>
+    <script src="assets/js/label-designer.js?v=v.2026.12.27.0202"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.27.0202"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
@@ -5929,7 +5977,7 @@
     </div>
 
     <!-- Universal Horizontal Scroll Indicators -->
-    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.26.2310"></script>
+    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.27.0202"></script>
     <!-- Snapshot Manager Modal -->
     <div id="snapshotManagerModal" style="display:none; position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(0,0,0,0.95); z-index:10006; justify-content:center; align-items:center; backdrop-filter: blur(12px);">
         <div style="background:var(--bg-panel); border-radius:0; width:100%; height:100%; display:flex; flex-direction:column; box-shadow:0 0 100px rgba(0,0,0,0.8); overflow:hidden;">
@@ -6036,7 +6084,7 @@
         </div>
     </div>
 
-<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.26.2310"></script>
+<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.27.0202"></script>
 
 <!-- Asynchronous Mobile Remote Shutter Overlay & Hidden Native Input -->
 <style>

@@ -3107,3 +3107,214 @@ window.runChaosMonkey = function() {
         i++;
     }, 500);
 };
+
+// --- CHANNEL FEES PANEL (BEGIN) ---
+// NEXUZ -> SALEZ card: shows the dated per-channel processing-fee rates and appends new ones.
+// Append-only: rows are only read and inserted here. All text on screen is built with textContent.
+(function () {
+    const CH_LABEL = Object.freeze({ web: 'Web', ebay: 'eBay', etsy: 'Etsy', tiktok: 'TikTok', manual: 'Manual' });
+    const MSG = Object.freeze({
+        channel: 'Choose a channel.',
+        pct: 'Percent fee: enter 0 to 100 with up to 3 decimals, for example 2.9.',
+        flat: 'Flat fee: enter dollars with up to 2 decimals, for example 0.30.',
+        date: 'Effective from: enter a real date from 2000-01-01 up to one year ahead.',
+        note: 'Note: keep it to 120 characters or fewer.',
+        duplicate: 'A rate for that channel and date already exists. Pick a different date.',
+        admin: 'Only admin accounts can change rates.',
+        generic: 'Could not save the rate. Try again.'
+    });
+    const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+    let retryBusy = false;
+
+    const byId = (id) => document.getElementById(id);
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const ymd = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    const toNum = (v) => {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+        if (typeof v === 'string' && v.trim() !== '') return Number(v);
+        return NaN;
+    };
+    // Show or hide with the inline display value only (no hidden attribute: an inline display would override it).
+    const setShown = (el, on, shownDisplay) => { if (el) el.style.display = on ? shownDisplay : 'none'; };
+
+    /**
+     * Checks the five form values. Pure: no DOM, no network.
+     * @param {{channel:string, pct:string, flat:string, date:string, note:string}} raw - Typed form values.
+     * @returns {{ok:true, row:{channel:string, pct_rate:number, flat_fee:number, effective_from:string, note:(string|null)}}|{ok:false, errors:string[]}}
+     */
+    window.validateChannelFeeInput = function (raw) {
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const channel = typeof src.channel === 'string' ? src.channel : '';
+        const pct = typeof src.pct === 'string' ? src.pct : '';
+        const flat = typeof src.flat === 'string' ? src.flat : '';
+        const date = typeof src.date === 'string' ? src.date : '';
+        const note = typeof src.note === 'string' ? src.note.trim() : '';
+        const errors = [];
+
+        if (!Object.prototype.hasOwnProperty.call(CH_LABEL, channel)) errors.push(MSG.channel);
+
+        // Percent is typed as a percent and stored as a fraction. Integer math keeps 2.9 -> 0.029 exact.
+        let pctRate = null;
+        if (pct === '100') {
+            pctRate = 1;
+        } else if (/^\d{1,2}(\.\d{1,3})?$/.test(pct)) {
+            const parts = pct.split('.');
+            const thousandths = Number(parts[0]) * 1000 + Number(((parts[1] || '') + '000').slice(0, 3));
+            pctRate = Number((thousandths / 100000).toFixed(5));
+        } else {
+            errors.push(MSG.pct);
+        }
+
+        let flatFee = null;
+        if (/^\d{1,6}(\.\d{1,2})?$/.test(flat)) flatFee = Number(flat);
+        else errors.push(MSG.flat);
+
+        let dateOk = false;
+        const m = DATE_RE.exec(date);
+        if (m) {
+            const asDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            const latest = new Date();
+            latest.setDate(latest.getDate() + 366);
+            dateOk = ymd(asDate) === date && date >= '2000-01-01' && date <= ymd(latest);
+        }
+        if (!dateOk) errors.push(MSG.date);
+
+        if (note.length > 120) errors.push(MSG.note);
+
+        if (errors.length > 0) return { ok: false, errors: errors };
+        return { ok: true, row: { channel: channel, pct_rate: pctRate, flat_fee: flatFee, effective_from: date, note: note === '' ? null : note } };
+    };
+
+    /** Repaints the card from window.channelFeeRatesStatus / window.channelFeeRatesDB. Never rebuilds the form fields. */
+    window.renderChannelFeePanel = function () {
+        const status = byId('chFeeStatus');
+        const list = byId('chFeeList');
+        if (!status || !list) return;
+        const st = window.channelFeeRatesStatus;
+        const rows = Array.isArray(window.channelFeeRatesDB) ? window.channelFeeRatesDB : [];
+        const isError = st === 'error';
+        const isLoading = !isError && st !== 'ok' && st !== 'empty';
+        setShown(byId('chFeeBanner'), isError, 'flex');
+        setShown(byId('chFeeForm'), !isError && !isLoading, 'flex');
+        list.replaceChildren();
+
+        if (isLoading) { status.textContent = 'Loading rates...'; return; }
+        if (isError) { status.textContent = ''; return; }
+        if (st === 'empty' || rows.length === 0) { status.textContent = 'No custom rates, built-in defaults apply'; return; }
+        status.textContent = '';
+
+        // Pass 1: decide which rows are readable and which one is current per channel (latest date on or before today).
+        const today = ymd(new Date());
+        const entries = [];
+        const currentByChannel = new Map();
+        rows.forEach((r) => {
+            let entry = null;
+            if (r && typeof r === 'object') {
+                const pct = toNum(r.pct_rate);
+                const flat = toNum(r.flat_fee);
+                const readable = Object.prototype.hasOwnProperty.call(CH_LABEL, r.channel)
+                    && Number.isFinite(pct) && Number.isFinite(flat)
+                    && typeof r.effective_from === 'string' && DATE_RE.test(r.effective_from);
+                if (readable) {
+                    entry = { row: r, pct: pct, flat: flat };
+                    const best = currentByChannel.get(r.channel);
+                    if (r.effective_from <= today && (!best || r.effective_from > best.row.effective_from)) currentByChannel.set(r.channel, entry);
+                }
+            }
+            entries.push(entry);
+        });
+
+        // Pass 2: one list line per row, text only.
+        entries.forEach((entry) => {
+            const li = document.createElement('li');
+            li.style.padding = '8px 10px';
+            li.style.borderBottom = '1px solid var(--border-color)';
+            li.style.fontSize = '12px';
+            if (!entry) {
+                li.setAttribute('data-ch-fee-row', 'unreadable');
+                li.style.color = 'var(--text-muted)';
+                li.textContent = 'Unreadable rate row';
+                list.appendChild(li);
+                return;
+            }
+            li.setAttribute('data-ch-fee-row', 'rate');
+            const isCurrent = currentByChannel.get(entry.row.channel) === entry;
+            const parts = [
+                CH_LABEL[entry.row.channel],
+                String(Number((entry.pct * 100).toFixed(3))) + '%',
+                '$' + entry.flat.toFixed(2),
+                entry.row.effective_from
+            ];
+            if (entry.row.note) parts.push(String(entry.row.note));
+            if (isCurrent) {
+                li.setAttribute('data-ch-fee-current', 'true');
+                li.style.fontWeight = '700';
+                parts.push('Current');
+            }
+            li.textContent = parts.join(' · ');
+            list.appendChild(li);
+        });
+    };
+
+    // Soft-fail read of the whole rate table. Never throws; the caller applies the result.
+    const loadRates = async () => {
+        try {
+            return await supabaseClient.from('channel_fee_rates').select('*').order('effective_from', { ascending: false });
+        } catch (_e) {
+            return { data: null, error: { code: 'load' } };
+        }
+    };
+
+    /** SAVE RATE: validate, insert one row, reload the table, repaint every affected view. Rejects with a fixed text on failure. */
+    window.click_chFeeAddRate = async function () {
+        if (!byId('chFeeCard')) return;
+        const res = window.validateChannelFeeInput({
+            channel: byId('chFeeChannel').value,
+            pct: byId('chFeePct').value,
+            flat: byId('chFeeFlat').value,
+            date: byId('chFeeDate').value,
+            note: byId('chFeeNote').value
+        });
+        if (!res.ok) {
+            byId('chFeeStatus').textContent = res.errors.join(' ');
+            return;
+        }
+        await window.executeWithButtonAction('chFeeAddRateBtn', 'SAVING...', '✅ SAVED', async () => {
+            let out;
+            try {
+                out = await supabaseClient.from('channel_fee_rates').insert([res.row]);
+            } catch (cause) {
+                throw new Error(MSG.generic, { cause: cause });
+            }
+            if (out && out.error) {
+                const code = out.error.code;
+                throw new Error(code === '23505' ? MSG.duplicate : (code === '42501' ? MSG.admin : MSG.generic));
+            }
+            window.applyChannelFeeRatesResult(await loadRates());
+            ['chFeePct', 'chFeeFlat', 'chFeeDate', 'chFeeNote'].forEach((id) => { const f = byId(id); if (f) f.value = ''; });
+            window.renderChannelFeePanel();
+            if (typeof window.renderSalesTable === 'function') window.renderSalesTable();
+            if (typeof window.renderAnalyticsDashboard === 'function') window.renderAnalyticsDashboard();
+        });
+    };
+
+    /** RETRY: shows Loading at once, reloads the rate table (read only), then repaints. */
+    window.click_chFeeRetry = async function () {
+        if (retryBusy) return;
+        retryBusy = true;
+        try {
+            window.channelFeeRatesStatus = 'loading';
+            window.renderChannelFeePanel();
+            window.applyChannelFeeRatesResult(await loadRates());
+            window.renderChannelFeePanel();
+        } finally {
+            retryBusy = false;
+        }
+    };
+
+    // Ledger repaints (and rate-table reloads) announce themselves with this event.
+    window.addEventListener('neogleamz:processed-sales', () => { window.renderChannelFeePanel(); });
+
+    if (byId('chFeeCard')) window.renderChannelFeePanel();
+})();
+// --- CHANNEL FEES PANEL (END) ---

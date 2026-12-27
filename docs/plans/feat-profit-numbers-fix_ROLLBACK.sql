@@ -2,6 +2,16 @@
 -- Reverses supabase/migrations/20261226100000_real_fees_and_refunded_tax.sql.
 -- Plan: docs/plans/feat-profit-numbers-fix-pass2.md
 --
+-- BATCH 3 WEBHOOK ROLLBACK (no SQL; plan docs/plans/feat-profit-numbers-fix-pass3.md):
+--   Trigger: after the Batch 3 shopify-webhook deploy, an unsigned test request returns a server
+--   fault instead of 401, the function logs show start-up errors, or new orders stop appearing in
+--   the sales ledger.
+--   Rollback: redeploy the previous source from main before the Batch 3 merge (commit c43f0cf, live
+--   v57): `git show c43f0cf:supabase/functions/shopify-webhook/index.ts` into the function folder,
+--   then `npx supabase functions deploy shopify-webhook --no-verify-jwt --project-ref qefmeivpjyaukbwadgaz`.
+--   Keep the columns and the rate table (old code ignores them). Rows the new code stamped
+--   `estimated` or gave a refunded_tax stay valid for the old code and the engine.
+--
 -- NOTE: written BEFORE the migration is applied. It names objects (sales_ledger.fee_source,
 -- sales_ledger.refunded_tax, sales_ledger_fee_source_check, channel_fee_rates and its rule) that
 -- exist only after that migration has been applied.

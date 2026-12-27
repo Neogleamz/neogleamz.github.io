@@ -294,6 +294,119 @@ function ghostPostage(existingRow: any) {
 }
 // --- LABEL POSTAGE PRECEDENCE (END) ---
 
+// --- FEE TAX DECISIONS (BEGIN) ---
+// tests/webhook-fee-tax-helpers.test.js extracts and evaluates this exact block, so keep it
+// self-contained: no outer variables, no async code, and only `: string` / `: number` / `: any`
+// annotations (each optionally `[]`), with no return types or generics.
+// Plan: docs/plans/feat-profit-numbers-fix-pass3.md (webhook section).
+//
+// Fee: a fee stored from a payment record (a REAL source) is never replaced by the webhook's own
+// estimate. The lock is order-wide: if any stored row of the order holds a REAL source, no row of
+// that order gets a fee or fee source written, and the order's first active row takes the stored
+// real fee into its stored net (every other row takes 0), so the fee is counted once per order.
+// Refunded tax: exact line-item tax plus shipping-refund tax from the refund records, as a positive
+// dollar amount; unknown (null) whenever a needed value is missing or unreadable.
+
+/** Fee sources that come from a payment record. Exact string match only (no trimming or case folding). */
+const WEBHOOK_REAL_FEE_SOURCES = ['shopify_order_tx', 'shopify_balance_tx', 'channel_report'];
+/** Largest value the refunded tax column holds (numeric(10,2)), in cents. */
+const REFUNDED_TAX_MAX_CENTS = 9999999999;
+
+function isRealFeeSource(src: any) {
+    return typeof src === 'string' && WEBHOOK_REAL_FEE_SOURCES.indexOf(src) !== -1;
+}
+
+/** A number or numeric string to integer cents; null for anything empty, non-numeric or non-finite. */
+function moneyToCents(value: any) {
+    let n = NaN;
+    if (typeof value === 'number') {
+        n = value;
+    } else if (typeof value === 'string') {
+        const t = value.trim();
+        if (t === '') return null; // Number('') is 0, so empty text is rejected explicitly
+        n = Number(t);
+    } else {
+        return null;
+    }
+    if (!Number.isFinite(n)) return null;
+    return Math.round(n * 100);
+}
+
+/** Order-wide lock from the stored rows: locked when any row holds a REAL fee source. */
+function storedFeeLock(existingRows: any[]) {
+    const rows = Array.isArray(existingRows) ? existingRows : [];
+    let locked = false;
+    let feeCents = 0;
+    rows.forEach((r: any) => {
+        if (!r || typeof r !== 'object' || !isRealFeeSource(r.fee_source)) return;
+        locked = true;
+        const c = moneyToCents(r.transaction_fees);
+        if (c !== null && c >= 0 && c > feeCents) feeCents = c;
+    });
+    return { locked, feeCents };
+}
+
+/**
+ * What one updated row writes and uses for its net. Unlocked: the fresh estimate for both.
+ * Locked: no fee written (0) and the net uses the stored real fee on the first active row only.
+ */
+function feeWriteDecision(lock: any, isFirstRow: any, freshFee: any) {
+    const fresh = (typeof freshFee === 'number' && Number.isFinite(freshFee)) ? freshFee : 0;
+    if (!lock || lock.locked !== true) return { locked: false, fee: fresh, netFee: fresh };
+    const storedCents = (typeof lock.feeCents === 'number' && Number.isFinite(lock.feeCents)) ? lock.feeCents : 0;
+    return { locked: true, fee: 0, netFee: isFirstRow ? storedCents / 100 : 0 };
+}
+
+/** Stored net for an updated row. Returned row: -cogs - postage. Sales tax is never part of the net. */
+function updatedRowNet(isReturnedRow: any, row: any, netFee: number, dbShippingCost: number, dbCogs: number) {
+    if (isReturnedRow) return -(dbCogs) - (dbShippingCost);
+    return row.subtotal + row.shipping - row.discount_amount - netFee - dbShippingCost - dbCogs;
+}
+
+/**
+ * Exact refunded tax (dollars) from the refund records, or null when it is not known.
+ * Only refunds with at least one refund line item or one shipping-refund adjustment contribute;
+ * a refund with neither (amount only) adds nothing. Values are summed as absolute cents.
+ */
+function refundedTaxFromRefunds(refunds: any) {
+    try {
+        if (!Array.isArray(refunds) || refunds.length === 0) return null;
+        let known = false;
+        let totalCents = 0;
+        for (let i = 0; i < refunds.length; i++) {
+            const r = refunds[i];
+            if (!r || typeof r !== 'object') continue;
+            const lines = Array.isArray(r.refund_line_items) ? r.refund_line_items : [];
+            const adjustments = Array.isArray(r.order_adjustments) ? r.order_adjustments : [];
+            const shipping = adjustments.filter((a: any) => a && typeof a === 'object' && a.kind === 'shipping_refund');
+            if (lines.length === 0 && shipping.length === 0) continue;
+            known = true;
+            for (let k = 0; k < lines.length; k++) {
+                const line = lines[k];
+                const c = (line && typeof line === 'object') ? moneyToCents(line.total_tax) : null;
+                if (c === null) return null;
+                totalCents += Math.abs(c);
+            }
+            for (let k = 0; k < shipping.length; k++) {
+                const c = moneyToCents(shipping[k].tax_amount);
+                if (c === null) return null;
+                totalCents += Math.abs(c);
+            }
+        }
+        if (!known || totalCents > REFUNDED_TAX_MAX_CENTS) return null;
+        return totalCents / 100;
+    } catch (_e) {
+        return null;
+    }
+}
+
+/** The order's refunded tax goes only on rows that carry a positive refunded amount. */
+function refundedTaxForRow(orderTax: any, rowRefundedAmount: any) {
+    if (typeof orderTax !== 'number' || !Number.isFinite(orderTax)) return null;
+    return (typeof rowRefundedAmount === 'number' && rowRefundedAmount > 0) ? orderTax : null;
+}
+// --- FEE TAX DECISIONS (END) ---
+
 serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
   if (req.method === 'OPTIONS') {
@@ -690,11 +803,15 @@ serve(async (req: Request) => {
           });
       }
 
+      // Exact refunded tax for the whole order from the refund records (FEE TAX DECISIONS block);
+      // null when it is not known. Stored only on rows that carry the refunded amount.
+      const orderRefundedTax = refundedTaxFromRefunds(order.refunds);
+
       // No API available to fetch exact payouts or historical tracking on initial order load.
       // System will fallback to estimated fees. Real tracking injected later via fulfillments/create webhook.
+      // No payout is estimated here: new rows store 0 and updates never write the payout.
       const trueFee = fee;
-      const truePayout = tot - trueFee;
-      
+
       let trackNum = null;
       let carrName = null;
       if (order.fulfillments && order.fulfillments.length > 0) {
@@ -786,7 +903,6 @@ serve(async (req: Request) => {
           const rowFee = isFirstActiveRow ? trueFee : 0;
           const rowBalance = isFirstActiveRow ? balance : 0;
           const rowCartTotal = isFirstActiveRow ? tot : 0;
-          const rowPayout = isFirstActiveRow ? truePayout : 0;
           const rowActualShippingCost = isFirstActiveRow ? extData.shippingCost : 0;
 
           // Returned rows: subtotal = 0 (no revenue captured, item came back)
@@ -810,6 +926,7 @@ serve(async (req: Request) => {
               });
           }
           const rowRefundedAmount = (isReturned || isFirstActiveRow) ? orderTotalRefunded : 0;
+          const rowRefundedTax = refundedTaxForRow(orderRefundedTax, rowRefundedAmount);
           
           // Deduce Transaction Type Native Match
           let itemFulfill = String(item.fulfillment_status || "pending").trim().toLowerCase();
@@ -870,6 +987,7 @@ serve(async (req: Request) => {
             Source: order.source_name || 'API Event',
             'Outstanding Balance': rowBalance,
             transaction_fees: rowFee,
+            fee_source: 'estimated',
             net_profit: net,
             // EXTENDED ORDER DATA (NON-PII)
             financial_status: order.financial_status || null,
@@ -892,10 +1010,11 @@ serve(async (req: Request) => {
             shipping_name_hash: piiShipName,
             shipping_address_hash: piiShipAddr,
             refunded_amount: rowRefundedAmount,
+            refunded_tax: rowRefundedTax,
             tracking_number: extData.trackingNumber,
             carrier_name: extData.carrierName,
             actual_shipping_cost: rowActualShippingCost,
-            actual_payout: rowPayout,
+            actual_payout: 0,
             linked_order_id: String(order.id),
             transaction_type: tType,
             isFirstRow: isFirstActiveRow
@@ -923,6 +1042,10 @@ serve(async (req: Request) => {
       const postageDecision = resolveOrderPostage(existingRecords || [], labelTag.cents, hasActiveRow);
       if (postageDecision.warn) console.warn(`[LabelPostage] ${orderIdStr}: ${postageDecision.warn}`);
 
+      // Order-level fee lock (FEE TAX DECISIONS block): decided once per attempt from every existing
+      // row, so a stored real fee is never replaced by the estimate, whichever row holds it.
+      const feeLock = storedFeeLock(existingRecords || []);
+
       const insertRows: any[] = [];
       const updatePromises: any[] = [];
 
@@ -942,22 +1065,30 @@ serve(async (req: Request) => {
           const dbShippingCost = pp.cents / 100;
           const dbCogs = parseFloat(existing.cogs_at_sale) || row.cogs_at_sale || 0;
 
-          // Recalculate Net Profit and Actual Payout preserving the database's cost data.
+          // Recalculate Net Profit preserving the database's cost data (the payout is never written here).
+          // Fee: unlocked orders use the fresh estimate; a locked order's first active row uses the
+          // stored real fee and every other row uses 0.
           const isReturnedRow = String(existing.transaction_type || '').startsWith('Refunded -') ||
             String(row.transaction_type || '').startsWith('Refunded -');
-          const updatedNetProfit = isReturnedRow
-            ? -(dbCogs) - (dbShippingCost)
-            : row.subtotal + row.shipping - row.discount_amount - row.transaction_fees - dbShippingCost - dbCogs; // tax excluded (pass-through)
-          const updatedPayout = isReturnedRow ? 0 : (row.total - row.transaction_fees);
+          const fd = feeWriteDecision(feeLock, !!row.isFirstRow, row.transaction_fees);
+          const updatedNetProfit = updatedRowNet(isReturnedRow, row, fd.netFee, dbShippingCost, dbCogs); // tax excluded (pass-through)
 
           row.actual_shipping_cost = dbShippingCost;
           row.cogs_at_sale = dbCogs;
           row.net_profit = updatedNetProfit;
-          row.actual_payout = updatedPayout;
 
           const updatePayload = { ...row };
           delete updatePayload.id;
           delete updatePayload.created_at;
+          // Never overwrite a stored payout.
+          delete updatePayload.actual_payout;
+          // A locked order keeps its stored real fee and fee source on every row.
+          if (fd.locked) {
+            delete updatePayload.transaction_fees;
+            delete updatePayload.fee_source;
+          }
+          // An unknown refunded tax never blanks a stored one.
+          if (updatePayload.refunded_tax === null) delete updatePayload.refunded_tax;
 
           // Monotonic guards: never regress tracking, carrier, or fulfillment status from an out-of-order webhook
           if (updatePayload.tracking_number === null && existing.tracking_number !== null) delete updatePayload.tracking_number;
@@ -1000,6 +1131,17 @@ serve(async (req: Request) => {
             row.actual_shipping_cost = pp.cents / 100;
           }
           if (pp.source === 'label_tag') row.postage_source = 'label_tag';
+          // A new line in an order locked to a stored real fee gets fee 0 (the estimate is not stored);
+          // its stored net moves by the same cents. If it is the first active row it takes the stored
+          // real fee into its net instead, so the order's stored nets still count that fee once.
+          if (feeLock.locked) {
+            const insertFd = feeWriteDecision(feeLock, !!row.isFirstRow, row.transaction_fees);
+            const feeDeltaCents = Math.round((Number(row.transaction_fees) || 0) * 100) - Math.round(insertFd.netFee * 100);
+            if (feeDeltaCents !== 0) {
+              row.net_profit = Math.round((row.net_profit + feeDeltaCents / 100) * 100) / 100;
+            }
+            row.transaction_fees = 0;
+          }
           insertRows.push(row);
         }
       });
@@ -1019,7 +1161,6 @@ serve(async (req: Request) => {
           const ghostUpdate: any = {
             transaction_type: 'Cancelled',
             net_profit: 0,
-            actual_payout: 0,
             cogs_at_sale: 0
           };
           // Removing a line does not un-buy a label: a protected or legacy cost (and its source) is

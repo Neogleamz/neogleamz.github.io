@@ -2815,3 +2815,278 @@ describe('Phase 2: Label cost save in flight while range, filter, group and dril
         expect(nolabel).toBe(0);
     });
 });
+
+// ---------- feat/profit-numbers-fix Batch 3: fee and refunded-tax basis read from the engine ----------
+// Plan docs/plans/feat-profit-numbers-fix-pass3.md ("Test plan"). Labels only: every amount below is the
+// engine's own (B2) value, so the journal identities stay green and the residual stays $0.00.
+describe('Batch 3: fee basis, "Actual inputs" and refunded-tax basis come from the engine', () => {
+    const B3_NOTE = Object.freeze({
+        actual: 'Real fee from the Shopify payment record',
+        report: 'Real fee from the channel report',
+        estimate: 'Estimated from the gateway rate card',
+        taxExact: 'Refunded tax from the Shopify refund record',
+        taxEstimated: 'Refunded tax estimated pro rata from the order total'
+    });
+    const B3_REJECT_TEXT = Object.freeze({ invalid: 'not a number', negative: 'below zero', conflict: 'rows disagree', 'over-cap': 'above the fee cap' });
+    const rejectedNote = (key) => B3_NOTE.estimate + ' · Stored fee not used (' + B3_REJECT_TEXT[key] + ')';
+
+    /** Rows of fixture `fxId` under a new order id; `patches[i]` is merged into row i. */
+    const b3Rows = (fxId, orderId, patches) => FX[fxId]().map((r, i) => ({ ...r, order_id: orderId, ...((patches && patches[i]) || {}) }));
+    const J3 = (rows) => PF.buildProfitJournal(processRows(rows));
+    const entryOf = (j, o, bucket) => j.entries.filter((e) => e.orderIdx === o.idx && e.bucket === bucket);
+
+    const REAL_TX = (fee) => [{ fee_source: 'shopify_order_tx', transaction_fees: fee }];
+    const REPORT = (fee) => [{ fee_source: 'channel_report', transaction_fees: fee }];
+    // FX-1 shape: price 100, discount 10, shipping 8, tax 5, label 6.50, COGS 20 (snapshot); estimate $3.29.
+    const FX1_CENTS = (fees) => ({ charges: 10300, refunds: 0, taxPassthrough: -500, gross: 9800, fees: 0 - fees, postage: -650, cogs: -2000, net: 9800 - fees - 650 - 2000, residual: 0 });
+
+    test('real fee on the carrier row: basis Actual, no feesest flag, counted as actual input, fee entry badged Actual; feeOrderCount excludes it', () => {
+        const j = J3([...b3Rows('FX-1', '#B3-ACT', REAL_TX(2.75)), ...b3Rows('FX-1', '#B3-EST')]);
+        const o = orderOf(j, '#B3-ACT');
+        expect(o.basis).toEqual({ fees: 'Actual', postage: 'Recorded', cogs: 'Snapshot' });
+        expect(o.cents).toEqual(FX1_CENTS(275));
+        expect(o.flags).not.toContain('feesest');
+        expect(o.actualInputs).toBe(true);
+        expect(o.feeRejected).toBe('');
+        expect(entryOf(j, o, 'PROCESSING_FEES')).toEqual([{ orderIdx: o.idx, lineIdx: -1, bucket: 'PROCESSING_FEES', cents: -275, basis: 'Actual', note: B3_NOTE.actual }]);
+        const e = orderOf(j, '#B3-EST');
+        expect(e.basis.fees).toBe('Estimated');
+        expect(e.flags).toContain('feesest');
+        expect(e.actualInputs).toBe(false);
+        expect(entryOf(j, e, 'PROCESSING_FEES')[0]).toMatchObject({ cents: -329, basis: 'Estimated', note: B3_NOTE.estimate });
+        expect(j.summary.feeOrderCount).toBe(1);
+        expect(j.summary.actualInputsCount).toBe(1);
+        expect(j.summary.flagCounts.feesest).toBe(1);
+    });
+
+    test('channel report fee: basis Channel report with its own fixed note', () => {
+        const j = J3(b3Rows('FX-1', '#B3-REP', REPORT(2.75)));
+        const o = j.orders[0];
+        expect(o.basis.fees).toBe('Channel report');
+        expect(o.cents).toEqual(FX1_CENTS(275));
+        expect(o.flags).not.toContain('feesest');
+        expect(o.actualInputs).toBe(true);
+        expect(entryOf(j, o, 'PROCESSING_FEES')[0]).toMatchObject({ cents: -275, basis: 'Channel report', note: B3_NOTE.report });
+        expect(j.summary.feeOrderCount).toBe(0);
+    });
+
+    test('real fee stored on a non-carrier row: the engine reports it on the carrier and the journal reads Actual', () => {
+        // FX-3: Gift row 3001 (not the carrier) holds the real fee; Standard row 3002 is the carrier.
+        const rows = b3Rows('FX-3', '#B3-NC', [{ fee_source: 'shopify_balance_tx', transaction_fees: 2.1 }]);
+        const processed = processRows(rows);
+        const carrier = processed.find((r) => r.engineParts.isCarrier);
+        expect(carrier.line_item_id).toBe('3002');
+        expect(carrier.engineParts.feeBasis).toBe('Actual');
+        expect(processed.find((r) => r.line_item_id === '3001').engineParts.feeBasis).toBe('None');
+        const j = PF.buildProfitJournal(processed);
+        const o = j.orders[0];
+        expect(o.basis.fees).toBe('Actual');
+        // charges 80 + 6 + 4 = 90.00; tax 4.00 out; real fee 2.10; gift label 5.00; COGS 8 + 30.
+        expect(o.cents).toEqual({ charges: 9000, refunds: 0, taxPassthrough: -400, gross: 8600, fees: -210, postage: -500, cogs: -3800, net: 4090, residual: 0 });
+        expect(o.flags).not.toContain('feesest');
+        expect(o.actualInputs).toBe(true);
+        expect(entryOf(j, o, 'PROCESSING_FEES')[0]).toMatchObject({ cents: -210, basis: 'Actual', note: B3_NOTE.actual });
+    });
+
+    test('a real fee of exactly $0: Actual, no fee entry, no flag, counted as actual input', () => {
+        const j = J3(b3Rows('FX-1', '#B3-ZERO', [{ fee_source: 'shopify_balance_tx', transaction_fees: 0 }]));
+        const o = j.orders[0];
+        expect(o.basis.fees).toBe('Actual');
+        expect(o.cents).toEqual(FX1_CENTS(0));
+        expect(entryOf(j, o, 'PROCESSING_FEES')).toEqual([]);
+        expect(o.flags).not.toContain('feesest');
+        expect(o.actualInputs).toBe(true);
+        expect(j.summary.feeOrderCount).toBe(0);
+    });
+
+    test.each([
+        ['over-cap', 'FX-1', REAL_TX(20), 329],
+        ['negative', 'FX-1', REAL_TX(-1), 329],
+        ['invalid', 'FX-1', REAL_TX('abc'), 329],
+        ['conflict', 'FX-3', [{ fee_source: 'shopify_order_tx', transaction_fees: 2 }, { fee_source: 'shopify_balance_tx', transaction_fees: 2.5 }], 291]
+    ])('a rejected stored fee (%s) reads Estimated, raises the flag and names the fixed reason', (reason, fxId, patches, estCents) => {
+        const j = J3(b3Rows(fxId, '#B3-REJ', patches));
+        const o = j.orders[0];
+        expect(o.basis.fees).toBe('Estimated');
+        expect(o.feeRejected).toBe(reason);
+        expect(o.flags).toContain('feesest');
+        expect(o.actualInputs).toBe(false);
+        expect(o.cents.fees).toBe(0 - estCents);
+        expect(entryOf(j, o, 'PROCESSING_FEES')[0]).toMatchObject({ cents: 0 - estCents, basis: 'Estimated', note: rejectedNote(reason) });
+        expect(j.summary.feeOrderCount).toBe(1);
+    });
+
+    test('a wrong-case or markup fee_source is an estimate, and the stored text appears nowhere in the journal output', () => {
+        const probe = '<i data-probe="fs">shopify_order_tx</i>';
+        const j = J3([
+            ...b3Rows('FX-1', '#B3-CASE', [{ fee_source: 'SHOPIFY_ORDER_TX', transaction_fees: 2.75 }]),
+            ...b3Rows('FX-1', '#B3-MARK', [{ fee_source: probe, transaction_fees: 2.75 }])
+        ]);
+        j.orders.forEach((o) => {
+            expect(o.basis.fees).toBe('Estimated');
+            expect(o.feeRejected).toBe('');
+            expect(o.flags).toContain('feesest');
+            expect(o.cents).toEqual(FX1_CENTS(329));
+            expect(entryOf(j, o, 'PROCESSING_FEES')[0]).toMatchObject({ basis: 'Estimated', note: B3_NOTE.estimate });
+        });
+        const out = JSON.stringify({ orders: j.orders, entries: j.entries, summary: j.summary }) + PF.buildCsv(j, null);
+        expect(out).not.toContain('data-probe');
+        expect(out).not.toContain('SHOPIFY_ORDER_TX');
+    });
+
+    test.each([
+        ['(Actual, recorded, snapshot) counts', 'FX-1', REAL_TX(2.75), { fees: 'Actual', postage: 'Recorded', cogs: 'Snapshot' }, true],
+        ['(None, recorded, snapshot) counts', 'FX-11', null, { fees: 'None', postage: 'Recorded', cogs: 'Snapshot' }, true],
+        ['(Estimated, recorded, snapshot) does not count', 'FX-1', null, { fees: 'Estimated', postage: 'Recorded', cogs: 'Snapshot' }, false],
+        ['(Actual, Missing postage) does not count', 'FX-9', REAL_TX(1.5), { fees: 'Actual', postage: 'Missing', cogs: 'Snapshot' }, false],
+        ['(Actual, live COGS) does not count', 'FX-2a', REAL_TX(2), { fees: 'Actual', postage: 'Recorded', cogs: 'Live fallback' }, false]
+    ])('"Actual inputs" truth table: %s', (_name, fxId, patches, basis, counted) => {
+        const j = J3(b3Rows(fxId, '#B3-AI', patches));
+        expect(j.orders[0].basis).toEqual(basis);
+        expect(j.orders[0].actualInputs).toBe(counted);
+        expect(j.summary.actualInputsCount).toBe(counted ? 1 : 0);
+    });
+
+    test('real-fee cents (FX-9 and FX-2a shapes) use the stored fee', () => {
+        // FX-9: 60.00 sale, real fee 1.50, no label, COGS 15 -> 60 - 1.50 - 15 = 43.50.
+        expect(J3(b3Rows('FX-9', '#B3-9', REAL_TX(1.5))).orders[0].cents)
+            .toEqual({ charges: 6000, refunds: 0, taxPassthrough: 0, gross: 6000, fees: -150, postage: 0, cogs: -1500, net: 4350, residual: 0 });
+        // FX-2a: 2 x 100.00, real fee 2.00, label 7.00, live COGS 2 x 20 -> 200 - 2 - 7 - 40 = 151.00.
+        expect(J3(b3Rows('FX-2a', '#B3-2', REAL_TX(2))).orders[0].cents)
+            .toEqual({ charges: 20000, refunds: 0, taxPassthrough: 0, gross: 20000, fees: -200, postage: -700, cogs: -4000, net: 15100, residual: 0 });
+    });
+
+    test('TAX_PASSTHROUGH: exact stored refunded tax -> Exact; refund with no stored value -> Estimated; no refund -> Pass-through', () => {
+        // FX-7: tax 6.00, concession 30.00, captured 114.00. Exact 1.00 -> tax owed 6.00 - 1.00 = 5.00.
+        const exact = J3(b3Rows('FX-7', '#B3-TX', [{ refunded_tax: 1 }]));
+        const xo = exact.orders[0];
+        expect(xo.taxRefundBasis).toBe('Exact');
+        expect(xo.cents).toEqual({ charges: 11400, refunds: -3000, taxPassthrough: -500, gross: 7900, fees: -361, postage: -600, cogs: -2000, net: 4939, residual: 0 });
+        expect(entryOf(exact, xo, 'TAX_PASSTHROUGH')).toEqual([{ orderIdx: xo.idx, lineIdx: -1, bucket: 'TAX_PASSTHROUGH', cents: -500, basis: 'Exact', note: B3_NOTE.taxExact }]);
+        // Pro rata: 30 x 6 / 114 = 1.578947... -> 1.58 -> tax owed 6.00 - 1.58 = 4.42 (the plan 9.2 value, unchanged).
+        const est = J3(b3Rows('FX-7', '#B3-TE'));
+        const eo = est.orders[0];
+        expect(eo.taxRefundBasis).toBe('Estimated');
+        expect(eo.cents).toEqual({ charges: 11400, refunds: -3000, taxPassthrough: -442, gross: 7958, fees: -361, postage: -600, cogs: -2000, net: 4997, residual: 0 });
+        expect(entryOf(est, eo, 'TAX_PASSTHROUGH')[0]).toMatchObject({ cents: -442, basis: 'Estimated', note: B3_NOTE.taxEstimated });
+        // No refund: the plain pass-through line, unchanged.
+        const pass = J3(b3Rows('FX-1', '#B3-TP'));
+        const po = pass.orders[0];
+        expect(po.taxRefundBasis).toBe('None');
+        expect(entryOf(pass, po, 'TAX_PASSTHROUGH')[0]).toMatchObject({ cents: -500, basis: 'Pass-through', note: '' });
+    });
+
+    test('identities hold for every Batch 3 fixture: entries add up to the engine net, residual $0.00', () => {
+        const sets = [
+            b3Rows('FX-1', '#B3-I1', REAL_TX(2.75)), b3Rows('FX-1', '#B3-I2', REPORT(2.75)),
+            b3Rows('FX-3', '#B3-I3', [{ fee_source: 'shopify_balance_tx', transaction_fees: 2.1 }]),
+            b3Rows('FX-1', '#B3-I4', [{ fee_source: 'shopify_balance_tx', transaction_fees: 0 }]),
+            b3Rows('FX-1', '#B3-I5', REAL_TX(20)), b3Rows('FX-1', '#B3-I6', REAL_TX(-1)), b3Rows('FX-1', '#B3-I7', REAL_TX('abc')),
+            b3Rows('FX-3', '#B3-I8', [{ fee_source: 'shopify_order_tx', transaction_fees: 2 }, { fee_source: 'shopify_balance_tx', transaction_fees: 2.5 }]),
+            b3Rows('FX-1', '#B3-I9', [{ fee_source: 'SHOPIFY_ORDER_TX', transaction_fees: 2.75 }]),
+            b3Rows('FX-9', '#B3-IA', REAL_TX(1.5)), b3Rows('FX-2a', '#B3-IB', REAL_TX(2)),
+            b3Rows('FX-7', '#B3-IC', [{ refunded_tax: 1 }]), b3Rows('FX-7', '#B3-ID')
+        ];
+        sets.forEach((rows) => {
+            const processed = processRows(rows);
+            const j = PF.buildProfitJournal(processed);
+            const o = j.orders[0];
+            expect(sumEntries(j, 0)).toBe(engineNetCents(processed));
+            expect(o.cents.residual).toBe(0);
+            expect(o.cents.gross).toBe(o.cents.charges + o.cents.refunds + o.cents.taxPassthrough);
+            expect(o.cents.net).toBe(o.cents.gross + o.cents.fees + o.cents.postage + o.cents.cogs);
+            expect(o.cents.fees).toBe(bucketSum(j, 0, 'PROCESSING_FEES'));
+            expect(['Actual', 'Channel report', 'Estimated', 'None']).toContain(o.basis.fees);
+            expect(['', 'invalid', 'negative', 'conflict', 'over-cap']).toContain(o.feeRejected);
+            expect(['Exact', 'Estimated', 'None']).toContain(o.taxRefundBasis);
+        });
+    });
+
+    test('CSV fee_basis carries Actual / Channel report / Estimated / None; the header is unchanged', () => {
+        const j = J3([
+            ...b3Rows('FX-1', '#B3-C1', REAL_TX(2.75)), ...b3Rows('FX-1', '#B3-C2', REPORT(2.75)),
+            ...b3Rows('FX-1', '#B3-C3'), ...b3Rows('FX-11', '#B3-C4')
+        ]);
+        const lines = PF.buildCsv(j, null).split('\r\n');
+        expect(lines[0]).toBe(PF.CSV_HEADER.map(PF.csvCell).join(','));
+        expect([...PF.CSV_HEADER]).toEqual(['order_id', 'date', 'channel', 'types', 'units_kept', 'charges', 'refunds', 'tax_passthrough', 'gross_ex_tax', 'fees', 'fee_basis', 'postage', 'postage_basis', 'cogs', 'cogs_basis', 'net', 'residual', 'flags', 'postage_source']);
+        const col = PF.CSV_HEADER.indexOf('fee_basis');
+        const basisOf = (id) => lines.find((l) => l.startsWith('"' + id + '"')).split(',')[col];
+        expect(basisOf('#B3-C1')).toBe('"Actual"');
+        expect(basisOf('#B3-C2')).toBe('"Channel report"');
+        expect(basisOf('#B3-C3')).toBe('"Estimated"');
+        expect(basisOf('#B3-C4')).toBe('"None"');
+    });
+
+    test('X-Ray badges: data-pf-basis actual / report / estimated on the fee line; Exact on the tax line; no fee line for a $0 real fee', () => {
+        jest.useFakeTimers();
+        window.localStorage.clear();
+        window.processedSalesDB = processRows([
+            ...b3Rows('FX-1', '#B3-XA', REAL_TX(2.75)), ...b3Rows('FX-1', '#B3-XR', REPORT(2.75)), ...b3Rows('FX-1', '#B3-XE'),
+            ...b3Rows('FX-1', '#B3-XZ', [{ fee_source: 'shopify_balance_tx', transaction_fees: 0 }]),
+            ...b3Rows('FX-7', '#B3-XT', [{ refunded_tax: 1 }]), ...b3Rows('FX-7', '#B3-XU')
+        ]);
+        window.openProfitForensicz({ lens: 'net', trigger: document.body });
+        const dlg = document.getElementById('profitForensiczModal');
+        const openOrder = (id) => {
+            const rowEl = Array.from(dlg.querySelectorAll('tbody[data-pf-ref="rows"] tr.pf-row')).find((r) => r.querySelector('th').textContent === id);
+            expect(rowEl).toBeDefined();
+            window.click_pfOpenXray(rowEl);
+            expect(dlg.querySelector('[data-pf-ref="xr-id"]').textContent).toBe(id);
+            return Array.from(dlg.querySelectorAll('[data-pf-ref="xr-entries"] li'));
+        };
+        const lineFor = (lis, label) => lis.filter((li) => li.querySelector('.label').textContent === label);
+        try {
+            [['#B3-XA', 'Actual', 'actual', B3_NOTE.actual], ['#B3-XR', 'Channel report', 'report', B3_NOTE.report], ['#B3-XE', 'Estimated', 'estimated', B3_NOTE.estimate]]
+                .forEach(([id, text, attr, note]) => {
+                    const fee = lineFor(openOrder(id), 'Processing fees');
+                    expect(fee).toHaveLength(1);
+                    const badge = fee[0].querySelector('.pf-badge');
+                    expect(badge).not.toBeNull();
+                    expect(badge.textContent).toBe(text);
+                    expect(badge.getAttribute('data-pf-basis')).toBe(attr);
+                    expect(fee[0].title).toBe(note);
+                });
+            expect(lineFor(openOrder('#B3-XZ'), 'Processing fees')).toHaveLength(0);
+            const exactTax = lineFor(openOrder('#B3-XT'), 'Sales tax owed (pass-through)');
+            expect(exactTax).toHaveLength(1);
+            expect(exactTax[0].querySelector('.pf-badge').textContent).toBe('Exact');
+            expect(exactTax[0].querySelector('.pf-badge').getAttribute('data-pf-basis')).toBe('actual');
+            expect(exactTax[0].title).toBe(B3_NOTE.taxExact);
+            const estTax = lineFor(openOrder('#B3-XU'), 'Sales tax owed (pass-through)');
+            expect(estTax[0].querySelector('.pf-badge').textContent).toBe('Estimated');
+            expect(estTax[0].querySelector('.pf-badge').getAttribute('data-pf-basis')).toBe('estimated');
+            expect(estTax[0].title).toBe(B3_NOTE.taxEstimated);
+            // No badge anywhere carries an unmapped basis.
+            dlg.querySelectorAll('.pf-badge').forEach((b) => expect(b.getAttribute('data-pf-basis')).not.toBe('none'));
+        } finally {
+            dlg.close();
+            jest.useRealTimers();
+        }
+    });
+
+    test('static: BASIS_ATTR maps the three new values (None stays unmapped); index.html styles the actual and report badges', () => {
+        const start = MODULE_SRC.indexOf('const BASIS_ATTR = Object.freeze({');
+        expect(start).toBeGreaterThan(-1);
+        const block = MODULE_SRC.slice(start, MODULE_SRC.indexOf('});', start));
+        expect(block).toMatch(/'Actual'\s*:\s*'actual'/);
+        expect(block).toMatch(/'Channel report'\s*:\s*'report'/);
+        expect(block).toMatch(/'Exact'\s*:\s*'actual'/);
+        expect(block).not.toMatch(/'None'\s*:/);
+        // Existing mappings stay.
+        expect(block).toMatch(/'Estimated'\s*:\s*'estimated'/);
+        expect(block).toMatch(/'Pass-through'\s*:\s*'passthrough'/);
+        expect(INDEX_HTML).toContain('.pf-badge[data-pf-basis="actual"]');
+        expect(INDEX_HTML).toContain('.pf-badge[data-pf-basis="report"]');
+    });
+
+    test('static: the journal never infers the fee basis or the feesest flag from the fee amount', () => {
+        const code = MODULE_SRC.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+        expect(code).not.toMatch(/order\.basis\.fees\s*=\s*fee\s*!==\s*0/);
+        expect(code).not.toMatch(/if \(fee !== 0\) order\.flags\.push\('feesest'\)/);
+        expect(code).not.toMatch(/order\.basis\.fees === 'None' && order\.basis\.postage/);
+        expect(code).not.toMatch(/push\(-1, 'PROCESSING_FEES', fees, 'Estimated'/);
+        expect(code).toMatch(/\.feeBasis\b/);
+        expect(code).toMatch(/\.taxRefundBasis\b/);
+    });
+});

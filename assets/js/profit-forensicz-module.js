@@ -76,6 +76,10 @@
         none: '',
         carrier: 'Charged once per order',
         estimate: 'Estimated from the gateway rate card',
+        actual: 'Real fee from the Shopify payment record',
+        report: 'Real fee from the channel report',
+        taxExact: 'Refunded tax from the Shopify refund record',
+        taxEstimated: 'Refunded tax estimated pro rata from the order total',
         recorded: 'Label cost on file',
         missing: 'Shipped, but no label cost recorded',
         snapshot: 'Cost frozen at sale',
@@ -139,8 +143,16 @@
     const BASIS_ATTR = Object.freeze({
         'Snapshot': 'snapshot', 'Live fallback': 'fallback', 'Mixed': 'fallback', 'Estimated': 'estimated',
         'Recorded': 'recorded', 'Missing': 'missing', 'Engine': 'engine', 'Pass-through': 'passthrough',
-        'Refund record': 'refund'
+        'Refund record': 'refund', 'Actual': 'actual', 'Channel report': 'report', 'Exact': 'actual'
     });
+    /**
+     * Fee and refunded-tax basis read from the engine's carrier row (fixed engine values only; any other
+     * value falls back to a safe default). The rejected-fee reason maps to fixed text; no stored source
+     * string is ever kept on the order or shown.
+     */
+    const FEE_BASIS_SET = new Set(['Actual', 'Channel report', 'Estimated', 'None']);
+    const FEE_REJECT_TEXT = Object.freeze({ invalid: 'not a number', negative: 'below zero', conflict: 'rows disagree', 'over-cap': 'above the fee cap' });
+    const TAX_BASIS_SET = new Set(['Exact', 'Estimated', 'None']);
 
     const FLAG_INFO = Object.freeze({
         lost: { title: 'Lost money', sev: 'critical', icon: '!' },
@@ -351,7 +363,7 @@
             idx: idx, orderId: orderId, date: '', dateKey: 0, month: '', channel: 'web',
             typeKeys: [], lineCount: rows.length, unitsKept: 0,
             cents: emptyCents(), engineNetCents: 0,
-            basis: { fees: 'None', postage: 'None', cogs: 'None' }, postageSource: '',
+            basis: { fees: 'None', postage: 'None', cogs: 'None' }, postageSource: '', feeRejected: '', taxRefundBasis: 'None',
             flags: [], lines: [], searchBlob: '',
             taxCollectedCents: 0, cogsSnapshotCents: 0, cogsFallbackCents: 0, actualInputs: false, refundCount: 0,
             // Phase 2 (additive; journal version stays 1). Group keys and filter blobs, computed once here.
@@ -433,7 +445,14 @@
         order.refundCount = concession !== 0 ? 1 : 0;
 
         const noLabel = anyRevenueRow && anyFulfilled && postage === 0 && anyMissingPostage;
-        order.basis.fees = fee !== 0 ? 'Estimated' : 'None';
+        // Fee basis comes from the engine (carrier row). Fail-safe: a missing or unknown value, or 'None'
+        // beside a non-zero fee, reads Estimated when there is a fee and None when there is not.
+        const cep = (carrierRow && carrierRow.engineParts) || EMPTY_PARTS;
+        const fb = cep.feeBasis;
+        const fbKnown = typeof fb === 'string' && FEE_BASIS_SET.has(fb) && !(fb === 'None' && fee !== 0);
+        order.basis.fees = fbKnown ? fb : (fee !== 0 ? 'Estimated' : 'None');
+        order.feeRejected = (typeof cep.feeRejected === 'string' && Object.prototype.hasOwnProperty.call(FEE_REJECT_TEXT, cep.feeRejected)) ? cep.feeRejected : '';
+        order.taxRefundBasis = (typeof cep.taxRefundBasis === 'string' && TAX_BASIS_SET.has(cep.taxRefundBasis)) ? cep.taxRefundBasis : 'None';
         order.basis.postage = postage !== 0 ? 'Recorded' : (noLabel ? 'Missing' : 'None');
         order.basis.cogs = cogsBases.size === 0 ? 'None' : (cogsBases.size === 1 ? Array.from(cogsBases)[0] : 'Mixed');
         // Order-level postage source (allowlisted key only): the source of the rows that carry postage,
@@ -480,8 +499,9 @@
         if (storedAll && Math.abs(order.driftCents) > DRIFT_TOLERANCE_CENTS) order.flags.push('drift');
         if (carrierRow !== null && carrierRow.isCostOnlyItem === true && tax !== 0) order.flags.push('taxcostonly');
         if (order.basis.cogs === 'Live fallback' || order.basis.cogs === 'Mixed') order.flags.push('cogsfallback');
-        if (fee !== 0) order.flags.push('feesest');
-        order.actualInputs = order.basis.fees === 'None' && order.basis.postage !== 'Missing' && order.basis.cogs !== 'Live fallback' && order.basis.cogs !== 'Mixed';
+        if (order.basis.fees === 'Estimated') order.flags.push('feesest');
+        // A real fee or no fee is recorded data; only an estimated fee keeps the order out of "Actual inputs".
+        order.actualInputs = order.basis.fees !== 'Estimated' && order.basis.postage !== 'Missing' && order.basis.cogs !== 'Live fallback' && order.basis.cogs !== 'Mixed';
 
         // Entries, in a fixed order so the journal is identical for any input permutation.
         const push = function (lineIdx, bucket, cents, basis, note) {
@@ -495,8 +515,15 @@
         if (tax !== 0) push(-1, 'TAX_COLLECTED', tax, 'Engine', NOTES.carrier);
         if (credit !== 0) push(-1, 'EXCHANGE_CREDIT', credit, 'Engine', NOTES.none);
         if (refunds !== 0) push(-1, 'REFUNDS', refunds, 'Refund record', NOTES.none);
-        if (taxPass !== 0) push(-1, 'TAX_PASSTHROUGH', taxPass, 'Pass-through', NOTES.none);
-        if (fees !== 0) push(-1, 'PROCESSING_FEES', fees, 'Estimated', NOTES.estimate);
+        // Labels only: the amounts above are unchanged, so every identity still holds.
+        const taxBasis = (concession !== 0 && order.taxRefundBasis !== 'None') ? order.taxRefundBasis : 'Pass-through';
+        const taxNote = taxBasis === 'Exact' ? NOTES.taxExact : (taxBasis === 'Estimated' ? NOTES.taxEstimated : NOTES.none);
+        if (taxPass !== 0) push(-1, 'TAX_PASSTHROUGH', taxPass, taxBasis, taxNote);
+        let feeNote = NOTES.estimate;
+        if (order.basis.fees === 'Actual') feeNote = NOTES.actual;
+        else if (order.basis.fees === 'Channel report') feeNote = NOTES.report;
+        else if (order.feeRejected !== '') feeNote = NOTES.estimate + ' · Stored fee not used (' + FEE_REJECT_TEXT[order.feeRejected] + ')';
+        if (fees !== 0) push(-1, 'PROCESSING_FEES', fees, order.basis.fees, feeNote);
         lineEntries.forEach(function (e) {
             if (e.post !== 0) push(e.lineIdx, 'LABEL_POSTAGE', 0 - e.post, 'Recorded', NOTES.recorded + ' · ' + postageSourceText(e.postSourceKey));
         });
