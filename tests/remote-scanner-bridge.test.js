@@ -773,6 +773,75 @@ describe('cycle-count history list shows stored text as text', () => {
     });
 });
 
+describe('phone camera start failure shows the real reason and can retry', () => {
+    let savedSecure;
+    beforeEach(() => { savedSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext'); });
+    afterEach(() => {
+        if (savedSecure) Object.defineProperty(window, 'isSecureContext', savedSecure);
+        else delete window.isSecureContext;
+        delete navigator.mediaDevices;
+    });
+
+    function setSecure(secure) {
+        Object.defineProperty(window, 'isSecureContext', { value: secure, configurable: true });
+        if (secure) Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: () => {} }, configurable: true });
+        else delete navigator.mediaDevices;
+    }
+
+    async function linkWithCamera(startImpl) {
+        const starts = [];
+        const page = loadScannerPage('#' + PAGE_ID, NONCE_1);
+        window.Html5Qrcode = function () {
+            const cam = { start: jest.fn(() => startImpl(starts.length)), stop: jest.fn(), clear: jest.fn() };
+            starts.push(cam);
+            return cam;
+        };
+        page.ch.emit('PAIRING_ACK', { deviceNonce: NONCE_1 });
+        await flush();
+        return { page, starts };
+    }
+
+    test.each([
+        ['NotAllowedError', 'Camera Blocked'],
+        ['NotReadableError', 'Camera In Use'],
+        ['NotFoundError', 'No Rear Camera Found'],
+        ['WeirdError', 'Camera Could Not Start']
+    ])('a secure page with a %s shows "%s", not the insecure-page message', async (name, title) => {
+        setSecure(true);
+        const err = new Error('x'); err.name = name;
+        await linkWithCamera(() => Promise.reject(err));
+        expect($('statusText').innerText).toBe(title);
+        expect($('statusText').innerText).not.toBe('Insecure Context (HTTP)');
+    });
+
+    test('the library\'s text error is read for its reason', async () => {
+        setSecure(true);
+        await linkWithCamera(() => Promise.reject('Error getting userMedia, error = NotAllowedError: Permission denied'));
+        expect($('statusText').innerText).toBe('Camera Blocked');
+    });
+
+    test('only a page the browser treats as not secure shows the insecure-page message', async () => {
+        setSecure(false);
+        await linkWithCamera(() => Promise.reject(new Error('Camera streaming not supported by the browser.')));
+        expect($('statusText').innerText).toBe('Insecure Context (HTTP)');
+    });
+
+    test('after a failed start, tapping a preview tab tries the camera again', async () => {
+        setSecure(true);
+        const busy = new Error('busy'); busy.name = 'NotReadableError';
+        const { starts } = await linkWithCamera((n) => (n === 1 ? Promise.reject(busy) : Promise.resolve()));
+        expect(starts).toHaveLength(1);
+        $('routePhone').click();
+        await flush();
+        expect(starts).toHaveLength(2);
+        expect($('statusText').innerText).not.toBe('Camera In Use');
+        // once the camera runs, tapping a tab does not start a second one
+        $('routeBoth').click();
+        await flush();
+        expect(starts).toHaveLength(2);
+    });
+});
+
 /** Mirrors the client library, which replaces `config` on the options object it is given (throws on a frozen object). */
 function rewriteLikeLibrary(opts) {
     if (opts && !Reflect.set(opts, 'config', Object.assign({}, opts.config))) {
