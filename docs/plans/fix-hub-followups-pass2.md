@@ -159,15 +159,15 @@ Your "proceed" approves all of these (one approval, never asked twice):
 
 ## Out-of-scope findings
 Single leftovers list for this plan (every item passes the threshold or is listed as below threshold). Format: `<item> [Files: ...] -> <tag>`.
-- Hardening item A (details in private notes) -> 📌 Tracked in fix/hub-followups
-- Hardening item B (details in private notes) -> 📌 Tracked in fix/hub-followups
-- Hardening item C (details in private notes) -> 📥 Logged to fix/hub-followups
+- Hardening item A (details in private notes) -> 📌 Tracked in fix/hub-followups-2
+- Hardening item B (details in private notes) -> 📌 Tracked in fix/hub-followups-2
+- Hardening item C (details in private notes) -> 📌 Tracked in fix/hub-followups-2
 - Several minor items below threshold (details in private notes) -> 🚫 No task: below threshold
 
 ## Follow-ups
-- The Hub could not open a link in the browser walkthrough because the channel option object was shared and locked; each channel call now gets a fresh copy, with tests that mimic the client library -> ✅ Fixed (Batch 2 commit)
-- Hardening items A and B above -> 📌 Tracked in fix/hub-followups
-- Hardening item C above -> 📥 Logged to fix/hub-followups
+- The Hub could not open a link in the browser walkthrough because the channel option object was shared and locked; each channel call now gets a fresh copy, with tests that mimic the client library -> ✅ Fixed (85f888d)
+- Hardening items A and B above -> 📌 Tracked in fix/hub-followups-2
+- Hardening item C above -> 📌 Tracked in fix/hub-followups-2
 - Several minor items below threshold from the scout, builders and test-guide writer (details in private notes) -> 🚫 No task: below threshold
 - A Hub tab closed without Close leaves its link until the next registration clears links older than 24 hours (the link already stops working after 4 h 10 min) -> 🚫 No task: by design
 - A first connect that times out on a slow phone network shows the secure-link message; the user rescans -> 🚫 No task: by design
@@ -188,9 +188,9 @@ Single leftovers list for this plan (every item passes the threshold or is liste
 8. **Announcement.** "Batch 2 of 2". **Default: yes.**
 
 ## Roadmap
-- **Batch 2 of 2 (this plan):** the link-pairing hardening item.
-- After the batch: `/ship-it`, then `/release`; the Master Reference gets the schema and pairing-contract notes in a `chore(ledger)` commit.
-- Out-of-scope items above stay as follow-up tokens on the open task.
+- **Batch 2 of 2 (this plan):** the link-pairing hardening item. -> ✅ Fixed (85f888d)
+- After the batch: `/ship-it`, then `/release`; the Master Reference gets the schema and pairing-contract notes in a `chore(ledger)` commit. -> 🚫 No task: by design
+- Out-of-scope items above moved as follow-up tokens to the new task -> 📌 Tracked in fix/hub-followups-2
 
 ## Type (kits)
 `[Type: security]` (security kit), `[Type: backend]` (backend kit), with a small `[Type: ui]` part (error-state text only).

@@ -249,9 +249,9 @@ Every leftover from the research, build, validation and walkthrough of Batch 1, 
 7. **Announcement.** "Batch 1 of 2" now, "Batch 2 of 2" with its own plan. **Default: yes.**
 
 ## Roadmap
-- **Batch 1 of 2 (this plan, now):** items 1 and 2.
-- **Batch 2 of 2:** one further hardening item; its own plan and approval come when the batch starts.
-- After both batches: `/ship-it`, then `/release`; the Master Reference gets the merge rule and (once fixed) the neutral security notes in `chore(ledger)` commits.
+- **Batch 1 of 2 (this plan, now):** items 1 and 2. -> ✅ Fixed (c2fa1ed)
+- **Batch 2 of 2:** one further hardening item; its own plan and approval come when the batch starts. -> ✅ Fixed (85f888d)
+- After both batches: `/ship-it`, then `/release`; the Master Reference gets the merge rule and (once fixed) the neutral security notes in `chore(ledger)` commits. -> 🚫 No task: by design
 
 ## Type (kits)
 `[Type: bug]` (bug kit), `[Type: security]` (security kit); Batch 2: its own plan sets the kit.
