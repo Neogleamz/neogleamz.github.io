@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.1] - 2026-12-27
+
+### ✨ Features & Bug Fixes
+- `fix/refund-amount-sync` : **Refund Amount Sync** — Done. Order #1063's $11.97 shipping refund was missing from the sales ledger (an old webhook rule, fixed on 2026-12-23, only recorded refunds on fully returned items); the row was repaired and its stored profit refreshed ($118.98 → $107.01; hub net $4,008.00). The webhook's refund rule is now covered by tests so it cannot silently regress (webhook v59, same behaviour). Merged in `06e3e15`.
+
 ## [1.7.0] - 2026-12-27
 
 ### ✨ Features & Bug Fixes
