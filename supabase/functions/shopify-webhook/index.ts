@@ -407,6 +407,39 @@ function refundedTaxForRow(orderTax: any, rowRefundedAmount: any) {
 }
 // --- FEE TAX DECISIONS (END) ---
 
+// --- REFUNDED AMOUNT DECISION (BEGIN) ---
+// tests/webhook-refunded-amount.test.js extracts and evaluates this exact block, so keep it
+// self-contained: no outer variables, no async code, and only `: string` / `: number` / `: any`
+// annotations, with no return types or generics.
+// Plan: docs/plans/fix-refund-amount-sync.md.
+//
+// The order's refunded amount is Shopify's total_refunded; when that is empty or 0 it is the sum of
+// the successful refund transactions. It is stored on every fully returned row AND on the order's
+// first active row, so a refund with no returned line (shipping-only or amount-only) is recorded too.
+
+/** The order's total refunded amount in dollars (a plain float sum, unchanged from the handler). */
+function orderRefundedTotal(totalRefunded: any, refunds: any) {
+    let orderTotalRefunded = parseFloat(totalRefunded) || 0;
+    if (orderTotalRefunded === 0 && refunds && refunds.length > 0) {
+        refunds.forEach((r: any) => {
+            if (r.transactions) {
+                r.transactions.forEach((t: any) => {
+                    if (t.kind === 'refund' && t.status === 'success') {
+                        orderTotalRefunded += parseFloat(t.amount || 0);
+                    }
+                });
+            }
+        });
+    }
+    return orderTotalRefunded;
+}
+
+/** What one row stores: the order total on a fully returned row or the first active row, else 0. */
+function rowRefundedAmountFor(orderTotal: number, isReturned: any, isFirstActiveRow: any) {
+    return (isReturned || isFirstActiveRow) ? orderTotal : 0;
+}
+// --- REFUNDED AMOUNT DECISION (END) ---
+
 serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
   if (req.method === 'OPTIONS') {
@@ -913,19 +946,9 @@ serve(async (req: Request) => {
           // so amount-only partial refunds (no returned line) are recorded too. It is NOT deducted from the
           // stored net_profit here; the client forensic engine applies the concession once per order
           // (it takes the max across rows, so the duplicate on the capture row cannot double count).
-          let orderTotalRefunded = parseFloat(order.total_refunded) || 0;
-          if (orderTotalRefunded === 0 && order.refunds && order.refunds.length > 0) {
-              order.refunds.forEach((r: any) => {
-                  if (r.transactions) {
-                      r.transactions.forEach((t: any) => {
-                          if (t.kind === 'refund' && t.status === 'success') {
-                              orderTotalRefunded += parseFloat(t.amount || 0);
-                          }
-                      });
-                  }
-              });
-          }
-          const rowRefundedAmount = (isReturned || isFirstActiveRow) ? orderTotalRefunded : 0;
+          // The rule lives in the REFUNDED AMOUNT DECISION block (tests/webhook-refunded-amount.test.js).
+          const orderTotalRefunded = orderRefundedTotal(order.total_refunded, order.refunds);
+          const rowRefundedAmount = rowRefundedAmountFor(orderTotalRefunded, isReturned, isFirstActiveRow);
           const rowRefundedTax = refundedTaxForRow(orderRefundedTax, rowRefundedAmount);
           
           // Deduce Transaction Type Native Match
