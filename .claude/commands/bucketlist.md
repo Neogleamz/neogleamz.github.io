@@ -86,6 +86,7 @@ Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`
 - **Failure → stop.** Say in plain words what failed and offer them as a clickable question: "Fix it now (Recommended)" / "Accept it and continue". Fix in-scope failures and re-run. An accepted failure goes on the Follow-ups list.
 
 ## 6a. Database changes (HYBRID — only if step 4 listed SQL)
+0. **Backup first when the plan asks for one.** FULL SQL BACKUP needs the local engine and Docker Desktop. Check them before asking the owner to click: `docker info` answers and port 4000 answers. If either is down, offer as a clickable choice to start them yourself: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"` and `node tools/local-engine.js` as a background command. Then give the owner only CONNECT ENGINE → FULL SQL BACKUP. Confirm the two files in `supabase/dumps/` are not empty. Stop the engine at `/wind-down` only if this session started it (leave one that was already running, and never stop Docker Desktop). A batch that adds a table must keep the client's backup list tolerant of the table not existing yet (2026-12-26: the owner hit two failed backups and an engine that was not running).
 1. Write `supabase/migrations/<YYYYMMDDHHMMSS>_<name>.sql` (additive, safe for the old code; new tables get RLS enabled).
 2. Apply: `npx supabase db query --linked -f supabase/migrations/<file>.sql`.
 3. Columns added → `npx supabase db query --linked "NOTIFY pgrst, 'reload schema';"`.
