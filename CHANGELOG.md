@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.2] - 2026-12-27
+
+### ✨ Features & Bug Fixes
+- `chore/pending-db-item` : **Pending Database Item** — Done. In MAKERZ → RECIPEZ, deleting a recipe that has sales history is now refused with "This recipe has sales history and can't be deleted." The window stays open and the recipe and its sales records are kept (before, the delete also removed the linked sales ledger rows). Recipes with no sales still delete as before. Create Recipe and the part-list saves after a delete now report a failure instead of looking successful. Merged in `bfa91d5`.
+
 ## [1.7.1] - 2026-12-27
 
 ### ✨ Features & Bug Fixes
