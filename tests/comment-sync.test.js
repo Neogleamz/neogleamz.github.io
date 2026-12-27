@@ -291,6 +291,17 @@ describe("Comment Sync and Task Engine Integration", () => {
         document.body.appendChild(runSuccessInput);
         document.body.appendChild(runScrapInput);
 
+        // The yield is recorded through the "Complete Bed Run" modal, opened for this job
+        const runPartName = document.createElement('input');
+        runPartName.id = 'layerzRunPartName';
+        const runModal = document.createElement('div');
+        runModal.id = 'layerzRunCompleteModal';
+        document.body.appendChild(runPartName);
+        document.body.appendChild(runModal);
+        window.openLayerzRunCompleteModal();
+        runSuccessInput.value = '8';
+        runScrapInput.value = '2';
+
         await window.submitLayerzRun();
 
         // Should log to both print task and parent WO task

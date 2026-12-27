@@ -810,6 +810,157 @@ describe('channel lifecycle (mock client)', () => {
         });
     });
 
+    // ------------------------------------------------------------ selected print job: live-update merge
+    describe('print_queue UPDATE merges into the selected job', () => {
+        let cb;
+        const job = (id, wip, extra = {}) => ({ id, status: 'Queued', qty: 1, wo_id: 'WO-1', wip_state: wip, ...extra });
+        beforeEach(async () => {
+            await boot();
+            window.renderPrintQueue = jest.fn();
+            window.reconcilePrintSelection = jest.fn();
+            window.renderActivePrintJob = jest.fn();
+            window.refreshPrintQueue = jest.fn();
+            cb = latest().handlers[0].cb;
+        });
+        afterEach(() => {
+            if (window.neoPrintPending) { window.neoPrintPending.clear('p1'); window.neoPrintPending.clear('p2'); }
+            ['printQueueDB', 'currentPrintJob', 'renderPrintQueue', 'reconcilePrintSelection', 'renderActivePrintJob',
+                'refreshPrintQueue', 'uuidToNameMap', 'sysLog'].forEach(k => { delete window[k]; });
+        });
+
+        test('the selected job stays one object with its list entry and gains the other session\'s key and status', () => {
+            const selected = job('p1', { k1: true });
+            const block = selected.wip_state;
+            window.printQueueDB = [job('p0', {}), selected];
+            window.currentPrintJob = selected;
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', { k1: true, k9: 'theirs' }, { status: 'Printing' }), old: {} });
+            expect(window.printQueueDB[1]).toBe(selected);
+            expect(window.currentPrintJob).toBe(selected);
+            expect(selected.wip_state).toBe(block);
+            expect(selected.wip_state).toEqual({ k1: true, k9: 'theirs' });
+            expect(selected.status).toBe('Printing');
+        });
+
+        test('a detached selected copy (same id, different object) is merged and put back in the list', () => {
+            const selected = job('p1', { k1: true });
+            const inList = job('p1', { k1: true });
+            window.printQueueDB = [inList];
+            window.currentPrintJob = selected;
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', { k1: true, k9: 1 }), old: {} });
+            expect(window.printQueueDB[0]).toBe(selected);
+            expect(selected.wip_state).toEqual({ k1: true, k9: 1 });
+        });
+
+        test('an UPDATE for a different job replaces that list entry only and leaves the selected object alone', () => {
+            const selected = job('p1', { k1: true });
+            const other = job('p2', { a: 1 });
+            window.printQueueDB = [selected, other];
+            window.currentPrintJob = selected;
+            const incoming = job('p2', { a: 2 }, { status: 'Completed' });
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: incoming, old: {} });
+            expect(window.printQueueDB[1]).toBe(incoming);
+            expect(window.printQueueDB[0]).toBe(selected);
+            expect(selected.wip_state).toEqual({ k1: true });
+            expect(selected.status).toBe('Queued');
+        });
+
+        test('nothing selected: the list entry is replaced as before and nothing throws', () => {
+            window.printQueueDB = [job('p1', {})];
+            window.currentPrintJob = null;
+            const incoming = job('p1', { a: 1 });
+            expect(() => cb({ table: 'print_queue', eventType: 'UPDATE', new: incoming, old: {} })).not.toThrow();
+            expect(window.printQueueDB[0]).toBe(incoming);
+            delete window.currentPrintJob;
+            const again = job('p1', { a: 2 });
+            expect(() => cb({ table: 'print_queue', eventType: 'UPDATE', new: again, old: {} })).not.toThrow();
+            expect(window.printQueueDB[0]).toBe(again);
+        });
+
+        test('an UPDATE for a job that is not in the list changes nothing', () => {
+            window.printQueueDB = [job('p1', {})];
+            window.currentPrintJob = window.printQueueDB[0];
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('zzz', {}), old: {} });
+            expect(window.printQueueDB).toHaveLength(1);
+            expect(window.printQueueDB[0].id).toBe('p1');
+        });
+
+        test('INSERT appends once and keeps the selection; DELETE splices and clears the job\'s pending notes', async () => {
+            const selected = job('p1', {});
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            cb({ table: 'print_queue', eventType: 'INSERT', new: job('p2', {}), old: {} });
+            cb({ table: 'print_queue', eventType: 'INSERT', new: job('p2', {}), old: {} });
+            expect(window.printQueueDB.map(r => r.id)).toEqual(['p2', 'p1']);
+            expect(window.currentPrintJob).toBe(selected);
+            window.neoPrintPending.mark('p1', { wip: { k1: true } }, Date.now());
+            cb({ table: 'print_queue', eventType: 'DELETE', new: {}, old: { id: 'p1' } });
+            expect(window.printQueueDB.map(r => r.id)).toEqual(['p2']);
+            expect(window.neoPrintPending.entries('p1')).toEqual([]);
+            await settle(200);
+            expect(window.refreshPrintQueue).not.toHaveBeenCalled();
+            cb({ table: 'print_queue', eventType: 'DELETE', new: {}, old: { id: 'ghost' } });
+            await settle(200);
+            expect(window.refreshPrintQueue).toHaveBeenCalledTimes(1);
+        });
+
+        test('a pending local key survives an older echo; its own echo clears the note', () => {
+            const selected = job('p1', { k1: true });
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            window.neoPrintPending.mark('p1', { wip: { k1: true } }, Date.now());
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', { k9: 'theirs' }), old: {} });
+            expect(selected.wip_state).toEqual({ k9: 'theirs', k1: true });
+            expect(window.neoPrintPending.entries('p1')).toHaveLength(1);
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', { k9: 'theirs', k1: true }), old: {} });
+            expect(selected.wip_state).toEqual({ k9: 'theirs', k1: true });
+            expect(window.neoPrintPending.entries('p1')).toEqual([]);
+        });
+
+        test('a pending status survives an older echo on the selected job', () => {
+            const selected = job('p1', {}, { status: 'Printing' });
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            window.neoPrintPending.mark('p1', { fields: { status: 'Printing' } }, Date.now());
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', {}, { status: 'Queued' }), old: {} });
+            expect(selected.status).toBe('Printing');
+        });
+
+        test('the part name lookup still lands on the merged job (RECIPE prefix removed, fallback kept)', () => {
+            window.uuidToNameMap = { 'uuid-1': 'RECIPE:::Wheel Core' };
+            const selected = job('p1', {});
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', {}, { part_item_uuid: 'uuid-1' }), old: {} });
+            expect(selected.part_name).toBe('Wheel Core');
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', {}, { part_item_uuid: 'uuid-missing' }), old: {} });
+            expect(selected.part_name).toBe('Unknown Part');
+        });
+
+        test('queued renders: the list once, then the selection check, then the selected job panel', async () => {
+            const selected = job('p1', { k1: true });
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            cb({ table: 'print_queue', eventType: 'UPDATE', new: job('p1', { k1: true, k9: 1 }), old: {} });
+            await settle(60);
+            expect(window.renderPrintQueue).toHaveBeenCalledTimes(1);
+            expect(window.reconcilePrintSelection).toHaveBeenCalled();
+            expect(window.renderActivePrintJob).toHaveBeenCalledWith('p1');
+            expect(window.reconcilePrintSelection.mock.invocationCallOrder[0])
+                .toBeLessThan(window.renderActivePrintJob.mock.invocationCallOrder[0]);
+        });
+
+        test('the selection check runs even when the selected job was deleted by another session', async () => {
+            const selected = job('p1', {});
+            window.printQueueDB = [selected];
+            window.currentPrintJob = selected;
+            window.reconcilePrintSelection = jest.fn(() => { window.currentPrintJob = null; });
+            cb({ table: 'print_queue', eventType: 'DELETE', new: {}, old: { id: 'p1' } });
+            await settle(60);
+            expect(window.reconcilePrintSelection).toHaveBeenCalledTimes(1);
+            expect(window.renderActivePrintJob).not.toHaveBeenCalled();
+        });
+    });
+
     // ------------------------------------------------------------ item 2: task comments / activity cache keys
     describe('item 2: task_comments and task_activity use the comments / activity cache keys', () => {
         let cb;

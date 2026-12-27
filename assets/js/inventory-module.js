@@ -1435,16 +1435,40 @@ function ccApplyPhoneSliderValue(slider, raw) {
     return true;
 }
 
-/** The planning display the phone mirrors (PC_STOCK_UPDATE and PC_PLANNING_UPDATE). */
+/**
+ * The planning display the phone mirrors (PC_STOCK_UPDATE and PC_PLANNING_UPDATE). The alert is
+ * sent as a state name only ('reorder' or 'healthy'); the phone owns the badge text and colours.
+ */
 function ccBuildPlanningPayload() {
-    return {
+    const planning = {
         minTarget: document.getElementById('stockzAuditMinSlider')?.value || 0,
         leadTime: document.getElementById('stockzAuditLeadSlider')?.value || 0,
         velocityText: document.getElementById('stockzAuditVelocityPreview')?.innerText || '0.00 / day',
-        ropText: document.getElementById('stockzAuditROPValPreview')?.innerText || '0.00 units',
-        alertBadgeHtml: document.getElementById('stockzAuditAlertStatusBadge')?.outerHTML || ''
+        ropText: document.getElementById('stockzAuditROPValPreview')?.innerText || '0.00 units'
     };
+    const alertState = document.getElementById('stockzAuditAlertStatusBadge')?.dataset.alertState;
+    if (alertState === 'reorder' || alertState === 'healthy') planning.alertState = alertState;
+    return planning;
 }
+
+/** A stock number for the phone tiles: a finite number, otherwise 0. */
+function ccTileNumber(value) {
+    const num = parseFloat(value);
+    return Number.isFinite(num) ? num : 0;
+}
+
+/** A stored number for the phone history rows: a finite number, otherwise null. */
+function ccHistoryNumber(value) {
+    const num = parseFloat(value);
+    return Number.isFinite(num) ? num : null;
+}
+
+/** Stored text for the phone history rows: plain text cut to a fixed length. */
+function ccHistoryText(value, max) {
+    return String(value === null || value === undefined ? '' : value).slice(0, max);
+}
+
+const CC_HISTORY_MAX_ROWS = 100;
 
 function ccClearPairingTimer() {
     if (ccPairingTimer) {
@@ -2344,19 +2368,21 @@ window.selectStockzAuditItem = function(itemKey) {
             netStock: expectedStock,
             scrapped: scrapped,
             cost: avgCost || 0,
-            planning: ccBuildPlanningPayload(),
-            gridHtml: document.getElementById('stockzAuditBalancesGrid')?.innerHTML || ''
+            planning: ccBuildPlanningPayload()
         };
-        
+
         if (itemKey.startsWith('RECIPE:::')) {
             let b = parseFloat(i.produced_qty) || 0;
             let pb = parseFloat(i.prototype_produced_qty) || 0;
             let sold = parseFloat(i.sold_qty) || 0;
             let c_prod = parseFloat(i.production_consumed_qty) || 0;
+            let c_proto = parseFloat(i.prototype_consumed_qty) || 0;
             payloadToSend.purchased = b.toFixed(2).replace(/\.?0+$/,'');
             payloadToSend.proto = pb.toFixed(2).replace(/\.?0+$/,'');
             payloadToSend.prod = c_prod.toFixed(2).replace(/\.?0+$/,'');
             payloadToSend.cons = (sold + c_prod).toFixed(2).replace(/\.?0+$/,'');
+            // The phone builds its six tiles from these numbers (same order as the recipe grid above).
+            payloadToSend.tiles = [b, pb, sold + c_prod, c_proto, scrapped, expectedStock].map(ccTileNumber);
         } else {
             let c = safeCatalogCache[itemKey] || {totalQty:0};
             let c_proto = parseFloat(i.prototype_consumed_qty) || 0;
@@ -2365,6 +2391,8 @@ window.selectStockzAuditItem = function(itemKey) {
             payloadToSend.proto = c_proto.toFixed(2).replace(/\.?0+$/,'');
             payloadToSend.prod = c_prod.toFixed(2).replace(/\.?0+$/,'');
             payloadToSend.cons = (parseFloat(i.consumed_qty) || 0).toFixed(2).replace(/\.?0+$/,'');
+            // The phone builds its six tiles from these numbers (same order as the raw-item grid above).
+            payloadToSend.tiles = [parseFloat(c.totalQty) || 0, c_proto, c_prod, parseFloat(i.consumed_qty) || 0, scrapped, expectedStock].map(ccTileNumber);
         }
 
         ccSendToPhone('PC_STOCK_UPDATE', payloadToSend);
@@ -2893,10 +2921,16 @@ window.refreshStockzAuditHistory = async function() {
     if (!historyContainer) return;
     
     historyContainer.innerHTML = `<div style="text-align:center; padding:40px; color:var(--text-muted); font-size:13px; font-weight:bold;">🔍 Loading adjustment history...</div>`;
-    
+
+    // The item this history belongs to; a linked phone gets plain rows for it (never markup).
+    const phoneItemKey = window.currentAuditItemKey || null;
+    const sendHistoryToPhone = (status, rows) => {
+        if (phoneItemKey) ccSendToPhone('PC_HISTORY_UPDATE', { itemKey: phoneItemKey, status: status, rows: rows });
+    };
+
     try {
         let query = supabaseClient.from('inventory_adjustments_log').select('*');
-        
+
         if (window.currentAuditItemKey) {
             const uuid = window.uuidMap ? window.uuidMap[window.currentAuditItemKey] : null;
             if (uuid) {
@@ -2913,8 +2947,11 @@ window.refreshStockzAuditHistory = async function() {
         
         if (!data || data.length === 0) {
             historyContainer.innerHTML = window.safeHTML(`<div style="text-align:center; padding:40px; color:var(--text-muted); font-size:13px; font-weight:bold;">📂 No recent adjustments logged ${window.currentAuditItemKey ? 'for this item' : 'sitewide'}.</div>`);
+            sendHistoryToPhone('empty', []);
             return;
         }
+
+        const phoneRows = [];
         
         let h = `<style>
             .stockz-audit-details::-webkit-details-marker { display: none !important; }
@@ -2961,6 +2998,22 @@ window.refreshStockzAuditHistory = async function() {
             const safeReason = ccEscapeHistoryText(row.reason_code);
             const safeOperator = ccEscapeHistoryText(row.operator_email);
             const safeNotes = ccEscapeHistoryText(row.notes);
+
+            if (phoneRows.length < CC_HISTORY_MAX_ROWS) {
+                phoneRows.push({
+                    itemName: ccHistoryText(displayName, 120),
+                    isRecipe: isRecipe,
+                    reasonCode: ccHistoryText(row.reason_code, 60),
+                    delta: ccHistoryNumber(row.delta),
+                    valuationImpact: ccHistoryNumber(row.valuation_impact),
+                    operatorEmail: ccHistoryText(row.operator_email, 120),
+                    dateText: ccHistoryText(dateStr, 40),
+                    previousStock: ccHistoryNumber(row.previous_stock),
+                    countedStock: ccHistoryNumber(row.counted_stock),
+                    avgUnitCost: ccHistoryNumber(row.avg_unit_cost),
+                    notes: ccHistoryText(row.notes, 500)
+                });
+            }
 
             // Row hover highlight comes from the .stockz-audit-details:hover CSS rule in index.html.
             h += `
@@ -3009,14 +3062,17 @@ window.refreshStockzAuditHistory = async function() {
             </details>`;
         });
         
-        const safeH = window.safeHTML(h);
-        historyContainer.innerHTML = safeH;
-        if (window.currentAuditItemKey) {
-            ccSendToPhone('PC_HISTORY_UPDATE', { html: safeH });
-        }
+        historyContainer.innerHTML = window.safeHTML(h);
+        sendHistoryToPhone(phoneRows.length ? 'ok' : 'empty', phoneRows);
     } catch(e) {
-        sysLog(`[Audit History Load Error] ${e.message}`, true);
-        historyContainer.innerHTML = window.safeHTML(`<div style="text-align:center; padding:40px; color:#ef4444; font-size:13px; font-weight:bold;">✕ Error loading history: ${e.message}</div>`);
+        const message = (e && e.message) ? String(e.message) : 'Unknown error';
+        sysLog(`[Audit History Load Error] ${message}`, true);
+        // The message is shown as text; the phone gets only the error state, never the message.
+        const errorLine = document.createElement('div');
+        errorLine.style.cssText = 'text-align:center; padding:40px; color:#ef4444; font-size:13px; font-weight:bold;';
+        errorLine.textContent = '✕ Error loading history: ' + message;
+        historyContainer.replaceChildren(errorLine);
+        sendHistoryToPhone('error', []);
     }
 };
 
@@ -3166,9 +3222,11 @@ window.updateStockzAuditROPSimulator = function() {
         if (expected <= target) {
             badge.textContent = "🚨 REORDER ALERT";
             badge.style.background = "#ef4444";
+            badge.dataset.alertState = 'reorder';
         } else {
             badge.textContent = "✅ Stock Healthy";
             badge.style.background = "#10b981";
+            badge.dataset.alertState = 'healthy';
         }
     }
 };

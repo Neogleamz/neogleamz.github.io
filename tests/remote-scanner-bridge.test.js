@@ -17,6 +17,9 @@
  * - The phone accepts PC messages only after the link is made and only when they carry this
  *   device's code; the PC adds the code to every message it sends to the phone.
  * - The cycle-count history list shows stored text as text and has no inline hover handlers.
+ * - fix/hub-followups-2: the phone page builds its stock tiles, history list and alert badge from
+ *   plain values (numbers, short text, a state name); the PC sends only those values. Labels and
+ *   colours belong to the phone page. Plan: docs/plans/fix-hub-followups-2.md.
  */
 const fs = require('fs');
 const path = require('path');
@@ -67,6 +70,7 @@ function currentChannel() {
 }
 
 let historyRows = [];
+const REAL = {};
 
 beforeAll(() => {
     document.body.innerHTML = [
@@ -131,6 +135,8 @@ beforeAll(() => {
     require('../assets/js/pairing-engine.js');
     require('../assets/js/neogleamz-engine.js');
     require('../assets/js/inventory-module.js');
+    // beforeEach replaces it with a stub; the Hub sender tests need the real one.
+    REAL.selectStockzAuditItem = window.selectStockzAuditItem;
 });
 
 afterAll(() => {
@@ -447,7 +453,8 @@ describe('Q6. the PC sends the recalculated planning display back to the phone',
         expect(p.planning.leadTime).toBe('7');
         expect(p.planning.velocityText).toBe('2.00 / day');
         expect(p.planning.ropText).toBe('15.40 units');
-        expect(p.planning.alertBadgeHtml).toContain('REORDER ALERT');
+        expect(p.planning.alertState).toBe('reorder');
+        expect(p.planning).not.toHaveProperty('alertBadgeHtml');
     });
 
     test('nothing is echoed for an unpaired device or with no item selected', async () => {
@@ -457,6 +464,38 @@ describe('Q6. the PC sends the recalculated planning display back to the phone',
         window.currentAuditItemKey = null;
         ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: 40, leadTime: 7 });
         expect(ch.sentEvents().filter((m) => m.event === 'PC_PLANNING_UPDATE')).toHaveLength(0);
+    });
+
+    test('the planning block carries a plain alert state (reorder or healthy) and no badge markup', async () => {
+        const ch = await linkPhoneOnPc();
+        ch.send.mockClear();
+        window.currentAuditItemExpectedStock = 1000;
+        ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: 40, leadTime: 7 });
+        const healthy = ch.sentEvents().filter((m) => m.event === 'PC_PLANNING_UPDATE');
+        expect(healthy).toHaveLength(1);
+        expect(healthy[0].payload.planning.alertState).toBe('healthy');
+        expect(healthy[0].payload.planning).not.toHaveProperty('alertBadgeHtml');
+        // The PC badge itself keeps its text and colour
+        expect($('stockzAuditAlertStatusBadge').textContent).toBe('✅ Stock Healthy');
+        expect($('stockzAuditAlertStatusBadge').style.background).toContain('rgb(16, 185, 129)');
+    });
+
+    test('a badge state other than reorder or healthy is left out of the planning block', async () => {
+        const ch = await linkPhoneOnPc();
+        const savedSim = window.updateStockzAuditROPSimulator;
+        window.updateStockzAuditROPSimulator = jest.fn();
+        try {
+            $('stockzAuditAlertStatusBadge').dataset.alertState = 'bogus';
+            ch.send.mockClear();
+            ch.emit('MOBILE_PLANNING_UPDATE', { deviceNonce: NONCE_1, minTarget: 40, leadTime: 7 });
+            const sent = ch.sentEvents().filter((m) => m.event === 'PC_PLANNING_UPDATE');
+            expect(sent).toHaveLength(1);
+            expect(sent[0].payload.planning).not.toHaveProperty('alertState');
+            expect(sent[0].payload.planning).not.toHaveProperty('alertBadgeHtml');
+        } finally {
+            window.updateStockzAuditROPSimulator = savedSim;
+            delete $('stockzAuditAlertStatusBadge').dataset.alertState;
+        }
     });
 
     test('source: the stock update and the echo share one planning builder', () => {
@@ -474,7 +513,7 @@ describe('Q6. the phone shows the echoed planning numbers without moving its sli
             leadTime: '7',
             velocityText: '2.00 / day',
             ropText: '15.40 units',
-            alertBadgeHtml: '<div style="background: rgb(239, 68, 68); color: white;">🚨 REORDER ALERT</div>'
+            alertState: 'reorder'
         }
     };
 
@@ -640,7 +679,11 @@ describe('phone accepts PC messages only after the link and only with this devic
         ['ITEM_DIRECTORY', { items: [{ value: 'RAW-9', text: 'Nine' }] },
             () => Array.from($('ccMobileItemSelect').options).some((o) => o.value === 'RAW-9')],
         ['PC_STOCK_UPDATE', { itemKey: '', netStock: 33 }, () => window.currentNetStock === 33],
-        ['PC_HISTORY_UPDATE', { html: '<p>hist-ok</p>' }, () => $('mobileHistoryContent').textContent.includes('hist-ok')],
+        ['PC_HISTORY_UPDATE', {
+            itemKey: '',
+            status: 'ok',
+            rows: [{ itemName: 'hist-ok', isRecipe: false, reasonCode: 'r', delta: 1, valuationImpact: 1, operatorEmail: 'o', dateText: 'd', previousStock: 0, countedStock: 1, avgUnitCost: 1, notes: '' }]
+        }, () => $('mobileHistoryContent').textContent.includes('hist-ok')],
         ['PC_OUTDATED_MOBILE', {}, () => window.alert.mock.calls.length > 0],
         ['PC_SAVE_AND_CLOSE', {}, () => $('scannerSuccessOverlay').style.display === 'flex'],
         ['PC_DISCARD_AND_BACK', {}, () => $('scannerSuccessOverlay').style.display === 'flex'],
@@ -839,6 +882,500 @@ describe('phone camera start failure shows the real reason and can retry', () =>
         $('routeBoth').click();
         await flush();
         expect(starts).toHaveLength(2);
+    });
+});
+
+// ================================================================== phone page builds its displays from plain values
+
+/** Loads the phone page, links it and gives it a small item list. */
+function linkedPhone() {
+    const page = loadScannerPage('#' + PAGE_ID, NONCE_1);
+    page.ch.emit('PAIRING_ACK', { deviceNonce: NONCE_1 });
+    giveDirectory(page.ch, ['RAW-1', 'RAW-2', 'RECIPE:::Kit']);
+    return page;
+}
+
+function sendPc(ch, event, payload) {
+    ch.emit(event, Object.assign({ deviceNonce: NONCE_1 }, payload));
+}
+
+const stockPanel = () => $('mobileStockPanel');
+const tileLabels = () => Array.from(stockPanel().querySelectorAll('.stock-label')).map((el) => el.textContent);
+const tileValues = () => Array.from(stockPanel().querySelectorAll('.stock-val')).map((el) => el.textContent);
+const histBox = () => $('mobileHistoryContent');
+
+const LOADING_TEXT = 'Syncing history from PC...';
+const EMPTY_TEXT = 'No recent adjustments logged for this item.';
+const ERROR_TEXT = 'History could not be loaded on the PC. Try again from the PC.';
+const TILE_IDS = ['ccMobilePurchasedVal', 'ccMobileProtoVal', 'ccMobileProdVal', 'ccMobileConsVal', 'ccMobileScrapVal', 'ccMobileNetStockVal'];
+
+function histRow(over) {
+    return Object.assign({
+        itemName: 'Item', isRecipe: false, reasonCode: 'Periodic Stock Audit', delta: 1, valuationImpact: 1,
+        operatorEmail: 'o@example.com', dateText: 'Dec 26, 2026', previousStock: 0, countedStock: 1, avgUnitCost: 1, notes: ''
+    }, over);
+}
+
+describe('phone stock tiles are built from numbers', () => {
+    test('raw item: six tiles with the raw labels, the sent numbers and one of each value id', () => {
+        const { ch } = linkedPhone();
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-1', netStock: 3, tiles: [1, 2, 3, 4, 5, 6] });
+        expect(stockPanel().querySelectorAll('.stock-badge')).toHaveLength(6);
+        expect(tileLabels()).toEqual(['PURCHASED', 'PROTO CONS.', 'PROD CONS.', 'TOTAL CONS.', 'SCRAPPED', 'EXPECTED STOCK']);
+        expect(tileValues()).toEqual(['1', '2', '3', '4', '5', '6']);
+        TILE_IDS.forEach((id) => expect(document.querySelectorAll('#' + id)).toHaveLength(1));
+    });
+
+    test('recipe: the recipe labels; decimals keep up to two places', () => {
+        const { ch } = linkedPhone();
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RECIPE:::Kit', netStock: 3, tiles: [20, 2.5, 8, 4.125, 1, 9] });
+        expect(tileLabels()).toEqual(['PROD PRODUCED', 'PROTO PRODUCED', 'PROD CONSUMED', 'PROTO CONSUMED', 'SCRAPPED', 'EXPECTED STOCK']);
+        expect(tileValues()).toEqual(['20', '2.5', '8', '4.13', '1', '9']);
+        TILE_IDS.forEach((id) => expect(document.querySelectorAll('#' + id)).toHaveLength(1));
+    });
+
+    test('markup in a tile value and forged markup keys are never shown as markup', () => {
+        const { ch } = linkedPhone();
+        sendPc(ch, 'PC_STOCK_UPDATE', {
+            itemKey: 'RAW-1',
+            netStock: 3,
+            tiles: ['<img src=x onerror=alert(1)>', 2, 3, 4, 5, 6],
+            gridHtml: '<b id="injG">x</b>',
+            labels: ['<u id="injL">x</u>'],
+            colors: ['url(http://x)']
+        });
+        expect(stockPanel().querySelector('img')).toBeNull();
+        expect(document.getElementById('injG')).toBeNull();
+        expect(document.getElementById('injL')).toBeNull();
+        expect(tileValues()[0]).toBe('—');
+        expect(stockPanel().innerHTML).not.toContain('url(');
+        expect(tileLabels()[0]).toBe('PURCHASED');
+    });
+
+    test.each([
+        ['missing', undefined],
+        ['five entries', [1, 2, 3, 4, 5]],
+        ['seven entries', [1, 2, 3, 4, 5, 6, 7]],
+        ['not an array', '1,2,3,4,5,6'],
+        ['an object', { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6, length: 6 }]
+    ])('a tile list that is %s leaves the panel as it was', (_label, tiles) => {
+        const { ch } = linkedPhone();
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-1', netStock: 3, tiles: [1, 2, 3, 4, 5, 6] });
+        const before = stockPanel().innerHTML;
+        expect(() => sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-1', netStock: 4, tiles })).not.toThrow();
+        expect(stockPanel().innerHTML).toBe(before);
+    });
+
+    test.each([[null], ['abc'], [{}], [NaN], [Infinity], ['']])('a tile value of %p shows a dash, never NaN', (v) => {
+        const { ch } = linkedPhone();
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-1', netStock: 3, tiles: [v, 2, 3, 4, 5, 6] });
+        expect(tileValues()[0]).toBe('—');
+        expect(stockPanel().textContent).not.toContain('NaN');
+    });
+});
+
+describe('phone history list is built from plain rows', () => {
+    test('stored text shows as text, one expandable row per entry, colours chosen by the phone', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        const NAME = '<img src=x onerror=alert(1)>"Name';
+        const REASON = '"><b id=injB>r</b>';
+        const OPERATOR = '</div><u id=injU>op</u>';
+        const NOTES = '"</div><u id="injN">n</u>';
+        sendPc(ch, 'PC_HISTORY_UPDATE', {
+            itemKey: 'RAW-1',
+            status: 'ok',
+            rows: [
+                histRow({ itemName: NAME, reasonCode: REASON, operatorEmail: OPERATOR, notes: NOTES, delta: 2, valuationImpact: 0, color: 'url(http://x)', style: 'background:url(http://x)' }),
+                histRow({ delta: -1, valuationImpact: -3, isRecipe: true }),
+                histRow({ delta: 0, valuationImpact: 1.5 })
+            ]
+        });
+        const box = histBox();
+        expect(box.querySelectorAll('details')).toHaveLength(3);
+        expect(box.querySelector('img')).toBeNull();
+        expect(box.querySelector('b')).toBeNull();
+        expect(box.querySelector('u')).toBeNull();
+        expect(document.getElementById('injB')).toBeNull();
+        expect(document.getElementById('injU')).toBeNull();
+        expect(document.getElementById('injN')).toBeNull();
+        expect(box.textContent).toContain(NAME);
+        expect(box.textContent).toContain(REASON);
+        expect(box.textContent).toContain(OPERATOR);
+        expect(box.textContent).toContain(NOTES);
+        const titles = Array.from(box.querySelectorAll('[title]')).map((el) => el.getAttribute('title'));
+        expect(titles).toContain(NAME);
+        expect(box.innerHTML).not.toContain('url(');
+
+        const deltas = Array.from(box.querySelectorAll('.hist-delta'));
+        const vals = Array.from(box.querySelectorAll('.hist-val'));
+        expect(deltas.map((el) => el.textContent)).toEqual(['+2', '-1', '0']);
+        expect(deltas[0].style.color).toBe('rgb(16, 185, 129)');
+        expect(deltas[1].style.color).toBe('rgb(239, 68, 68)');
+        expect(deltas[2].style.color).toBe('rgb(239, 68, 68)');
+        expect(vals.map((el) => el.textContent)).toEqual(['+$0.00', '-$3.00', '+$1.50']);
+        expect(vals[0].style.color).toBe('rgb(16, 185, 129)');
+        expect(vals[1].style.color).toBe('rgb(239, 68, 68)');
+        expect(Array.from(box.querySelectorAll('.hist-tag')).map((el) => el.textContent)).toEqual(['Raw', 'FG', 'Raw']);
+        // the note block appears only for a row with notes
+        expect(box.querySelectorAll('.hist-note')).toHaveLength(1);
+        // every row header is a 48px tap zone
+        const rule = /\.hist-summary\s*\{([^}]*)\}/.exec(SCANNER_SRC);
+        expect(rule).not.toBeNull();
+        expect(rule[1]).toMatch(/min-height:\s*48px/);
+        expect(rule[1]).toMatch(/display:\s*flex/);
+    });
+
+    test('caps: at most 100 rows, long text cut, a non-number shows a dash', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        const rows = [];
+        for (let i = 0; i < 150; i++) rows.push(histRow({ itemName: 'row-' + i }));
+        rows[0] = histRow({ itemName: 'n'.repeat(1000), reasonCode: 'r'.repeat(1000), operatorEmail: 'o'.repeat(1000), dateText: 'd'.repeat(1000), notes: 'a'.repeat(10000), delta: 'abc', valuationImpact: 'x', previousStock: 'y', countedStock: null, avgUnitCost: {} });
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows });
+        const box = histBox();
+        expect(box.querySelectorAll('details')).toHaveLength(100);
+        expect(box.querySelector('.hist-note').textContent.length).toBeLessThanOrEqual(500);
+        expect(box.querySelector('.hist-name').textContent.length).toBeLessThanOrEqual(120);
+        expect(box.querySelector('.hist-reason').textContent.length).toBeLessThanOrEqual(60);
+        expect(box.textContent).not.toContain('o'.repeat(121));
+        expect(box.textContent).not.toContain('d'.repeat(41));
+        expect(box.querySelector('.hist-delta').textContent).toBe('—');
+        expect(box.querySelector('.hist-val').textContent).toBe('—');
+        expect(box.textContent).not.toContain('NaN');
+    });
+
+    test('rows that are not objects are skipped', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows: [null, 'x', 5, histRow({ itemName: 'kept' })] });
+        expect(histBox().querySelectorAll('details')).toHaveLength(1);
+        expect(histBox().textContent).toContain('kept');
+    });
+
+    test('loading, empty and error states use the phone\'s own text; an unknown status is ignored', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        expect(histBox().textContent.trim()).toBe(LOADING_TEXT);
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'empty', rows: [] });
+        expect(histBox().textContent.trim()).toBe(EMPTY_TEXT);
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'error', rows: [], message: '<b id="injE">db</b>' });
+        expect(histBox().textContent.trim()).toBe(ERROR_TEXT);
+        expect(document.getElementById('injE')).toBeNull();
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'weird', rows: [histRow()] });
+        expect(histBox().textContent.trim()).toBe(ERROR_TEXT);
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows: 'not rows' });
+        expect(histBox().textContent.trim()).toBe(ERROR_TEXT);
+    });
+
+    test('a forged markup key or the old message shape does nothing', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', html: '<p id="injH">x</p>' });
+        sendPc(ch, 'PC_HISTORY_UPDATE', { html: '<p id="injH">x</p>' });
+        expect(document.getElementById('injH')).toBeNull();
+        expect(histBox().textContent.trim()).toBe(LOADING_TEXT);
+    });
+
+    test('history for another item is ignored; changing item shows the loading text again', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows: [histRow({ itemName: 'raw-one-row' })] });
+        expect(histBox().textContent).toContain('raw-one-row');
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-2', status: 'ok', rows: [histRow({ itemName: 'raw-two-row' })] });
+        expect(histBox().textContent).toContain('raw-one-row');
+        expect(histBox().textContent).not.toContain('raw-two-row');
+
+        chooseItem('RAW-2');
+        expect(histBox().textContent.trim()).toBe(LOADING_TEXT);
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows: [histRow({ itemName: 'raw-one-row' })] });
+        expect(histBox().textContent.trim()).toBe(LOADING_TEXT);
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-2', status: 'ok', rows: [histRow({ itemName: 'raw-two-row' })] });
+        expect(histBox().textContent).toContain('raw-two-row');
+    });
+
+    test('a stock update for another item (picked on the PC) shows the loading text again; the same item keeps the rows', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_HISTORY_UPDATE', { itemKey: 'RAW-1', status: 'ok', rows: [histRow({ itemName: 'raw-one-row' })] });
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-1', netStock: 3, tiles: [1, 2, 3, 4, 5, 6] });
+        expect(histBox().textContent).toContain('raw-one-row');
+        sendPc(ch, 'PC_STOCK_UPDATE', { itemKey: 'RAW-2', netStock: 3, tiles: [1, 2, 3, 4, 5, 6] });
+        expect($('ccMobileItemSelect').value).toBe('RAW-2');
+        expect(histBox().textContent.trim()).toBe(LOADING_TEXT);
+    });
+});
+
+describe('phone alert badge is set from a state name', () => {
+    function planning(extra) {
+        return Object.assign({ minTarget: '40', leadTime: '7', velocityText: '2.00 / day', ropText: '15.40 units' }, extra);
+    }
+
+    test('reorder is red, healthy is green, from the phone\'s own text and colours', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_PLANNING_UPDATE', { itemKey: 'RAW-1', planning: planning({ alertState: 'reorder' }) });
+        expect($('mobileAlertStatusBadge').textContent).toBe('🚨 REORDER ALERT');
+        expect($('mobileAlertStatusBadge').style.background).toContain('rgb(239, 68, 68)');
+        expect($('mobileAlertStatusBadge').style.color).toBe('white');
+        sendPc(ch, 'PC_PLANNING_UPDATE', { itemKey: 'RAW-1', planning: planning({ alertState: 'healthy' }) });
+        expect($('mobileAlertStatusBadge').textContent).toBe('✅ Stock Healthy');
+        expect($('mobileAlertStatusBadge').style.background).toContain('rgb(16, 185, 129)');
+    });
+
+    test.each([['bogus'], ['__proto__'], ['constructor'], ['toString'], ['hasOwnProperty'], [7], [null], [{}]])('an alert state of %p leaves the badge as it was', (state) => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_PLANNING_UPDATE', { itemKey: 'RAW-1', planning: planning({ alertState: 'reorder' }) });
+        expect(() => sendPc(ch, 'PC_PLANNING_UPDATE', { itemKey: 'RAW-1', planning: planning({ alertState: state }) })).not.toThrow();
+        expect($('mobileAlertStatusBadge').textContent).toBe('🚨 REORDER ALERT');
+        expect($('mobileAlertStatusBadge').style.background).toContain('rgb(239, 68, 68)');
+    });
+
+    test('a forged badge markup key leaves the badge as it was', () => {
+        const { ch } = linkedPhone();
+        chooseItem('RAW-1');
+        sendPc(ch, 'PC_PLANNING_UPDATE', {
+            itemKey: 'RAW-1',
+            planning: planning({ alertBadgeHtml: '<div id="injA" style="background: url(http://x); color: rgb(1, 2, 3);">FORGED</div>' })
+        });
+        expect($('mobileAlertStatusBadge').textContent).toBe('✅ Stock Healthy');
+        expect($('mobileAlertStatusBadge').style.background).not.toContain('url(');
+        expect(document.getElementById('injA')).toBeNull();
+    });
+});
+
+describe('source: the phone page builds its displays without markup', () => {
+    const INLINE = SCANNER_SRC.slice(SCANNER_SRC.lastIndexOf('<script>'));
+    const SINK = /\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML|safeHTML\s*\(|document\.write|\.cssText/;
+
+    function slice(start, end) {
+        const a = INLINE.indexOf(start);
+        expect(a).toBeGreaterThan(-1);
+        const b = INLINE.indexOf(end, a + start.length);
+        expect(b).toBeGreaterThan(a);
+        return INLINE.slice(a, b);
+    }
+
+    test('the old markup keys are gone from the page', () => {
+        expect(SCANNER_SRC).not.toContain('gridHtml');
+        expect(SCANNER_SRC).not.toContain('alertBadgeHtml');
+        expect(SCANNER_SRC).not.toContain('payload.html');
+    });
+
+    test.each([
+        ["onPcMessage('PC_STOCK_UPDATE'", "onPcMessage('PC_PLANNING_UPDATE'"],
+        ["onPcMessage('PC_HISTORY_UPDATE'", 'syncChannel.subscribe('],
+        ['function renderPlanningFromPc(', 'function syncMobileDeltaValuation('],
+        ['// PC display builders: start', '// PC display builders: end']
+    ])('no markup sink between %s and %s', (start, end) => {
+        expect(slice(start, end)).not.toMatch(SINK);
+    });
+
+    test('every innerHTML assignment left on the page is a fixed text', () => {
+        const rhs = [];
+        const re = /\.innerHTML\s*=\s*([^;\n]+);/g;
+        let m;
+        while ((m = re.exec(INLINE)) !== null) rhs.push(m[1].trim());
+        expect(rhs.length).toBeGreaterThan(0);
+        rhs.forEach((r) => expect(r).toMatch(/^'[^'`$+]*'$/));
+    });
+});
+
+describe('PC stock update sends six numbers, not markup', () => {
+    const SAVED = {};
+    beforeAll(() => {
+        ['stockzAuditSearch', 'stockzAuditDropdown', 'stockzAuditScannerItemName', 'stockzAuditScannerExpected', 'stockzAuditBalancesGrid'].forEach((id) => {
+            if ($(id)) return;
+            const el = document.createElement(id === 'stockzAuditSearch' ? 'input' : 'div');
+            el.id = id;
+            document.body.appendChild(el);
+        });
+    });
+    beforeEach(() => {
+        ['calculateTrailingVelocity', 'calculateProductBreakdown', 'inventoryDB', 'catalogCache', 'productsDB', 'selectStockzAuditItem'].forEach((k) => { SAVED[k] = window[k]; });
+        window.calculateTrailingVelocity = jest.fn(() => 2);
+        window.calculateProductBreakdown = jest.fn(() => ({ total: 3 }));
+        window.catalogCache = { 'RAW-1': { totalQty: 10, avgUnitCost: 2, itemName: 'One' } };
+        window.productsDB = { Kit: { description: 'Kit' } };
+        window.inventoryDB = {
+            'RAW-1': { consumed_qty: 4, prototype_consumed_qty: 1, production_consumed_qty: 3, scrap_qty: 0.5, manual_adjustment: 0, min_stock: 0, rop_lead_time_days: 5 },
+            'RECIPE:::Kit': { produced_qty: 20, prototype_produced_qty: 2, sold_qty: 5, production_consumed_qty: 3, prototype_consumed_qty: 4, scrap_qty: 1, manual_adjustment: 0, min_stock: 0, rop_lead_time_days: 5 }
+        };
+        window.selectStockzAuditItem = REAL.selectStockzAuditItem;
+    });
+    afterEach(() => {
+        Object.keys(SAVED).forEach((k) => { window[k] = SAVED[k]; });
+        window.currentAuditItemKey = null;
+        window.currentAuditItemExpectedStock = 0;
+    });
+
+    function stockSent(ch) {
+        const sent = ch.sentEvents().filter((m) => m.event === 'PC_STOCK_UPDATE');
+        expect(sent).toHaveLength(1);
+        return sent[0].payload;
+    }
+
+    test('raw item: tiles are purchased, proto consumed, prod consumed, total consumed, scrapped, expected', async () => {
+        const ch = await linkPhoneOnPc();
+        ch.send.mockClear();
+        window.selectStockzAuditItem('RAW-1');
+        const p = stockSent(ch);
+        expect(p).not.toHaveProperty('gridHtml');
+        expect(p.tiles).toEqual([10, 1, 3, 4, 0.5, 5.5]);
+        p.tiles.forEach((n) => { expect(typeof n).toBe('number'); expect(Number.isFinite(n)).toBe(true); });
+        expect(p.itemKey).toBe('RAW-1');
+        expect(p.netStock).toBe(5.5);
+        expect(p.cost).toBe(2);
+        expect(p.deviceNonce).toBe(NONCE_1);
+        expect(JSON.stringify(p)).not.toMatch(/<[a-z]/i);
+        // the PC's own balances grid still shows its tiles
+        expect($('stockzAuditBalancesGrid').textContent).toContain('Purchased');
+    });
+
+    test('recipe: tiles are prod produced, proto produced, prod consumed (sold + production), proto consumed, scrapped, expected', async () => {
+        const ch = await linkPhoneOnPc();
+        ch.send.mockClear();
+        window.selectStockzAuditItem('RECIPE:::Kit');
+        const p = stockSent(ch);
+        expect(p).not.toHaveProperty('gridHtml');
+        expect(p.tiles).toEqual([20, 2, 8, 4, 1, 9]);
+        expect(p.netStock).toBe(9);
+        expect(JSON.stringify(p)).not.toMatch(/<[a-z]/i);
+    });
+
+    test('missing or bad stored numbers become 0, never NaN', async () => {
+        window.inventoryDB['RAW-1'] = { consumed_qty: 'abc', prototype_consumed_qty: null, production_consumed_qty: undefined, scrap_qty: '', manual_adjustment: 0 };
+        window.catalogCache['RAW-1'] = { totalQty: 'x', avgUnitCost: 2 };
+        const ch = await linkPhoneOnPc();
+        ch.send.mockClear();
+        window.selectStockzAuditItem('RAW-1');
+        const p = stockSent(ch);
+        p.tiles.forEach((n) => expect(Number.isFinite(n)).toBe(true));
+        expect(p.tiles).toHaveLength(6);
+    });
+});
+
+describe('PC history update sends plain rows, not markup', () => {
+    const ROW_KEYS = ['itemName', 'isRecipe', 'reasonCode', 'delta', 'valuationImpact', 'operatorEmail', 'dateText', 'previousStock', 'countedStock', 'avgUnitCost', 'notes'].sort();
+
+    function dbRow(over) {
+        return Object.assign({
+            created_at: '2026-12-25T10:00:00Z', item_key: 'RAW-1', reason_code: 'Periodic Stock Audit', operator_email: 'o@example.com',
+            notes: '', delta: 2, valuation_impact: 1.5, previous_stock: 1, counted_stock: 3, avg_unit_cost: 0.75
+        }, over);
+    }
+
+    function historySent(ch) {
+        const sent = ch.sentEvents().filter((m) => m.event === 'PC_HISTORY_UPDATE');
+        expect(sent).toHaveLength(1);
+        return sent[0].payload;
+    }
+
+    afterEach(() => {
+        window.currentAuditItemKey = null;
+        historyRows = [];
+    });
+
+    test('rows carry only plain fields, raw text cut to size, at most 100 rows, and no markup key', async () => {
+        const NAME = '<img src=x onerror=alert(1)>"Name\'s & co';
+        historyRows = [dbRow({ item_key: NAME, reason_code: '"><b>r</b>', operator_email: '<i>op</i>', notes: '"</div><u>n</u>' })];
+        for (let i = 1; i < 130; i++) historyRows.push(dbRow({ item_key: 'RECIPE:::Kit' }));
+        historyRows[1] = dbRow({ item_key: 'n'.repeat(500), reason_code: 'r'.repeat(500), operator_email: 'o'.repeat(500), notes: 'a'.repeat(5000) });
+        const ch = await linkPhoneOnPc();
+        window.currentAuditItemKey = 'RAW-1';
+        ch.send.mockClear();
+        await window.refreshStockzAuditHistory();
+        const p = historySent(ch);
+        expect(Object.keys(p).sort()).toEqual(['deviceNonce', 'itemKey', 'rows', 'status']);
+        expect(p).not.toHaveProperty('html');
+        expect(p.itemKey).toBe('RAW-1');
+        expect(p.status).toBe('ok');
+        expect(p.rows.length).toBeLessThanOrEqual(100);
+        p.rows.forEach((r) => expect(Object.keys(r).sort()).toEqual(ROW_KEYS));
+        const first = p.rows[0];
+        expect(first.itemName).toBe(NAME);
+        expect(first.reasonCode).toBe('"><b>r</b>');
+        expect(first.operatorEmail).toBe('<i>op</i>');
+        expect(first.notes).toBe('"</div><u>n</u>');
+        expect(first.isRecipe).toBe(false);
+        expect(first.delta).toBe(2);
+        expect(first.valuationImpact).toBe(1.5);
+        expect(first.previousStock).toBe(1);
+        expect(first.countedStock).toBe(3);
+        expect(first.avgUnitCost).toBe(0.75);
+        expect(typeof first.dateText).toBe('string');
+        expect(first.dateText.length).toBeGreaterThan(0);
+        expect(first.dateText.length).toBeLessThanOrEqual(40);
+        const long = p.rows[1];
+        expect(long.itemName.length).toBe(120);
+        expect(long.reasonCode.length).toBe(60);
+        expect(long.operatorEmail.length).toBe(120);
+        expect(long.notes.length).toBe(500);
+        expect(p.rows[2].isRecipe).toBe(true);
+        expect(p.rows[2].itemName).toBe('Kit');
+    });
+
+    test('a bad stored number is sent as null, never NaN', async () => {
+        historyRows = [dbRow({ previous_stock: null, counted_stock: 'x', delta: 'y', valuation_impact: undefined, avg_unit_cost: null })];
+        const ch = await linkPhoneOnPc();
+        window.currentAuditItemKey = 'RAW-1';
+        ch.send.mockClear();
+        await window.refreshStockzAuditHistory();
+        const r = historySent(ch).rows[0];
+        ['delta', 'valuationImpact', 'previousStock', 'countedStock', 'avgUnitCost'].forEach((k) => {
+            expect(r[k] === null || Number.isFinite(r[k])).toBe(true);
+        });
+    });
+
+    test('zero rows sends the empty state', async () => {
+        historyRows = [];
+        const ch = await linkPhoneOnPc();
+        window.currentAuditItemKey = 'RAW-1';
+        ch.send.mockClear();
+        await window.refreshStockzAuditHistory();
+        const p = historySent(ch);
+        expect(p.status).toBe('empty');
+        expect(p.rows).toEqual([]);
+        expect(p.itemKey).toBe('RAW-1');
+        expect(p).not.toHaveProperty('html');
+    });
+
+    test('a load error sends the error state with no error text; the PC panel shows the message as text', async () => {
+        const SECRET = '<img id="injE" src=x>column detail';
+        const ch = await linkPhoneOnPc();
+        window.supabaseClient.from().limit.mockImplementationOnce(() => Promise.resolve({ data: null, error: { message: SECRET } }));
+        window.currentAuditItemKey = 'RAW-1';
+        ch.send.mockClear();
+        await window.refreshStockzAuditHistory();
+        const p = historySent(ch);
+        expect(p.status).toBe('error');
+        expect(p.rows).toEqual([]);
+        expect(p.itemKey).toBe('RAW-1');
+        expect(JSON.stringify(p)).not.toContain('column detail');
+        const box = $('stockzAuditHistoryContent');
+        expect(box.querySelector('#injE')).toBeNull();
+        expect(box.querySelector('img')).toBeNull();
+        expect(box.textContent).toContain('Error loading history: ' + SECRET);
+    });
+
+    test('nothing is sent when no item is selected', async () => {
+        historyRows = [dbRow()];
+        const ch = await linkPhoneOnPc();
+        window.currentAuditItemKey = null;
+        ch.send.mockClear();
+        await window.refreshStockzAuditHistory();
+        expect(ch.sentEvents().filter((m) => m.event === 'PC_HISTORY_UPDATE')).toHaveLength(0);
+    });
+
+    test('the PC history panel still shows its rows', async () => {
+        historyRows = [dbRow({ item_key: 'shown-on-pc' })];
+        await linkPhoneOnPc();
+        window.currentAuditItemKey = 'RAW-1';
+        await window.refreshStockzAuditHistory();
+        const box = $('stockzAuditHistoryContent');
+        expect(box.querySelectorAll('details.stockz-audit-details')).toHaveLength(1);
+        expect(box.textContent).toContain('shown-on-pc');
     });
 });
 

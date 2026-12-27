@@ -445,40 +445,74 @@
      * @param {number} now
      * @returns {{target: Object, unreadable: boolean, remaining: Array}}
      */
-    NeoRealtimeSync.reconcileSelected = function(target, incoming, store, now) {
-        const woId = (incoming && incoming.wo_id !== undefined && incoming.wo_id !== null) ? incoming.wo_id : (target && target.wo_id);
-        const entries = store && typeof store.entries === 'function' ? store.entries(woId) : [];
+    // Shared body of the selected-row merge. `idKey` names the row's identity field ('wo_id' for work orders,
+    // 'id' for print jobs); the notes in `store` are keyed by that value.
+    function reconcileWith(idKey, target, incoming, store, now) {
+        const rowId = (incoming && incoming[idKey] !== undefined && incoming[idKey] !== null) ? incoming[idKey] : (target && target[idKey]);
+        const entries = store && typeof store.entries === 'function' ? store.entries(rowId) : [];
         const res = NeoRealtimeSync.mergeWorkOrder(target, incoming, entries, now);
         NeoRealtimeSync.applyInPlace(target, res.record);
-        if (store && typeof store.consume === 'function') store.consume(woId, res.remaining);
+        if (store && typeof store.consume === 'function') store.consume(rowId, res.remaining);
         return { target, unreadable: res.unreadable, remaining: res.remaining };
+    }
+
+    NeoRealtimeSync.reconcileSelected = function(target, incoming, store, now) {
+        return reconcileWith('wo_id', target, incoming, store, now);
     };
 
-    // One store for the whole page. Callers (production-module.js) guard with typeof before using these.
+    /**
+     * Same merge as reconcileSelected for the selected print job (a print_queue row, identified by `id`).
+     * Works on any row with a `wip_state` block and plain fields; notes live in its own store (neoPrintPending).
+     * @param {Object} target - the selected print job object (kept)
+     * @param {Object} incoming - fresh row for the same print job
+     * @param {{entries: function, consume: function}} store
+     * @param {number} now
+     * @returns {{target: Object, unreadable: boolean, remaining: Array}}
+     */
+    NeoRealtimeSync.reconcileSelectedJob = function(target, incoming, store, now) {
+        return reconcileWith('id', target, incoming, store, now);
+    };
+
+    // Builds a tracker bound to one store and one identity field. Marks pending notes now for a save that is
+    // about to be sent and returns a handle to settle them: done(true) settles, done(false) removes (idempotent).
+    function makeTracker(idKey, storeName) {
+        return function(row, changes) {
+            const rowId = row ? row[idKey] : undefined;
+            if (rowId === undefined || rowId === null) return { done() {} };
+            const wip = changes && isPlainObj(changes.wip) ? changes.wip : {};
+            const fields = changes && isPlainObj(changes.fields) ? changes.fields : {};
+            const store = window[storeName];
+            store.mark(rowId, { wip, fields }, Date.now());
+            let finished = false;
+            return {
+                done(ok) {
+                    if (finished) return;
+                    finished = true;
+                    store.settle(rowId, { wip: Object.keys(wip), fields: Object.keys(fields) }, !!ok, Date.now());
+                }
+            };
+        };
+    }
+
+    // One store per kind of row for the whole page. Callers (production-module.js, print-module.js) guard with typeof.
     window.neoWoPending = NeoRealtimeSync.createPendingStore();
+    window.neoPrintPending = NeoRealtimeSync.createPendingStore();
 
     /**
-     * Marks pending notes now for a save that is about to be sent, and returns a handle to settle them.
+     * Marks pending notes now for a work order save that is about to be sent, and returns a handle to settle them.
      * @param {{wo_id: *}} wo
      * @param {{wip?: Object, fields?: Object}} changes - key -> value maps (what the save writes)
      * @returns {{done: function(boolean): void}} done(true) settles the notes, done(false) removes them (idempotent)
      */
-    window.neoWoTrack = function(wo, changes) {
-        const woId = wo ? wo.wo_id : undefined;
-        if (woId === undefined || woId === null) return { done() {} };
-        const wip = changes && isPlainObj(changes.wip) ? changes.wip : {};
-        const fields = changes && isPlainObj(changes.fields) ? changes.fields : {};
-        const store = window.neoWoPending;
-        store.mark(woId, { wip, fields }, Date.now());
-        let finished = false;
-        return {
-            done(ok) {
-                if (finished) return;
-                finished = true;
-                store.settle(woId, { wip: Object.keys(wip), fields: Object.keys(fields) }, !!ok, Date.now());
-            }
-        };
-    };
+    window.neoWoTrack = makeTracker('wo_id', 'neoWoPending');
+
+    /**
+     * Same as neoWoTrack for a print job save (keyed by the print job `id`, notes in neoPrintPending).
+     * @param {{id: *}} job
+     * @param {{wip?: Object, fields?: Object}} changes
+     * @returns {{done: function(boolean): void}}
+     */
+    window.neoPrintTrack = makeTracker('id', 'neoPrintPending');
 
     // djb2 string hash. Used to remember WHICH token the channel joined with, without keeping the token.
     const hashString = (str) => {
@@ -515,6 +549,8 @@
             if (name === 'printQueueDB') return typeof printQueueDB !== 'undefined' ? printQueueDB : null;
             if (name === 'renderPrintQueue') return typeof renderPrintQueue === 'function' ? renderPrintQueue : null;
             if (name === 'renderActivePrintJob') return () => {
+                // First drop a selection that another session deleted or archived, then draw the job still selected.
+                if (typeof window.reconcilePrintSelection === 'function') window.reconcilePrintSelection();
                 if (typeof renderActivePrintJob === 'function' && typeof currentPrintJob !== 'undefined' && currentPrintJob) renderActivePrintJob(currentPrintJob.id);
             };
             if (name === 'teOpenTaskContext') return () => {
@@ -771,6 +807,34 @@
         }
     }
 
+    // The selected print job (`currentPrintJob`, print-module.js) is read through typeof, like getSelectedWO.
+    function getSelectedPrintJob() {
+        try {
+            return typeof currentPrintJob !== 'undefined' ? currentPrintJob : null;
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    // Live update of a print job that is already in the list. When it is the selected job, the incoming copy is
+    // merged INTO the selected object (same object, so currentPrintJob and the list entry stay one object) and the
+    // user's own not-yet-echoed changes are kept. Any other job is replaced as before.
+    function mergeIntoSelectedJob(existing, incoming) {
+        const sel = getSelectedPrintJob();
+        const isSelected = !!sel && typeof sel === 'object' && (sel === existing || String(sel.id) === String(incoming.id));
+        if (!isSelected) return incoming;
+        try {
+            const res = NeoRealtimeSync.reconcileSelectedJob(sel, incoming, window.neoPrintPending, Date.now());
+            if (res.unreadable && typeof window.sysLog === 'function') {
+                window.sysLog('A live update of the selected print job had an unreadable step block; kept the local copy.', true);
+            }
+            return sel;
+        } catch (e) {
+            console.warn('[Realtime Sync] Print job merge failed, using the incoming copy:', errMsg(e));
+            return incoming;
+        }
+    }
+
     function handleChange(payload) {
         const table = payload.table;
         const eventType = payload.eventType;
@@ -895,9 +959,10 @@
                 if (!printQueueDB.some(r => String(r.id) === String(newRecord.id))) printQueueDB.unshift(newRecord);
             } else if (eventType === 'UPDATE') {
                 const idx = printQueueDB.findIndex(r => String(r.id) === String(newRecord.id));
-                if (idx !== -1) printQueueDB[idx] = newRecord;
+                if (idx !== -1) printQueueDB[idx] = mergeIntoSelectedJob(printQueueDB[idx], newRecord);
             } else if (eventType === 'DELETE') {
                 const oldId = (oldRecord || {}).id;
+                if (oldId !== undefined && oldId !== null && window.neoPrintPending) window.neoPrintPending.clear(oldId);
                 const idx = printQueueDB.findIndex(r => String(r.id) === String(oldId));
                 if (idx !== -1) {
                     printQueueDB.splice(idx, 1);
