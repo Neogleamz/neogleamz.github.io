@@ -422,24 +422,23 @@ async function runFinancialBackfill(context) {
 
                 // COGS snapshot guard: only fill a missing (null/0) snapshot, with the engine's
                 // UNZEROED line cost (never the type-zeroed `sim.cogs`). Existing snapshots stay frozen.
-                let backfillPayload = { transaction_fees: roundedFee, net_profit: roundedNet };
+                // Writer lock: an order that stores a REAL fee source (payment record) keeps its fee; only
+                // the estimate is ever replaced. net_profit is always refreshed.
+                let backfillPayload = { net_profit: roundedNet, ...(typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, roundedFee) : { transaction_fees: roundedFee }) };
                 if (!(parseFloat(sim.cogs_at_sale) > 0) && sim.engineParts && sim.engineParts.cogsLine > 0) {
                     backfillPayload.cogs_at_sale = sim.engineParts.cogsLine;
                 }
 
-                // Build the match query — prefer line_item_id for precision (multi-line same-SKU orders)
-                let query = supabaseClient.from('sales_ledger')
-                    .update(backfillPayload)
-                    .eq('order_id', oid);
-
-                if (sim.line_item_id) {
-                    query = query.eq('line_item_id', sim.line_item_id);
+                // Match each row by its own unique id: exactly one update per row. This also refreshes the
+                // legacy "Refunded -" rows that have no line_item_id (they used to be skipped).
+                // Defensive fallback to the old order + SKU match only for a row object with no id.
+                let query = supabaseClient.from('sales_ledger').update(backfillPayload);
+                if (sim.id) {
+                    query = query.eq('id', sim.id);
                 } else {
-                    // Legacy rows without line_item_id: match by SKU, skip returned rows (they handle COGS manually)
-                    query = query.eq('storefront_sku', sim.storefront_sku)
-                                 .not('transaction_type', 'like', 'Refunded -%');
+                    query = query.eq('order_id', oid).eq('storefront_sku', sim.storefront_sku);
                 }
-                
+
                 const { error } = await query;
                 
                 if(error) {

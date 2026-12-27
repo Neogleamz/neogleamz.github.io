@@ -137,7 +137,9 @@ describe('executeExport with a long cell', () => {
 
     test('a 310,000-char tipz.suggestion exports without throwing; the sheet has the part columns', async () => {
         const big = 'tip '.repeat(77500); // 310,000 chars
-        window.supabaseClient.rpc.mockResolvedValue({ data: [{ table_name: 'tipz' }], error: null });
+        // Every listed table exists in the database (the normal case).
+        const listed = [...fs.readFileSync(MODULE_PATH, 'utf-8').matchAll(/tableName:\s*'([a-z_]+)'/g)].map(m => m[1]);
+        window.supabaseClient.rpc.mockResolvedValue({ data: listed.map(n => ({ table_name: n })), error: null });
         window.supabaseClient.from.mockImplementation((name) => ({
             select: jest.fn().mockResolvedValue({ data: name === 'tipz' ? [{ id: 'a', suggestion: big }, { id: 'b', suggestion: 'tiny' }] : [], error: null })
         }));

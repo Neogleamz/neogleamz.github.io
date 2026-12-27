@@ -478,13 +478,15 @@ window.resolveOrphanSKUMapping = async function(sku, targetRecipe) {
                         // using the engine's UNZEROED line cost (never the type-zeroed `cogs`).
                         let fillSnapshot = !(parseFloat(mainRow.cogs_at_sale) > 0) && fLine.engineParts && fLine.engineParts.cogsLine > 0;
                         if (fillSnapshot) mainRow.cogs_at_sale = fLine.engineParts.cogsLine;
-                        mainRow.transaction_fees = fLine.fee;
+                        // Writer lock: a stored REAL fee (payment record) is never replaced by an estimate.
+                        const feeFields = typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, fLine.fee) : { transaction_fees: fLine.fee };
+                        Object.assign(mainRow, feeFields);
                         mainRow.net_profit = fLine.net;
                         mainRow.internal_recipe_name = (fLine.storefront_sku === sku) ? targetRecipe : mainRow.internal_recipe_name;
 
                         let dbPayload = {
                             recipe_item_uuid: window.uuidMap['RECIPE:::' + mainRow.internal_recipe_name],
-                            transaction_fees: fLine.fee,
+                            ...feeFields,
                             net_profit: fLine.net
                         };
                         if (fillSnapshot) dbPayload.cogs_at_sale = fLine.engineParts.cogsLine;
@@ -1026,13 +1028,14 @@ window.updateSaleType = async function(sel, orderId, sku, id) {
 
                 // COGS snapshot guard: a type edit never rewrites cogs_at_sale (the engine zeroes `cogs`
                 // by type, e.g. IGNORE/Cancelled, which used to destroy the frozen snapshot).
-                payload.transaction_fees = sim.fee;
+                // Writer lock: feePersistFields leaves a stored REAL fee alone (net_profit is always written).
+                Object.assign(payload, typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, sim.fee) : { transaction_fees: sim.fee });
                 payload.net_profit = sim.net;
 
                 // 4. Update siblings in DB and memory
                 forensicResults.forEach(async (fLine) => {
                     if (fLine.id !== row.id) {
-                        let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee };
+                        let sibPayload = { net_profit: fLine.net, ...(typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, fLine.fee) : { transaction_fees: fLine.fee }) };
                         await supabaseClient.from('sales_ledger').update(sibPayload).eq('id', fLine.id);
                         let sibRow = salesDB.find(s => s.id === fLine.id);
                         if(sibRow) Object.keys(sibPayload).forEach(k => { sibRow[k] = sibPayload[k]; });
@@ -1111,7 +1114,7 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
             let sim = forensicResults.find(l => l.id === row.id);
 
             if (resnapshot && sim.engineParts) payload.cogs_at_sale = sim.engineParts.cogsLine;
-            payload.transaction_fees = sim.fee;
+            Object.assign(payload, typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, sim.fee) : { transaction_fees: sim.fee }); // writer lock: a stored REAL fee is left alone
             payload.net_profit = sim.net;
             if(col === 'qty_sold' || col === 'internal_recipe_name') {
                 payload.actual_sale_price = sim.actual_sale_price;
@@ -1121,7 +1124,7 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
             // 4. Save siblings (fees/net only; a sibling's COGS snapshot is never rewritten)
             forensicResults.forEach(async (fLine) => {
                 if (fLine.id !== row.id) {
-                    let sibPayload = { net_profit: fLine.net, transaction_fees: fLine.fee };
+                    let sibPayload = { net_profit: fLine.net, ...(typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, fLine.fee) : { transaction_fees: fLine.fee }) };
                     await supabaseClient.from('sales_ledger').update(sibPayload).eq('id', fLine.id);
                     let sibRow = salesDB.find(s => s.id === fLine.id);
                     if(sibRow) Object.keys(sibPayload).forEach(k => { sibRow[k] = sibPayload[k]; });
@@ -1423,7 +1426,7 @@ window.click_commitSimToLedger = async function() {
             let payload = {
                 transaction_type: fLine.transaction_type,
                 net_profit: fLine.net,
-                transaction_fees: fLine.fee
+                ...(typeof window.feePersistFields === 'function' ? window.feePersistFields(forensicResults, fLine.fee) : { transaction_fees: fLine.fee }) // writer lock
             };
             
             let dbPayload = { ...payload };
@@ -1448,7 +1451,7 @@ window.click_commitSimToLedger = async function() {
                 if (mainRow) {
                     mainRow.transaction_type = payload.transaction_type;
                     mainRow.net_profit = payload.net_profit;
-                    mainRow.transaction_fees = payload.transaction_fees;
+                    Object.assign(mainRow, payload); // fee fields only when the writer lock let them through
                 }
             }
             if (window.processedSalesDB) {
@@ -1458,7 +1461,7 @@ window.click_commitSimToLedger = async function() {
                 if (sibRow) {
                     sibRow.transaction_type = payload.transaction_type;
                     sibRow.net_profit = payload.net_profit;
-                    sibRow.transaction_fees = payload.transaction_fees;
+                    Object.assign(sibRow, payload); // fee fields only when the writer lock let them through
                 }
             }
         }

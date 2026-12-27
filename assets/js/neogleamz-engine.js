@@ -471,23 +471,148 @@ window.getRawMaterials = function(pName, qty = 1, visited = new Set()) {
     return res;
 };
 
+// Fee-rate table state (public.channel_fee_rates, loaded soft-fail by loadData through
+// applyChannelFeeRatesResult). null = no table yet: the built-in constants apply.
+// Status: 'loading' until the first load, then 'ok' (rows), 'empty' (zero rows) or 'error' (failed).
+if (window.channelFeeRatesDB === undefined) window.channelFeeRatesDB = null;
+if (window.channelFeeRatesStatus === undefined) window.channelFeeRatesStatus = 'loading';
+
 /**
- * Calculates platform transaction fees based dynamically on the parsed metric configurations.
+ * Maps a raw sales_ledger "Source" value to a fee channel. Check order is the historical one
+ * (manual first, then eBay), so 'ebay-us' is eBay and anything unknown (shopify_draft_order, a blank,
+ * a numeric source) is web.
+ * @param {*} source - Raw source value.
+ * @returns {'manual'|'ebay'|'etsy'|'tiktok'|'web'} Fee channel.
+ */
+window.normalizeFeeChannel = function(source) {
+    const src = source ? String(source).toLowerCase().trim() : 'web';
+    if (src.includes('manual')) return 'manual';
+    if (src.includes('ebay')) return 'ebay';
+    if (src.includes('etsy')) return 'etsy';
+    if (src.includes('tiktok')) return 'tiktok';
+    return 'web';
+};
+
+/**
+ * Strict numeric parse for stored money/rate values: finite numbers, or non-blank numeric strings.
+ * Anything else (null, '', 'abc', objects, Infinity) is NaN.
+ * @param {*} v - Raw value.
+ * @returns {number} Parsed value or NaN.
+ */
+const engineStrictNumber = (v) => {
+    if (typeof v === 'number') return isFinite(v) ? v : NaN;
+    if (typeof v === 'string' && v.trim() !== '') {
+        const n = Number(v);
+        return isFinite(n) ? n : NaN;
+    }
+    return NaN;
+};
+
+/**
+ * Finds the rate-table row for a channel: the row with the latest effective_from on or before the sale
+ * date (YYYY-MM-DD string compare; no usable sale date = the latest row). Rows with a non-finite or
+ * negative value, a percent above 1, or a malformed date are skipped as if absent.
+ * @param {string} channel - Normalized fee channel.
+ * @param {*} saleDate - Sale date (YYYY-MM-DD or an ISO timestamp), optional.
+ * @returns {{pct:number, flat:number}|null} The rate, or null when the built-in constants apply.
+ */
+const findChannelFeeRate = (channel, saleDate) => {
+    const table = window.channelFeeRatesDB;
+    if (!Array.isArray(table) || table.length === 0) return null;
+    const dateRe = /^\d{4}-\d{2}-\d{2}/;
+    const sale = (typeof saleDate === 'string' && dateRe.test(saleDate)) ? saleDate.slice(0, 10) : null;
+    let best = null;
+    let bestFrom = '';
+    table.forEach(row => {
+        if (!row || typeof row !== 'object' || row.channel !== channel) return;
+        const from = (typeof row.effective_from === 'string' && dateRe.test(row.effective_from)) ? row.effective_from.slice(0, 10) : null;
+        if (from === null) return;
+        const pct = engineStrictNumber(row.pct_rate);
+        const flat = engineStrictNumber(row.flat_fee);
+        if (!(pct >= 0 && pct <= 1) || !(flat >= 0)) return;
+        if (sale !== null && from > sale) return;
+        if (best === null || from > bestFrom) {
+            best = { pct, flat };
+            bestFrom = from;
+        }
+    });
+    return best;
+};
+
+/**
+ * Calculates the estimated platform transaction fee for a captured amount.
+ * Uses the dated per-channel rate table (window.channelFeeRatesDB) when it has a valid row for the
+ * channel dated on or before the sale; otherwise the built-in constants (manual 0, eBay blended %,
+ * everything else the Stripe formula). The seed rows equal the constants, so the arithmetic is the same
+ * two operations on the same doubles (bit-identical). The result is NOT quantized here.
  * @param {number} amt - Total Capture Amount string stripped into pure float.
  * @param {string} [source="web"] - Sales channel (eBay, web, etc.)
+ * @param {string} [saleDate] - Sale date (YYYY-MM-DD); omitted = the latest rate row.
  * @returns {number} The computed transaction overhead.
  */
-window.getEngineStripeFee = function(amt, source) { 
-    let parsedAmt = parseFloat(amt) || 0;
+window.getEngineStripeFee = function(amt, source, saleDate) {
+    const parsedAmt = parseFloat(amt) || 0;
     if (parsedAmt <= 0) return 0; // Prevent 30-cent phantom fees on $0 captures
-    
-    let src = source ? String(source).toLowerCase().trim() : 'web';
-    if (src.includes('manual')) return 0; // Manual invoices/cash bypass gateways
-    
-    if (src.includes('ebay')) {
-        return parsedAmt * window.NEOGLEAMZ_CONFIG.EBAY_BLENDED_FEE; 
+
+    const channel = window.normalizeFeeChannel(source);
+    const rate = findChannelFeeRate(channel, saleDate);
+    if (rate !== null) return (parsedAmt * rate.pct) + rate.flat;
+
+    if (channel === 'manual') return 0; // Manual invoices/cash bypass gateways
+    if (channel === 'ebay') {
+        return parsedAmt * window.NEOGLEAMZ_CONFIG.EBAY_BLENDED_FEE;
     }
-    return (parsedAmt * window.NEOGLEAMZ_CONFIG.STRIPE_PERCENTAGE) + window.NEOGLEAMZ_CONFIG.STRIPE_FLAT_FEE; 
+    return (parsedAmt * window.NEOGLEAMZ_CONFIG.STRIPE_PERCENTAGE) + window.NEOGLEAMZ_CONFIG.STRIPE_FLAT_FEE;
+};
+
+/**
+ * Stores the result of the soft-fail rate-table query. Never throws.
+ * Sets window.channelFeeRatesDB (array, or null on error / non-array) and window.channelFeeRatesStatus
+ * ('ok' rows loaded, 'empty' zero rows, 'error' failed).
+ * @param {{data:*, error:*}} res - Supabase query result.
+ * @returns {'ok'|'empty'|'error'} The new status.
+ */
+window.applyChannelFeeRatesResult = function(res) {
+    let db = null;
+    let status = 'error';
+    try {
+        if (res && typeof res === 'object' && !res.error && Array.isArray(res.data)) {
+            db = res.data.slice();
+            status = db.length > 0 ? 'ok' : 'empty';
+        }
+    } catch (_e) {
+        db = null;
+        status = 'error';
+    }
+    window.channelFeeRatesDB = db;
+    window.channelFeeRatesStatus = status;
+    return status;
+};
+
+// Fee sources that come from a payment record (not our own estimate). Exact string match only.
+const REAL_FEE_SOURCES = new Set(['shopify_order_tx', 'shopify_balance_tx', 'channel_report']);
+
+/**
+ * True only for a REAL fee source, by exact string match (no trimming, no case folding).
+ * @param {*} src - Raw sales_ledger.fee_source value.
+ * @returns {boolean}
+ */
+window.isRealFeeSource = function(src) {
+    return typeof src === 'string' && REAL_FEE_SOURCES.has(src);
+};
+
+/**
+ * Writer lock: the fee fields a DB writer may persist for an order. Returns {} when ANY row of the
+ * order carries a REAL stored fee_source (even if the engine rejected that fee), so a stored real fee is
+ * never replaced by an estimate; otherwise { transaction_fees: fee }. Always a fresh object.
+ * @param {Array} orderRows - The order's rows (ledger rows or engine output).
+ * @param {number} fee - The engine fee the caller would write.
+ * @returns {Object}
+ */
+window.feePersistFields = function(orderRows, fee) {
+    const rows = Array.isArray(orderRows) ? orderRows : [];
+    const locked = rows.some(r => r !== null && typeof r === 'object' && window.isRealFeeSource(r.fee_source));
+    return locked ? {} : { transaction_fees: fee };
 };
 
 window.getTransactionTypeOptions = function(selectedValue) {
@@ -570,8 +695,8 @@ window.quantizeEngineMoney = function(x) {
  *
  * Every processed row keeps its legacy fields and gains one additive key, `engineParts`
  * (v1): { v, cogsLine, cogsBasis, productSales, discount, shipCollected, taxCollected,
- * taxRefunded, exchangeCredit, concession, feeBasis, postageInNet, postageBasis,
- * postageSource, isCarrier, carrierTier }. `postageSource` is the raw sales_ledger.postage_source
+ * taxRefunded, exchangeCredit, concession, feeBasis, feeSource, feeRejected, taxRefundBasis,
+ * postageInNet, postageBasis, postageSource, isCarrier, carrierTier }. `postageSource` is the raw sales_ledger.postage_source
  * (string or null); it is never rendered directly (PF maps it through a fixed label table). `engineParts` is NOT a database column; every DB writer must
  * strip it (see the CSV import blocklist in sales-module.js).
  *
@@ -588,6 +713,22 @@ window.quantizeEngineMoney = function(x) {
  *   same non-empty tracking number, so one physical label is counted once (D19c).
  * - Gift / Warranty / NEEDS ATTENTION lines carry costs only: no list value, order total or balance
  *   becomes their revenue (D20 / D21); order-level shipping/tax/credit on them still count (Q-J).
+ *
+ * Fee and refunded-tax contract (plan feat-profit-numbers-fix-pass2.md, ADR DR-4):
+ * - A fee is REAL only when a row's `fee_source` is exactly 'shopify_order_tx', 'shopify_balance_tx' or
+ *   'channel_report'. The order's real fee is the largest such `transaction_fees` across its rows. It is
+ *   rejected (estimate used, reason in `feeRejected`) when any real row's fee is non-numeric ('invalid'),
+ *   below zero ('negative'), two real rows hold different non-zero cent values ('conflict'), or it is above
+ *   15% of the captured amount, 30% for eBay ('over-cap'); all compared in whole cents. A real $0 is
+ *   accepted; refunded orders keep their real fee (Q-F4).
+ * - Any other `fee_source` (NULL, '', 'estimated', unknown or wrong-case text) means estimate: a stored
+ *   `transaction_fees` is ignored and the dated rate table (getEngineStripeFee with the carrier's
+ *   sale_date) applies. Stored payouts are never read under any key.
+ * - `feeBasis`: 'Actual' (Shopify sources), 'Channel report', 'Estimated' (estimate, fee non-zero) or
+ *   'None' (fee 0). `feeSource` is the accepted fixed value or ''. `taxRefundBasis`: 'Exact' (stored
+ *   `refunded_tax`, the largest finite value >= 0 across rows, capped at the concession and the order tax),
+ *   'Estimated' (pro-rata, unchanged) or 'None' (no concession or no tax). Carrier row only; other rows
+ *   get 'None' / ''.
  * @param {Array} rows - Group of rows sharing the same Order ID.
  * @returns {Array} Processed rows with forensic net profit and inherited attributes.
  */
@@ -643,7 +784,6 @@ window.runForensicAccounting = function(rows) {
 
     // 1. RAW DATA HARVESTING
     let totalOrderCaptured = 0; // Inflated CSV total
-    let exactPayoutTotal = 0;
     let hasDbCosts = false;
     let maxCsvShipCost = 0;
     let firstRowWithMaxShipCostIndex = -1;
@@ -659,15 +799,27 @@ window.runForensicAccounting = function(rows) {
     let donorCount = 0;
     let donorValueTotal = 0;
     let replacementOwnMoney = 0;
+    // REAL fee harvest (ADR DR-4): whole-cent values of rows whose fee_source is a REAL value, plus the
+    // trust flags. A stored payout is never read under any key (the old payout branch was removed).
+    const realFeeCents = [];
+    let realFeeInvalid = false;
+    // Exact refunded tax: largest finite stored value >= 0 across rows; -1 = unknown on every row.
+    let storedRefundedTax = -1;
 
     // Harvest in carrier-key order (not input order) so float sums are identical for any permutation.
     carrierOrder.forEach(i => {
         const r = rows[i];
         let t = parseFloat(r.total || 0);
         if (t > totalOrderCaptured) totalOrderCaptured = t;
-        
-        if (parseFloat(r.dbActualPayout) > 0) exactPayoutTotal += parseFloat(r.dbActualPayout);
-        
+
+        if (window.isRealFeeSource(r.fee_source)) {
+            const storedFee = engineStrictNumber(r.transaction_fees);
+            if (isNaN(storedFee)) realFeeInvalid = true;
+            else realFeeCents.push({ cents: Math.round(q2(storedFee) * 100), src: r.fee_source });
+        }
+        const rt = engineStrictNumber(r.refunded_tax);
+        if (rt >= 0 && rt > storedRefundedTax) storedRefundedTax = rt;
+
         let sc = parseFloat(r.actual_shipping_cost || r.actualShipCost || 0);
         if (sc > 0) hasDbCosts = true;
         
@@ -898,11 +1050,35 @@ window.runForensicAccounting = function(rows) {
     // no fee, no exchange credit, no refund concession, net $0.00).
     const hasCarrier = carrierIdx !== -1;
     let orderStripeFee = 0;
+    // Fee contract (ADR DR-4): an accepted REAL fee replaces the estimate. feeSource is only ever one of
+    // the fixed REAL values or '' (a raw fee_source string is never echoed); feeRejected is '' or one of
+    // 'invalid' | 'negative' | 'conflict' | 'over-cap'.
+    let orderFeeSource = '';
+    let orderFeeRejected = '';
     if (hasCarrier) {
-        if (exactPayoutTotal > 0) {
-            orderStripeFee = q2(Math.max(0, trueOrderCaptured - exactPayoutTotal));
+        const carrierRow = processed[carrierIdx];
+        let realFee = null;
+        if (realFeeInvalid) {
+            orderFeeRejected = 'invalid';
+        } else if (realFeeCents.length > 0) {
+            // Order-level real fee = the largest stored value (any row may hold it; input order cannot matter).
+            // realFeeCents is in carrier-key order, so the reported source is input-order independent too.
+            let top = realFeeCents[0];
+            realFeeCents.forEach(f => { if (f.cents > top.cents) top = f; });
+            const nonZero = new Set(realFeeCents.filter(f => f.cents !== 0).map(f => f.cents));
+            // Cap in whole cents: fee <= 15% of the order's captured amount (30% for eBay).
+            const capPct = window.normalizeFeeChannel(carrierRow._src) === 'ebay' ? 30 : 15;
+            const capturedCents = Math.round(q2(trueOrderCaptured) * 100);
+            if (realFeeCents.some(f => f.cents < 0)) orderFeeRejected = 'negative';
+            else if (nonZero.size > 1) orderFeeRejected = 'conflict';
+            else if (top.cents * 100 > capturedCents * capPct) orderFeeRejected = 'over-cap';
+            else realFee = top;
+        }
+        if (realFee !== null) {
+            orderStripeFee = q2(realFee.cents / 100);
+            orderFeeSource = realFee.src;
         } else {
-            orderStripeFee = q2(window.getEngineStripeFee(trueOrderCaptured, processed[carrierIdx]._src));
+            orderStripeFee = q2(window.getEngineStripeFee(trueOrderCaptured, carrierRow._src, carrierRow.sale_date));
         }
     }
     const orderCredit = hasCarrier ? unspentExchangeCredit : 0;
@@ -911,10 +1087,21 @@ window.runForensicAccounting = function(rows) {
     const carrierChargesMemo = hasCarrier && !VOID_TYPES.has(typeOf(processed[carrierIdx]));
     const orderShipCollected = carrierChargesMemo ? totalShipping : 0;
     const orderTaxCollected = carrierChargesMemo ? totalTaxes : 0;
-    // Pro-rata refunded tax (owner default Q-H): concession x order tax / order charges.
-    const orderTaxRefunded = (orderConcession > 0 && orderTaxCollected > 0 && trueOrderCaptured > 0)
-        ? q2(Math.min(orderTaxCollected, orderConcession * orderTaxCollected / trueOrderCaptured))
-        : 0;
+    // Refunded tax: the exact stored value when one exists (capped at the concession and the order tax),
+    // else the pro-rata estimate (owner default Q-H): concession x order tax / order charges.
+    let orderTaxRefunded = 0;
+    let orderTaxRefundBasis = 'None';
+    if (orderConcession > 0 && orderTaxCollected > 0) {
+        if (storedRefundedTax >= 0) {
+            orderTaxRefunded = q2(Math.min(storedRefundedTax, orderConcession, orderTaxCollected));
+            orderTaxRefundBasis = 'Exact';
+        } else {
+            orderTaxRefunded = trueOrderCaptured > 0
+                ? q2(Math.min(orderTaxCollected, orderConcession * orderTaxCollected / trueOrderCaptured))
+                : 0;
+            orderTaxRefundBasis = 'Estimated';
+        }
+    }
     // Order-level (not row-level) "no label needed": postage_source 'not_required' on ANY row of the
     // order turns a $0 postage row from 'Missing' into 'None', which suppresses the RED FLAG `nolabel`.
     // A recorded cost > 0 always stays 'Recorded'. Arithmetic is unchanged. Before the column exists
@@ -980,7 +1167,12 @@ window.runForensicAccounting = function(rows) {
             taxRefunded: isCarrier ? orderTaxRefunded : 0,
             exchangeCredit: isCarrier ? q2(orderCredit) : 0,
             concession: isCarrier ? q2(orderConcession) : 0,
-            feeBasis: r.fee !== 0 ? 'Estimated' : 'None',
+            feeBasis: (isCarrier && orderFeeSource !== '')
+                ? (orderFeeSource === 'channel_report' ? 'Channel report' : 'Actual')
+                : (r.fee !== 0 ? 'Estimated' : 'None'),
+            feeSource: isCarrier ? orderFeeSource : '',
+            feeRejected: isCarrier ? orderFeeRejected : '',
+            taxRefundBasis: isCarrier ? orderTaxRefundBasis : 'None',
             postageInNet: isVoided ? 0 : q2(r.actShipCost),
             postageBasis: postageBasis,
             postageSource: (typeof r.postage_source === 'string' && r.postage_source !== '') ? r.postage_source : null,
