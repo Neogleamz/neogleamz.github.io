@@ -135,7 +135,7 @@ describe('Batch 2 write contract (K1): postage_source is written only as label_t
         expect(SRC.slice(start, end)).not.toMatch(/postage_source/);
     });
 
-    test('the ledger insert payload keys are exactly the pre-existing columns', () => {
+    test('the ledger insert payload keys are exactly the 47 stored columns (fee_source and refunded_tax included)', () => {
         const start = SRC.indexOf('ledgerRows.push({');
         const end = SRC.indexOf('});', start);
         expect(start).toBeGreaterThan(-1);
@@ -144,11 +144,11 @@ describe('Batch 2 write contract (K1): postage_source is written only as label_t
         expect(keys).toEqual([
             'order_id', 'line_item_id', 'sale_date', 'storefront_sku', 'recipe_item_uuid', 'qty_sold', 'actual_sale_price',
             'cogs_at_sale', 'subtotal', 'shipping', 'taxes', 'discount_code', 'discount_amount', 'total', 'Source',
-            'Outstanding Balance', 'transaction_fees', 'net_profit', 'financial_status', 'fulfillment_status', 'cancelled_at',
+            'Outstanding Balance', 'transaction_fees', 'fee_source', 'net_profit', 'financial_status', 'fulfillment_status', 'cancelled_at',
             'cancel_reason', 'lineitem_compare_at_price', 'lineitem_fulfillment_status', 'tags', 'currency', 'shipping_method',
             'shipping_city', 'shipping_province', 'shipping_zip', 'shipping_country', 'payment_method', 'risk_level',
             'customer_email_hash', 'customer_phone_hash', 'shipping_name_hash', 'shipping_address_hash', 'refunded_amount',
-            'tracking_number', 'carrier_name', 'actual_shipping_cost', 'actual_payout', 'linked_order_id', 'transaction_type', 'isFirstRow'
+            'refunded_tax', 'tracking_number', 'carrier_name', 'actual_shipping_cost', 'actual_payout', 'linked_order_id', 'transaction_type', 'isFirstRow'
         ]);
     });
 });

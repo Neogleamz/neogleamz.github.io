@@ -797,6 +797,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_document_getElementById_ceoBillingCsvUploadTest':
                     document.getElementById('ceoBillingCsvUploadTest').click();
                     break;
+                case 'click_chFeeAddRate':
+                    if (typeof window.click_chFeeAddRate === 'function') Promise.resolve(window.click_chFeeAddRate()).catch(() => {});
+                    break;
+                case 'click_chFeeRetry':
+                    if (typeof window.click_chFeeRetry === 'function') Promise.resolve(window.click_chFeeRetry()).catch(() => {});
+                    break;
                 case 'click_backfillFinancials_sales':
                     backfillFinancials('sales');
                     break;
