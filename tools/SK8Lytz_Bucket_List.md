@@ -19,12 +19,6 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### 🟠 P1 High Priority (Active Epics)
 ### Target: `main`
-**Epic: Refund Amount Sync (branch `fix/refund-amount-sync`)**
-*(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 28 default), from feat/profit-numbers-fix Batch 4.)*
-
-- [🚀] `fix/refund-amount-sync` : **Refund Amount Sync** - At least one partly refunded Shopify order shows a refund in Shopify that the sales ledger's refunded amount does not carry, so that order's profit is overstated. Find why the stored refunded amount misses it, repair it at the source with a failing test first, then refresh stored net with the ledger BACKFILL. The Batch 4 backfill preview flags every such order (refund-amount-differs). [Type: bug, numbers] [Files: supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, tests/webhook-fee-tax-helpers.test.js, tests/shopify-fee-backfill.test.js, tools/SK8Lytz_App_Master_Reference.md] *Batch 1 of 1 (pin the refunded-amount rule, repair one old row) done in commit `84a6661` (owner 'proceed' 2026-12-27, all defaults): root cause was the pre-v54 webhook rule that stored a refund only on fully returned rows, so #1063's shipping-only refund stayed 0 (fixed in v54; no later delivery for that order); the rule moved unchanged into a tested REFUNDED AMOUNT DECISION block (webhook redeploys at /ship-it); one guarded repair set #1063's refunded amount to 11.97 and refunded tax to 0, and the owner's ↻ BACKFILL refreshed its stored net 118.98 → 107.01 (total $4,008.00; no other order moved). 3254/3254 tests (was 3214), ESLint 0, XSS 0 new; SQL applied: yes (data only, one row). Pass plan: [docs/plans/fix-refund-amount-sync.md](../docs/plans/fix-refund-amount-sync.md).* {FU: none → done} Shipped pass 1 (refunded-amount rule pinned by tests; #1063 repaired) in 06e3e15 on 2026-12-27 — released v1.7.1. shopify-webhook deployed v58 → v59 from main after pre-flight (deployed v58 equalled the pre-merge source; no new columns; unsigned request refused with 401). Done (close gate passed).
-
-### Target: `main`
 **Epic: Pending Database Item (branch `chore/pending-db-item`)**
 *(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 32 default), from feat/profit-numbers-fix Batch 3.)*
 
@@ -68,6 +62,12 @@ This document acts as the permanent, living task tracker integrated directly wit
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Epic: Refund Amount Sync (branch `fix/refund-amount-sync`)**
+*(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 28 default), from feat/profit-numbers-fix Batch 4.)*
+
+- [🚀] `fix/refund-amount-sync` : **Refund Amount Sync** - At least one partly refunded Shopify order shows a refund in Shopify that the sales ledger's refunded amount does not carry, so that order's profit is overstated. Find why the stored refunded amount misses it, repair it at the source with a failing test first, then refresh stored net with the ledger BACKFILL. The Batch 4 backfill preview flags every such order (refund-amount-differs). [Type: bug, numbers] [Files: supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, tests/webhook-fee-tax-helpers.test.js, tests/shopify-fee-backfill.test.js, tools/SK8Lytz_App_Master_Reference.md] *Batch 1 of 1 (pin the refunded-amount rule, repair one old row) done in commit `84a6661` (owner 'proceed' 2026-12-27, all defaults): root cause was the pre-v54 webhook rule that stored a refund only on fully returned rows, so #1063's shipping-only refund stayed 0 (fixed in v54; no later delivery for that order); the rule moved unchanged into a tested REFUNDED AMOUNT DECISION block (webhook redeploys at /ship-it); one guarded repair set #1063's refunded amount to 11.97 and refunded tax to 0, and the owner's ↻ BACKFILL refreshed its stored net 118.98 → 107.01 (total $4,008.00; no other order moved). 3254/3254 tests (was 3214), ESLint 0, XSS 0 new; SQL applied: yes (data only, one row). Pass plan: [docs/plans/fix-refund-amount-sync.md](../docs/plans/fix-refund-amount-sync.md).* {FU: none → done} Shipped pass 1 (refunded-amount rule pinned by tests; #1063 repaired) in 06e3e15 on 2026-12-27 — released v1.7.1. shopify-webhook deployed v58 → v59 from main after pre-flight (deployed v58 equalled the pre-merge source; no new columns; unsigned request refused with 401). Done (close gate passed).
 
 ### Target: `main`
 **Epic: Profit Numbers Fix (branch `feat/profit-numbers-fix`)**
