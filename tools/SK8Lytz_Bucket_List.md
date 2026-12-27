@@ -22,7 +22,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 **Epic: Refund Amount Sync (branch `fix/refund-amount-sync`)**
 *(Logged by `/bucketlist` — 2026-12-27, owner click (Batch 4 question 28 default), from feat/profit-numbers-fix Batch 4.)*
 
-- [ ] `fix/refund-amount-sync` : **Refund Amount Sync** - At least one partly refunded Shopify order shows a refund in Shopify that the sales ledger's refunded amount does not carry, so that order's profit is overstated. Find why the stored refunded amount misses it, repair it at the source with a failing test first, then refresh stored net with the ledger BACKFILL. The Batch 4 backfill preview flags every such order (refund-amount-differs). [Type: bug, numbers] [Files: supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, tests/webhook-fee-tax-helpers.test.js, tests/shopify-fee-backfill.test.js, tools/SK8Lytz_App_Master_Reference.md]
+- [ ] `fix/refund-amount-sync` : **Refund Amount Sync** - At least one partly refunded Shopify order shows a refund in Shopify that the sales ledger's refunded amount does not carry, so that order's profit is overstated. Find why the stored refunded amount misses it, repair it at the source with a failing test first, then refresh stored net with the ledger BACKFILL. The Batch 4 backfill preview flags every such order (refund-amount-differs). [Type: bug, numbers] [Files: supabase/functions/shopify-webhook/index.ts, scripts/backfill-shopify-operational-data.js, tests/webhook-fee-tax-helpers.test.js, tests/shopify-fee-backfill.test.js, tools/SK8Lytz_App_Master_Reference.md] *Batch 1 of 1 (pin the refunded-amount rule, repair one old row) done in commit `84a6661` (owner 'proceed' 2026-12-27, all defaults): root cause was the pre-v54 webhook rule that stored a refund only on fully returned rows, so #1063's shipping-only refund stayed 0 (fixed in v54; no later delivery for that order); the rule moved unchanged into a tested REFUNDED AMOUNT DECISION block (webhook redeploys at /ship-it); one guarded repair set #1063's refunded amount to 11.97 and refunded tax to 0, and the owner's ↻ BACKFILL refreshed its stored net 118.98 → 107.01 (total $4,008.00; no other order moved). 3254/3254 tests (was 3214), ESLint 0, XSS 0 new; SQL applied: yes (data only, one row). Pass plan: [docs/plans/fix-refund-amount-sync.md](../docs/plans/fix-refund-amount-sync.md).* {FU: none → done}
 
 ### Target: `main`
 **Epic: Pending Database Item (branch `chore/pending-db-item`)**
@@ -58,6 +58,9 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Anything noticed and not fixed lands here (one bullet per item) unless it fits an open task. `/wind-down` triages it into tasks — see CLAUDE.md § No orphaned findings.*
 
 - 📥 2026-12-27 · Med · from feat/profit-numbers-fix batch 4 testing guide · The FULL SQL BACKUP button can report success when the local engine cannot be reached; until fixed, confirm a backup by the new dump files [Files: assets/js/system-tools-module.js]
+- 📥 2026-12-27 · Med · from fix/refund-amount-sync map · Database review items found during mapping; details held outside the repo [Files: to be set when triaged]
+- 📥 2026-12-27 · Med · from fix/refund-amount-sync map · One server-side maintenance item; details held outside the repo [Files: to be set when triaged]
+- 📥 2026-12-27 · Med · from feat/profit-numbers-fix batch 4 testing · An admin-tool issue seen once during testing, not yet explained [Files: to be set when triaged]
 
 
 

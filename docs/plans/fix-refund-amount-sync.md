@@ -191,7 +191,7 @@ Threshold applied (website scope; a real bug a user can hit, or Medium-or-higher
 - One server-side maintenance item found during mapping; details held in scratch → 📥 Logged to Inbox
 - An admin-tool issue seen once during testing, not yet explained → 📥 Logged to Inbox
 - One further preview-flagged item awaits owner review → 🚫 No task: below threshold (explained by exchange pricing from Batch 1)
-- N minor items below threshold (documentation wording drift and similar): not listed.
+- N minor items below threshold (documentation wording drift and similar): not listed. → 🚫 No task: below threshold
 
 ## Follow-ups
 (none yet; filled at the close gate)
