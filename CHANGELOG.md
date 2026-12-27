@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.12] - 2026-12-26
+
+### ✨ Features & Bug Fixes
+- `fix/hub-followups` : **Hub Follow-ups** — Done (2 batches). The cycle-count and SOP camera phone links are now checked by the server: the Hub registers each link before showing its QR code, links expire and are removed when the window closes, and a refused link shows "Could not start a secure link. Reload the Hub and try again." with no unchecked fallback. The camera phone page only follows Hub messages addressed to it, cycle counts sent from the phone are range-checked and must match a listed item, and the phone scanner now names the real reason when its camera cannot start (and tries again on a tab tap). After updating, reload open Hub tabs and scan a fresh QR code. Pass 2 in `637e184`.
+
 ## [1.6.11] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
