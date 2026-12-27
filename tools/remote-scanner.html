@@ -878,6 +878,7 @@
         let activeItemCost = null;  // { itemKey, cost } from the PC's latest stock update
 
         let html5QrCode = null;
+        let cameraFailed = false;   // true after a failed camera start; a preview-tab tap retries it
         let frameGrabberTimer = null;
         let isProcessingScan = false;
 
@@ -1016,12 +1017,23 @@
                     throw new Error('Supabase SDK missing.');
                 }
 
+                // The link is opened with server-checked access only; an old cached pairing
+                // helper without the link API stops here instead of opening an unchecked link.
+                if (typeof PE.linkTopic !== 'function' || typeof PE.isValidLinkTopic !== 'function' || typeof PE.linkChannelOptions !== 'function') {
+                    updateStatus('error', 'Pairing Unavailable', 'The pairing helper is out of date. Reload this page.');
+                    return;
+                }
+                const channelName = PE.linkTopic('cc', pairingId);
+                if (!PE.isValidLinkTopic(channelName)) {
+                    updateStatus('error', 'Pairing Code Missing', 'Invalid pairing link. Scan the QR code on your PC again.');
+                    return;
+                }
+
                 supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-                const channelName = `neogleamz-cc-sync-${pairingId}`;
 
                 updateStatus('loading', 'Connecting...', 'Opening the pairing channel...');
 
-                syncChannel = supabaseClient.channel(channelName);
+                syncChannel = supabaseClient.channel(channelName, PE.linkChannelOptions());
                 attachDeviceNonce(syncChannel, deviceNonce);
 
                 // PAIRING_ACK for this device is the go signal: start the camera and cockpit.
@@ -1224,7 +1236,25 @@
                     }
                 });
                 
+                // A join the server refuses (or that times out) before the first success means the
+                // link is not valid (closed, renewed or expired on the PC): show it and stop. After
+                // the first success the client rejoins by itself, so later reports change nothing.
+                let everJoined = false;
                 syncChannel.subscribe((status) => {
+                    if (status === 'SUBSCRIBED') everJoined = true;
+                    if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && !everJoined && !hasSession && !pairingRefused) {
+                        pairingRefused = true;
+                        isDesktopActive = false;
+                        if (handshakeInterval) {
+                            clearInterval(handshakeInterval);
+                            handshakeInterval = null;
+                        }
+                        updateStatus('error', 'Could not join the secure link', 'Scan the new QR code on your PC.');
+                        const refusedChannel = syncChannel;
+                        syncChannel = null;
+                        try { supabaseClient.removeChannel(refusedChannel); } catch (e) { /* already gone */ }
+                        return;
+                    }
                     if (status === 'SUBSCRIBED' && !hasSession && !pairingRefused) {
                         updateStatus('loading', 'Securing handshake...', 'Waiting for PC to confirm this device...');
 
@@ -1263,7 +1293,8 @@
         // Camera and Barcode Scanning Engine
         async function startCameraEngine() {
             if (html5QrCode) return;
-            
+            const retrying = cameraFailed;
+
             const readerEl = document.getElementById("barcode-reader");
             if (readerEl) readerEl.innerHTML = '';
             
@@ -1288,16 +1319,41 @@
                     }
                 );
                 
+                cameraFailed = false;
+                if (retrying) updateStatus('ready', 'Bridge Connected ✓', 'Rear camera active. Align barcode inside scanner frame.');
                 updateCameraPreviewLayout();
                 startFrameStreaming();
             } catch(err) {
                 console.error("Camera engine failed:", err);
-                if (window.location.protocol === 'http:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-                    updateStatus('error', 'Insecure Context (HTTP)', 'Mobile browsers block real-time WebRTC camera streams on non-secure HTTP. Use HTTPS, or enable "Insecure origins treated as secure" in Chrome flags (`chrome://flags/#unsafely-treat-insecure-origin-as-secure`) for this IP.');
-                } else {
-                    updateStatus('error', 'Camera Blocked', 'Allow camera access permission and reload.');
-                }
+                // Patched 2026-12-26: a failed start keeps no half-built camera (so a preview-tab tap can
+                // retry), and the message names the real reason instead of always blaming plain HTTP.
+                html5QrCode = null;
+                cameraFailed = true;
+                const reason = describeCameraError(err);
+                updateStatus('error', reason.title, reason.subtitle);
             }
+        }
+
+        // Turns a camera start failure into an on-screen reason. The library rejects with an Error or a
+        // plain string ("... error = NotAllowedError: ..."), so the error name is read from either.
+        function describeCameraError(err) {
+            const text = typeof err === 'string' ? err : ((err && err.message) || '');
+            const found = /\b(Not[A-Za-z]*Error|Overconstrained[A-Za-z]*Error|SecurityError|AbortError)\b/.exec(text);
+            const name = (err && typeof err === 'object' && err.name && err.name !== 'Error') ? err.name : (found ? found[1] : '');
+            const retry = ' Then tap PHONE ONLY to try again.';
+            if (window.isSecureContext === false || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+                return { title: 'Insecure Context (HTTP)', subtitle: 'This browser does not treat the page as secure, so it blocks the live camera. Use HTTPS, or enable "Insecure origins treated as secure" (chrome://flags/#unsafely-treat-insecure-origin-as-secure) for this address and fully restart Chrome.' };
+            }
+            if (name === 'NotAllowedError' || name === 'SecurityError') {
+                return { title: 'Camera Blocked', subtitle: 'Camera permission is blocked for this page. Allow it in the browser site settings.' + retry };
+            }
+            if (name === 'NotReadableError' || name === 'AbortError') {
+                return { title: 'Camera In Use', subtitle: 'Another app or browser tab is using the camera. Close it.' + retry };
+            }
+            if (name === 'NotFoundError' || name.indexOf('Overconstrained') === 0) {
+                return { title: 'No Rear Camera Found', subtitle: 'The browser could not open a rear camera.' + retry };
+            }
+            return { title: 'Camera Could Not Start', subtitle: 'Reason: ' + (name || 'unknown') + '.' + retry };
         }
 
         function shutdownCameraEngine() {
@@ -1436,7 +1492,9 @@
             
             updateCameraPreviewLayout();
             triggerHaptic(50);
-            
+            // A camera that failed to start gets another try on any preview-tab tap.
+            if (cameraFailed && isDesktopActive) startCameraEngine();
+
             // Notify PC about switcher change
             if (syncChannel && isDesktopActive) {
                 syncChannel.send({

@@ -346,6 +346,118 @@
         });
     }
 
+    // ---------------------------------------------------------------- server-checked links
+    // Plan: docs/plans/fix-hub-followups-pass2.md (Builder A). The Hub registers each link with
+    // the server before showing the QR code and removes it when the screen closes or renews.
+
+    /** Link name prefixes for the two Hub-to-phone tools (cycle count, packing camera). */
+    const LINK_TOPIC_PREFIXES = Object.freeze({
+        cc: 'neogleamz-cc-sync-',
+        camera: 'neogleamz-camera-sync-'
+    });
+    /** The only link names the server accepts: one of the prefixes plus a 32-hex pairing id. */
+    const LINK_TOPIC_RE = /^neogleamz-(cc|camera)-sync-[0-9a-f]{32}$/;
+    /** Channel option for every link: opens it with server-checked access. */
+    const LINK_CHANNEL_OPTIONS = Object.freeze({ config: Object.freeze({ private: true }) });
+    /**
+     * A fresh copy of the link channel option for each channel() call. The client library rewrites
+     * the options object it is given, so it must never receive the frozen constant above.
+     */
+    function linkChannelOptions() {
+        return { config: { private: true } };
+    }
+    /** Links older than this are cleared by the Hub when it registers a new one. */
+    const LINK_CLEANUP_AGE_MS = 24 * 60 * 60 * 1000;
+
+    /** Builds the link name for kind 'cc' or 'camera'; throws a TypeError on bad input. */
+    function linkTopic(kind, id) {
+        if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(LINK_TOPIC_PREFIXES, kind)) {
+            throw new TypeError('PairingEngine: unknown link kind');
+        }
+        if (!isValidPairingId(id)) throw new TypeError('PairingEngine: invalid pairing id');
+        return LINK_TOPIC_PREFIXES[kind] + id;
+    }
+
+    /** True only for a link name of exactly one of the two shapes. */
+    function isValidLinkTopic(s) {
+        return typeof s === 'string' && LINK_TOPIC_RE.test(s);
+    }
+
+    /**
+     * Registers a link with the server (client: the database client, injected). First clears
+     * links older than 24 hours (best effort: errors there are ignored), then inserts a row with
+     * the topic only; the server sets the owner and the expiry. nowMs is optional (defaults to the
+     * current time) and only sets the clean-up cutoff. Never throws.
+     * @returns {Promise<{ok:true} | {ok:false, reason:'invalid_topic'|'failed'} | {ok:false, reason:'rejected', message:string}>}
+     */
+    async function registerLink(client, topic, nowMs) {
+        if (!isValidLinkTopic(topic)) return { ok: false, reason: 'invalid_topic' };
+        const now = isFiniteNumber(nowMs) ? nowMs : Date.now();
+        try {
+            const cutoff = new Date(now - LINK_CLEANUP_AGE_MS).toISOString();
+            await client.from('phone_links').delete().lt('created_at', cutoff);
+        } catch (_e) {
+            // best-effort clean-up; the registration below decides the result
+        }
+        try {
+            const res = await client.from('phone_links').insert({ topic: topic });
+            if (!res || typeof res !== 'object') return { ok: false, reason: 'failed' };
+            if (res.error) {
+                const msg = res.error && typeof res.error.message === 'string' ? res.error.message : String(res.error);
+                return { ok: false, reason: 'rejected', message: msg };
+            }
+            return { ok: true };
+        } catch (_e) {
+            return { ok: false, reason: 'failed' };
+        }
+    }
+
+    /**
+     * Removes a registered link (client injected). Callers may fire and forget. Never throws.
+     * @returns {Promise<{ok:boolean}>}
+     */
+    async function revokeLink(client, topic) {
+        if (!isValidLinkTopic(topic)) return { ok: false };
+        try {
+            const res = await client.from('phone_links').delete().eq('topic', topic);
+            return { ok: !!res && typeof res === 'object' && !res.error };
+        } catch (_e) {
+            return { ok: false };
+        }
+    }
+
+    // ---------------------------------------------------------------- save-count input bounds
+
+    /** Largest quantity a phone save-count message may carry. */
+    const AUDIT_QTY_MAX = 1000000;
+    /** Longest notes text a phone save-count message may set. */
+    const AUDIT_NOTES_MAX = 500;
+    const DECIMAL_RE = /^[0-9]{1,7}(\.[0-9]{1,6})?$/;
+
+    /**
+     * A quantity from 0 to AUDIT_QTY_MAX (decimals allowed), or null. Accepts a number or a plain
+     * decimal string ("7", "2.25"); refuses negatives, NaN, Infinity, blank, hex, exponent and
+     * non-number values (booleans, arrays, objects).
+     */
+    function boundedAuditQuantity(v) {
+        let n;
+        if (typeof v === 'number') n = v;
+        else if (typeof v === 'string' && DECIMAL_RE.test(v)) n = Number(v);
+        else return null;
+        if (!Number.isFinite(n) || n < 0 || n > AUDIT_QTY_MAX) return null;
+        return n === 0 ? 0 : n;
+    }
+
+    /** Notes text cut to AUDIT_NOTES_MAX characters (never splitting a two-part character); '' for non-strings. */
+    function boundedAuditNotes(s) {
+        if (typeof s !== 'string') return '';
+        if (s.length <= AUDIT_NOTES_MAX) return s;
+        let out = s.slice(0, AUDIT_NOTES_MAX);
+        const last = out.charCodeAt(out.length - 1);
+        if (last >= 0xD800 && last <= 0xDBFF) out = out.slice(0, -1);
+        return out;
+    }
+
     const PairingEngine = Object.freeze({
         UNCLAIMED_TTL_MS: UNCLAIMED_TTL_MS,
         CLAIMED_MAX_MS: CLAIMED_MAX_MS,
@@ -370,7 +482,19 @@
         buildCapturePath: buildCapturePath,
         issuedPathFromMediaUrl: issuedPathFromMediaUrl,
         isIssuedMediaUrl: isIssuedMediaUrl,
-        renderQrToImage: renderQrToImage
+        renderQrToImage: renderQrToImage,
+        LINK_TOPIC_PREFIXES: LINK_TOPIC_PREFIXES,
+        LINK_TOPIC_RE: LINK_TOPIC_RE,
+        LINK_CHANNEL_OPTIONS: LINK_CHANNEL_OPTIONS,
+        linkChannelOptions: linkChannelOptions,
+        linkTopic: linkTopic,
+        isValidLinkTopic: isValidLinkTopic,
+        registerLink: registerLink,
+        revokeLink: revokeLink,
+        AUDIT_QTY_MAX: AUDIT_QTY_MAX,
+        AUDIT_NOTES_MAX: AUDIT_NOTES_MAX,
+        boundedAuditQuantity: boundedAuditQuantity,
+        boundedAuditNotes: boundedAuditNotes
     });
 
     if (typeof root !== 'undefined' && root) root.PairingEngine = PairingEngine;

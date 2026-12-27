@@ -1340,12 +1340,19 @@ window.runVelocityzExplosion = function() {
 //   carries the claiming device's nonce (ccIsFromPairedPhone).
 // - An unclaimed pairing is replaced after 10 minutes (new id, new QR); a claimed one ends at the
 //   4-hour cap. The channel is removed and the timer cleared on every way out of the modal.
+// - Server-checked links (docs/plans/fix-hub-followups-pass2.md): the link is registered with the
+//   server before the channel opens or the QR code is drawn, the channel is opened with the
+//   server-checked option, and the link is removed on every way out. If the server refuses the
+//   registration or the join, the modal shows an error; there is no fallback to an unchecked link.
 window.ccSyncChannel = null;
 let ccPairing = null;       // current pairing record (memory only)
 let ccPairingTimer = null;  // unclaimed renewal or claimed cap
+let ccLinkTopic = null;     // registered link name of the current (or starting) pairing
+let ccStartSeq = 0;         // bumped by every start and stop; an older start still in flight then gives up
 let currentPreviewMode = 'phone'; // phone | pc | both
 
 const CC_PAIRING_ERROR_TEXT = 'Could not create a secure pairing code. Reload the Hub and try again.';
+const CC_SECURE_LINK_ERROR_TEXT = 'Could not start a secure link. Reload the Hub and try again.';
 const CC_LINK_ERROR_TEXT = 'Could not build the pairing link. Check the IP override and click Update.';
 const CC_FRAME_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const CC_QR_SIZE = 256;
@@ -1376,6 +1383,22 @@ function ccIsFromPairedPhone(pairingId, envelope) {
     if (!ccPairing || ccPairing.id !== pairingId || !ccPairingIsClaimed()) return false;
     const payload = envelope ? envelope.payload : null;
     return !!payload && typeof payload === 'object' && payload.deviceNonce === ccPairing.deviceNonce;
+}
+
+/**
+ * True when a phone-sent item key is one of the item list's own option values (the same list the
+ * phone's directory was built from). The blank "choose" option counts only when allowBlank is set.
+ * Compares strings only, never looks a key up on an object.
+ */
+function ccIsKnownAuditItem(value, allowBlank) {
+    if (typeof value !== 'string') return false;
+    if (value === '') return !!allowBlank;
+    const select = document.getElementById('stockzAuditItemSelect');
+    if (!select) return false;
+    for (let i = 0; i < select.options.length; i++) {
+        if (select.options[i].value === value) return true;
+    }
+    return false;
 }
 
 /**
@@ -1466,7 +1489,7 @@ function ccSchedulePairingTimer() {
         }
         if (PE.pairingState(ccPairing, Date.now()) === 'expired') {
             sysLog('[Realtime Scanner] Pairing expired. Creating a fresh one-time QR code.');
-            window.startCcPairing();
+            window.startCcPairing().catch(() => {}); // never rejects; failures show in the modal
         } else {
             ccSchedulePairingTimer();
         }
@@ -1513,7 +1536,12 @@ function ccRenderPairingQr() {
     return PE.renderQrToImage(img, url, CC_QR_SIZE, (err) => {
         sysLog(`[Realtime Scanner] QR code could not be drawn: ${err.message}`, true);
     }).then((ok) => {
-        if (!ccPairing || ccPairing.id !== pairingId) return false;
+        if (!ccPairing || ccPairing.id !== pairingId) {
+            // The pairing ended while drawing (Close, refused join): never leave its QR on screen.
+            // A newer draw would have made ok false, so this only clears this pairing's own code.
+            if (ok && img) img.removeAttribute('src');
+            return false;
+        }
         if (ok) {
             if (!ccPairingIsClaimed()) ccSetPairingStatus('Waiting for phone to scan...');
         } else {
@@ -1525,10 +1553,16 @@ function ccRenderPairingQr() {
     });
 }
 
-/** Opens the channel for one pairing and wires the handshake plus the guarded phone handlers. */
+/**
+ * Opens the server-checked channel for one registered pairing and wires the handshake plus the
+ * guarded phone handlers. Throws (opening nothing) when the pairing helper lacks the link API.
+ */
 function ccOpenPairingChannel(pairingId) {
     const PE = window.PairingEngine;
-    const channel = supabaseClient.channel(`neogleamz-cc-sync-${pairingId}`);
+    if (!PE || typeof PE.linkTopic !== 'function' || typeof PE.linkChannelOptions !== 'function') {
+        throw new Error('pairing helper is out of date');
+    }
+    const channel = supabaseClient.channel(PE.linkTopic('cc', pairingId), PE.linkChannelOptions());
     window.ccSyncChannel = channel;
 
     // Handshake: the phone's ping carries its device nonce; reply with PAIRING_ACK or PAIRING_REFUSED.
@@ -1642,9 +1676,11 @@ function ccOpenPairingChannel(pairingId) {
     channel.on('broadcast', { event: 'MOBILE_ITEM_SELECTED' }, (envelope) => {
         if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         const value = envelope.payload.value;
-        if (typeof value === 'string') {
-            window.selectStockzAuditItem(value);
+        if (!ccIsKnownAuditItem(value, true)) {
+            sysLog('[Realtime Scanner] Ignored a phone item selection that is not in the item list.', true);
+            return;
         }
+        window.selectStockzAuditItem(value);
     });
 
     // Listen for phone-side planning slider changes
@@ -1674,107 +1710,184 @@ function ccOpenPairingChannel(pairingId) {
     channel.on('broadcast', { event: 'MOBILE_SAVE_COUNT' }, async (envelope) => {
         if (!ccIsFromPairedPhone(pairingId, envelope)) return;
         const payload = envelope.payload;
-        if (typeof payload.value !== 'undefined' && typeof payload.qty !== 'undefined' && Number.isFinite(Number(payload.qty))) {
-            const qty = Number(payload.qty);
-            const auditModal = document.getElementById('stockzAuditModal');
-            if (auditModal && auditModal.style.display === 'flex') {
-                if (payload.value === window.currentAuditItemKey) {
-                    const countInput = document.getElementById('stockzAuditCountInput');
-                    const deltaInput = document.getElementById('stockzAuditDeltaInput');
-                    const reasonSelect = document.getElementById('stockzAuditReasonSelect');
-                    const notesInput = document.getElementById('stockzAuditNotesInput');
+        // Only a listed item and a quantity from 0 to the cap are used; notes are cut to the cap.
+        const qty = PE.boundedAuditQuantity(payload.qty);
+        if (qty === null) {
+            sysLog('[Realtime Scanner] Ignored a phone count with a missing or out-of-range quantity.', true);
+            showToast('Phone count ignored: the quantity must be a number from 0 to ' + PE.AUDIT_QTY_MAX.toLocaleString() + '.', 'error');
+            return;
+        }
+        if (!ccIsKnownAuditItem(payload.value, false)) {
+            sysLog('[Realtime Scanner] Ignored a phone count for an item that is not in the item list.', true);
+            return;
+        }
+        const auditModal = document.getElementById('stockzAuditModal');
+        if (!auditModal || auditModal.style.display !== 'flex') return;
+        if (payload.value !== window.currentAuditItemKey) return;
 
-                    const validReasons = ['Periodic Stock Audit', 'Damaged / Expired Goods', 'Prototype Consumed', 'Production Consumed', 'Supplier Shortage / Overage'];
-                    if (payload.reasonCode && !validReasons.includes(payload.reasonCode)) {
-                        showToast("Outdated mobile scanner version detected. Requesting mobile reload...", "error");
-                        await ccSendToPhone('PC_OUTDATED_MOBILE', {});
-                        return;
-                    }
-                    if (reasonSelect && payload.reasonCode) reasonSelect.value = payload.reasonCode;
-                    if (notesInput && typeof payload.notes === 'string') notesInput.value = payload.notes;
+        const countInput = document.getElementById('stockzAuditCountInput');
+        const deltaInput = document.getElementById('stockzAuditDeltaInput');
+        const reasonSelect = document.getElementById('stockzAuditReasonSelect');
+        const notesInput = document.getElementById('stockzAuditNotesInput');
 
-                    if (payload.auditMode === 'delta') {
-                        const expected = window.currentAuditItemExpectedStock || 0;
-                        const delta = qty - expected;
-                        if (deltaInput) deltaInput.value = delta;
-                        if (countInput) countInput.value = '';
-                        // Switch UI to delta mode
-                        const deltaBtn = document.getElementById('stockzAuditModeBtn_delta');
-                        if (deltaBtn) window.switchStockzAuditMode(deltaBtn);
-                    } else {
-                        if (countInput) countInput.value = qty;
-                        if (deltaInput) deltaInput.value = '';
-                        // Switch UI to reconciliation mode
-                        const reconBtn = document.getElementById('stockzAuditModeBtn_reconciliation');
-                        if (reconBtn) window.switchStockzAuditMode(reconBtn);
-                    }
+        const validReasons = ['Periodic Stock Audit', 'Damaged / Expired Goods', 'Prototype Consumed', 'Production Consumed', 'Supplier Shortage / Overage'];
+        if (payload.reasonCode && !validReasons.includes(payload.reasonCode)) {
+            showToast("Outdated mobile scanner version detected. Requesting mobile reload...", "error");
+            await ccSendToPhone('PC_OUTDATED_MOBILE', {});
+            return;
+        }
+        if (reasonSelect && payload.reasonCode) reasonSelect.value = payload.reasonCode;
+        if (notesInput && typeof payload.notes === 'string') notesInput.value = PE.boundedAuditNotes(payload.notes);
 
-                    window.updateStockzAuditDeltaValuation();
+        if (payload.auditMode === 'delta') {
+            const expected = window.currentAuditItemExpectedStock || 0;
+            const delta = qty - expected;
+            if (deltaInput) deltaInput.value = delta;
+            if (countInput) countInput.value = '';
+            // Switch UI to delta mode
+            const deltaBtn = document.getElementById('stockzAuditModeBtn_delta');
+            if (deltaBtn) window.switchStockzAuditMode(deltaBtn);
+        } else {
+            if (countInput) countInput.value = qty;
+            if (deltaInput) deltaInput.value = '';
+            // Switch UI to reconciliation mode
+            const reconBtn = document.getElementById('stockzAuditModeBtn_reconciliation');
+            if (reconBtn) window.switchStockzAuditMode(reconBtn);
+        }
 
-                    await window.submitStockzAudit();
+        window.updateStockzAuditDeltaValuation();
 
-                    if (payload.close) {
-                        window.closeStockzAuditModal({ phoneSaved: true });
-                    }
-                }
-            }
+        await window.submitStockzAudit();
+
+        if (payload.close) {
+            window.closeStockzAuditModal({ phoneSaved: true });
         }
     });
 
+    // A join the server refuses (or that times out) before the first success ends the pairing
+    // with the secure-link error; nothing falls back to an unchecked link. After the first
+    // success the client rejoins by itself, so later reports are only logged.
+    let joined = false;
     channel.subscribe((status) => {
         sysLog(`[Realtime Scanner] Channel subscription: ${status}`);
+        if (status === 'SUBSCRIBED') {
+            joined = true;
+            return;
+        }
+        if (joined || (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT')) return;
+        if (!ccPairing || ccPairing.id !== pairingId) return;
+        sysLog(`[Realtime Scanner] Secure link refused (${status}).`, true);
+        window.stopCcPairing();
+        const img = document.getElementById('stockzAuditMobileQRCodeImg');
+        if (img) img.removeAttribute('src');
+        ccShowPairingError(CC_SECURE_LINK_ERROR_TEXT);
     });
 }
 
 /**
- * Starts a fresh one-time pairing for the cycle-count modal (ending any previous one), opens its
- * channel and draws its QR code. Returns false (with a visible error) when it cannot start.
+ * Starts a fresh one-time pairing for the cycle-count modal (ending any previous one): registers
+ * the link with the server, then opens its server-checked channel and draws its QR code.
+ * Asynchronous; resolves true when the QR code is on its way, false (with a visible error, or
+ * silently when a newer start or a Close replaced it) when it cannot start. Never rejects.
  */
-window.startCcPairing = function() {
+window.startCcPairing = async function() {
     window.stopCcPairing();
+    const seq = ++ccStartSeq;
     ccResetPhonePanel();
     ccShowPairingCode(null);
     ccSetPairingStatus('Generating one-time QR code...');
+    const img = document.getElementById('stockzAuditMobileQRCodeImg');
+    if (img) img.removeAttribute('src');
+
+    // Ends this start with an error state, unless a newer start or a Close already replaced it.
+    const failClosed = (text) => {
+        if (seq !== ccStartSeq) return false;
+        window.stopCcPairing();
+        if (img) img.removeAttribute('src');
+        ccShowPairingError(text);
+        return false;
+    };
 
     const PE = window.PairingEngine;
-    let pairingId;
+    let pairing;
+    let topic;
     try {
         if (!PE) throw new Error('pairing engine not loaded');
         if (typeof supabaseClient === 'undefined' || !supabaseClient) throw new Error('Supabase client is not initialized yet');
-        pairingId = PE.generatePairingId(window.crypto);
-        ccPairing = PE.createPairing(pairingId, Date.now());
-        ccOpenPairingChannel(pairingId);
+        if (typeof PE.linkTopic !== 'function' || typeof PE.registerLink !== 'function') throw new Error('pairing helper is out of date');
+        const pairingId = PE.generatePairingId(window.crypto);
+        pairing = PE.createPairing(pairingId, Date.now());
+        topic = PE.linkTopic('cc', pairingId);
     } catch (err) {
         sysLog(`[Realtime Scanner] Pairing could not start: ${err.message}`, true);
-        window.stopCcPairing();
-        const img = document.getElementById('stockzAuditMobileQRCodeImg');
-        if (img) img.removeAttribute('src');
-        ccShowPairingError();
-        return false;
+        return failClosed();
     }
 
-    sysLog(`[Realtime Scanner] New one-time pairing ${pairingId}`);
-    ccSchedulePairingTimer();
-    ccShowPairingCode(pairingId);
-    ccRenderPairingQr();
-    return true;
+    try {
+        // The link is stored on the server before any channel opens or any QR code is drawn.
+        ccLinkTopic = topic;
+        const reg = await PE.registerLink(supabaseClient, topic);
+        if (seq !== ccStartSeq) {
+            // Closed or restarted while registering: remove this link again and open nothing.
+            PE.revokeLink(supabaseClient, topic).catch(() => {});
+            return false;
+        }
+        if (!reg || !reg.ok) {
+            sysLog(`[Realtime Scanner] Secure link was not registered (${reg ? reg.reason : 'failed'}).`, true);
+            ccLinkTopic = null;
+            return failClosed(CC_SECURE_LINK_ERROR_TEXT);
+        }
+        ccPairing = pairing;
+        ccOpenPairingChannel(pairing.id);
+        // A join refused at once has already ended the pairing and shown the error.
+        if (seq !== ccStartSeq) return false;
+
+        sysLog(`[Realtime Scanner] New one-time pairing ${pairing.id}`);
+        ccSchedulePairingTimer();
+        ccShowPairingCode(pairing.id);
+        ccRenderPairingQr();
+        return true;
+    } catch (err) {
+        sysLog(`[Realtime Scanner] Secure link could not start: ${err.message}`, true);
+        return failClosed(CC_SECURE_LINK_ERROR_TEXT);
+    }
 };
 
+/** True while a pairing is active or its link is still being registered. */
+function ccPairingActiveOrStarting() {
+    return !!(ccPairing || ccLinkTopic);
+}
+
 /**
- * Ends the current pairing: clears the timer, tells a linked phone the session is over
- * (closeEvent, default PC_DISCARD_AND_BACK) and removes the channel.
+ * Ends the current pairing: cancels a start still registering, clears the timer, tells a linked
+ * phone the session is over (closeEvent, default PC_DISCARD_AND_BACK), removes the channel and
+ * then removes the link from the server.
  */
 window.stopCcPairing = function(closeEvent) {
+    ccStartSeq++;
     ccClearPairingTimer();
     const channel = window.ccSyncChannel;
     const pairing = ccPairing;
+    const topic = ccLinkTopic;
     window.ccSyncChannel = null;
     ccPairing = null;
-    if (!channel) return;
+    ccLinkTopic = null;
+    // Fire and forget: the helper never throws and reports failure in its result only.
+    const revoke = () => {
+        const PE = window.PairingEngine;
+        if (!topic || !PE || typeof PE.revokeLink !== 'function') return;
+        if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+        PE.revokeLink(supabaseClient, topic).catch(() => {});
+    };
+    if (!channel) {
+        revoke();
+        return;
+    }
     const removeIt = () => {
         try {
             if (typeof supabaseClient !== 'undefined' && supabaseClient) supabaseClient.removeChannel(channel);
         } catch (err) { console.warn(err); }
+        revoke();
     };
     if (pairing && pairing.claimedAt !== null) {
         let sent;
@@ -2286,11 +2399,12 @@ window.updateLocalIPQRCode_audit = function() {
         savedIP = cleanIp;
     }
     
-    // Redraw the QR for the same pairing (no new id); start one if none is active.
+    // Redraw the QR for the same pairing (no new id); start one if none is active. A start still
+    // registering draws its QR later and picks up the new host then.
     if (ccPairing) {
         ccRenderPairingQr();
-    } else {
-        window.startCcPairing();
+    } else if (!ccPairingActiveOrStarting()) {
+        window.startCcPairing().catch(() => {}); // never rejects; failures show in the modal
     }
     alert("QR code updated with host override: " + savedIP);
 };
@@ -2598,9 +2712,10 @@ window.openStockzAuditModal = function(itemKey, preSelectTab = 'audit') {
     const wasOpen = modal.style.display === 'flex';
     modal.style.display = 'flex';
 
-    // A fresh one-time phone pairing each time the modal opens (kept while it stays open).
-    if (!wasOpen || !ccPairing) {
-        window.startCcPairing();
+    // A fresh one-time phone pairing each time the modal opens (kept while it stays open, and not
+    // restarted while its link is still being registered).
+    if (!wasOpen || !ccPairingActiveOrStarting()) {
+        window.startCcPairing().catch(() => {}); // never rejects; failures show in the modal
     }
 
     const submitBtn = document.getElementById('stockzAuditSubmitBtn');
