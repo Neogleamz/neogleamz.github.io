@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.6.14] - 2026-12-27
+
+### ✨ Features & Bug Fixes
+- `feat/profit-numbers-fix` (progress — pass 3 in `4bcfcd5`) : **Profit Numbers Fix** — The Shopify order webhook (now v58) no longer overwrites a real processing fee or any stored payout when an order is updated, stamps new orders as estimated, and stores the exact refunded sales tax Shopify reports. PROFIT FORENSICZ shows where each fee and refunded-tax figure came from (Actual, Channel report or Estimated; Exact or Estimated), and its "Actual inputs" count now includes orders with a real fee. In REVENUEZ → ORDERZ the always-empty "Actual Payout" column is now a "Fee basis" badge column, and order text with symbols displays exactly as stored. New CHANNEL FEES card in NEXUZ → SALEZ lists the dated fee rates per channel and adds new ones (rates are added, never edited). No profit number changes in this release. The task stays open for Batch 4 (real fee backfill).
+
 ## [1.6.13] - 2026-12-26
 
 ### ✨ Features & Bug Fixes
