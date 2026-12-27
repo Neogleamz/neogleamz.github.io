@@ -125,4 +125,4 @@ Master Reference Mermaid edits (same task, `chore(ledger)` commit): add a CHANNE
 
 ## Out-of-scope findings
 - Missing label postage on recent orders overstates net by roughly a few hundred dollars (real wrong-money bug; confirm it is covered by the open label-cost task or log it) [Files: assets/js/neogleamz-engine.js, assets/js/sales-module.js] → 🚫 No task: one-off owner action (import the label Billing CSVs; the importer shipped in feat/label-cost-source)
-- N minor items below threshold (parked ideas such as statement importers, a header-level order table and PROFIT FORENSICZ phases 2-3 are features, not bugs, and stay parked in the ledger).
+- N minor items below threshold (parked ideas such as statement importers, a header-level order table and PROFIT FORENSICZ phases 2-3 are features, not bugs, and stay parked in the ledger). → 🚫 No task: below threshold
