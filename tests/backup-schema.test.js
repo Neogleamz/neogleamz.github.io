@@ -72,6 +72,26 @@ describe('executeExport Guardrail', () => {
         expect(window.XLSX.writeFile).toHaveBeenCalled();
     });
 
+    test('a listed table that does not exist in the database yet is skipped, not fatal: file written, never queried, message names it', async () => {
+        // Database has every listed table except channel_fee_rates (e.g. the client shipped before its migration ran).
+        const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+        const listed = [...src.matchAll(/tableName:\s*'([a-z_]+)'/g)].map(m => m[1]);
+        expect(listed).toContain('channel_fee_rates');
+        mockSupabaseClient.rpc.mockResolvedValue(tableList(...listed.filter(n => n !== 'channel_fee_rates')));
+        mockSupabaseClient.from.mockReturnValue({
+            select: jest.fn().mockResolvedValue({ data: [], error: null })
+        });
+
+        await window.executeExport();
+
+        expect(mockSupabaseClient.from).not.toHaveBeenCalledWith('channel_fee_rates');
+        expect(window.XLSX.writeFile).toHaveBeenCalled();
+        expect(window.setMasterStatus).not.toHaveBeenCalledWith('Export Error', 'mod-error');
+        expect(msgEl.classList.contains('mod-success')).toBe(true);
+        expect(msgEl.textContent).toBe('Backup downloaded (skipped tables not created yet: channel_fee_rates).');
+        expect(window.sysLog).toHaveBeenCalledWith('Backup skipped tables not created yet: channel_fee_rates');
+    });
+
     test('crash_telemetry and spot_sessions (phone app tables) are skipped: file written, no alert, never queried', async () => {
         mockSupabaseClient.rpc.mockResolvedValue(tableList('full_landed_costs', 'product_recipes', 'crash_telemetry', 'spot_sessions'));
         const queried = [];
@@ -133,7 +153,9 @@ describe('executeExport Guardrail', () => {
 
     test('success shows "Backup downloaded." then clears after 4 seconds', async () => {
         jest.useFakeTimers();
-        mockSupabaseClient.rpc.mockResolvedValue(tableList('full_landed_costs'));
+        // Every listed table exists in the database (the normal case).
+        const listed = [...fs.readFileSync(MODULE_PATH, 'utf-8').matchAll(/tableName:\s*'([a-z_]+)'/g)].map(m => m[1]);
+        mockSupabaseClient.rpc.mockResolvedValue(tableList(...listed));
         mockSupabaseClient.from.mockReturnValue({ select: jest.fn().mockResolvedValue({ data: [], error: null }) });
 
         await window.executeExport();
@@ -177,5 +199,16 @@ describe('executeExport Guardrail', () => {
         expect(ignoredNames).toEqual(expect.arrayContaining(['crash_telemetry', 'spot_sessions']));
         expect(appNames).not.toEqual(expect.arrayContaining(['crash_telemetry']));
         expect(appNames).not.toEqual(expect.arrayContaining(['spot_sessions']));
+    });
+
+    test('source pin: channel_fee_rates (website rate table) is on the backup list and not on the skip list', () => {
+        const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+        const appBlock = src.slice(src.indexOf('const APP_TABLES = ['), src.indexOf('const IGNORED_TABLES'));
+        const ignoredStart = src.indexOf('const IGNORED_TABLES = [');
+        const ignoredBlock = src.slice(ignoredStart, src.indexOf('];', ignoredStart));
+
+        expect(appBlock).toMatch(/tableName:\s*'channel_fee_rates',\s*sheetName:\s*'Channel_Fee_Rates',\s*conflictKey:\s*'id'/);
+        expect(ignoredBlock).not.toContain("'channel_fee_rates'");
+        expect('Channel_Fee_Rates'.length).toBeLessThanOrEqual(31);
     });
 });

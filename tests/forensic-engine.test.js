@@ -23,6 +23,21 @@
  *  Q7 #1017 / #1019: free swaps of the returned item (the order total is the original order), as D19b assumes.
  *  Q8 #1041 missing discount on the warranty line: leave the data alone (no engine cap at the order total).
  *  Q9 BACKFILL gap for legacy "Refunded -" rows: deferred to Batch 2 (analytics-module.js is not touched here).
+ *
+ * Owner answers for feat/profit-numbers-fix Batch 2 "Schema + engine fees / refunded tax" (plan
+ * docs/plans/feat-profit-numbers-fix-pass2.md), all defaults accepted 2026-12-26:
+ *  Q6  Old payout backfill: unknown. A read-only review list is produced; the engine ignores stored payouts
+ *      under every key (the dead payout branch is removed, pin FF-5).
+ *  Q7  Configuration re-check: reported in the step report, nothing changed.
+ *  Q8  No importers for eBay / Etsy / TikTok statements in this task; those channels use the dated rate table.
+ *  Q9  eBay rate: the table is seeded equal to today's constants (23.88%, no flat fee), so no number moves.
+ *  Q10 Restated approvals: rate panel in B3; refunded orders keep their real fee (pin FF-R); API version
+ *      pinned; no force-sync enrichment.
+ *  Q11 The rate table is readable and writable by admin accounts only.
+ *  Q12 Rate history is append-only by convention (one rule for every command).
+ *  Q13 The read-only Shopify probe runs at the start of B3, not B2.
+ *  Q14 The BRAINZ backup restore is not fee-locked (a restore is a deliberate whole-database overwrite).
+ *  Q15 Keep the new channel_fee_rates table and add it to the backup list in this batch.
  */
 
 // Live BOM cost stub (per unit). FX-1 uses recipe C, whose live cost (25) differs from its snapshot (20).
@@ -50,6 +65,7 @@ beforeEach(() => {
     LIVE_COST.A = 20.00;
     LIVE_COST.B = 10.00;
     LIVE_COST.C = 25.00;
+    window.channelFeeRatesDB = null; // no rate table unless a test sets one
 });
 
 // ---------- helpers ----------
@@ -194,6 +210,66 @@ const B1_FX = {
     ]
 };
 
+// ---------- Batch 2 fixtures (plan feat-profit-numbers-fix-pass2.md test plan; synthetic) ----------
+const REAL = 'shopify_order_tx';
+// FX-1 base shape: price 100, discount 10, shipping 8, tax 5, total 103, snapshot COGS 20, label 6.50.
+// Estimate fee 103 x 0.029 + 0.30 = 3.287 -> 3.29; net 90 + 8 - 3.29 - 6.50 - 20 = 68.21.
+const fx1 = (over) => line({ internal_recipe_name: 'C', actual_sale_price: 100, discount_amount: 10, shipping: 8, taxes: 5, total: 103, cogs_at_sale: 20.00, actual_shipping_cost: 6.50, ...over });
+// FF-2 shape: carrier is row 1 (line id '1'); captured 60 + 40 + 8 + 5 = 113; estimate 3.277 + 0.30 -> 3.58.
+const ff2 = (o1, o2) => [
+    line({ line_item_id: '1', actual_sale_price: 60, shipping: 8, taxes: 5, total: 0, cogs_at_sale: 10, ...o1 }),
+    line({ line_item_id: '2', actual_sale_price: 40, total: 113, cogs_at_sale: 10, ...o2 })
+];
+// eBay shape (FX-8): captured 50; estimate 50 x 0.2388 = 11.94; cap 30% = 15.00. Same shape on web: estimate 1.75, cap 7.50.
+const shape50 = (over) => line({ Source: 'eBay', actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10, ...over });
+// FX-7 shape: captured 114; estimate 3.306 + 0.30 -> 3.61; concession 30; pro-rata refunded tax 30 x 6 / 114 = 1.5789 -> 1.58.
+const fx7 = (over) => line({ transaction_type: 'Refund', actual_sale_price: 100, shipping: 8, taxes: 6, total: 114, refunded_amount: 30, actual_shipping_cost: 6, cogs_at_sale: 20, ...over });
+// FT-6 shape: two rows; captured 100 + 20 + 8 + tax.
+const ft6 = (tax, rt1, rt2) => [
+    line({ transaction_type: 'Refund', line_item_id: '1', actual_sale_price: 100, shipping: 8, taxes: tax, total: 128 + tax, refunded_amount: 30, actual_shipping_cost: 6, cogs_at_sale: 20, refunded_tax: rt1 }),
+    line({ line_item_id: '2', actual_sale_price: 20, total: 0, cogs_at_sale: 5, refunded_tax: rt2 })
+];
+
+const B2_FX = {
+    'FF-1': () => [fx1({ fee_source: REAL, transaction_fees: 2.75 })],
+    'FF-1-balance': () => [fx1({ fee_source: 'shopify_balance_tx', transaction_fees: 2.75 })],
+    'FF-1-report': () => [fx1({ fee_source: 'channel_report', transaction_fees: 2.75 })],
+    'FF-2': () => ff2({}, { fee_source: REAL, transaction_fees: 3.50 }),
+    'FF-3a': () => [fx1({ fee_source: REAL, transaction_fees: -1.00 })],
+    'FF-3b-ok': () => [fx1({ fee_source: REAL, transaction_fees: 15.45 })],
+    'FF-3b-over': () => [fx1({ fee_source: REAL, transaction_fees: 15.46 })],
+    'FF-3c-ebay-ok': () => [shape50({ fee_source: REAL, transaction_fees: 15.00 })],
+    'FF-3c-ebay-over': () => [shape50({ fee_source: REAL, transaction_fees: 15.01 })],
+    'FF-3c-web-ok': () => [shape50({ Source: 'web', fee_source: REAL, transaction_fees: 7.50 })],
+    'FF-3c-web-over': () => [shape50({ Source: 'web', fee_source: REAL, transaction_fees: 7.51 })],
+    'FF-3d-conflict': () => ff2({ fee_source: REAL, transaction_fees: 3.00 }, { fee_source: REAL, transaction_fees: 3.50 }),
+    'FF-3d-equal': () => ff2({ fee_source: 'shopify_balance_tx', transaction_fees: 3.50 }, { fee_source: REAL, transaction_fees: '3.50' }),
+    'FF-3d-zero-and-real': () => ff2({ fee_source: REAL, transaction_fees: 0 }, { fee_source: REAL, transaction_fees: 3.50 }),
+    'FF-3e-invalid': () => [fx1({ fee_source: REAL, transaction_fees: 'abc' })],
+    'FF-3e-null-fee': () => [fx1({ fee_source: REAL, transaction_fees: null })],
+    'FF-3e-hostile': () => [fx1({ fee_source: '<img src=x onerror=alert(1)>', transaction_fees: 2.00 })],
+    'FF-3e-case': () => [fx1({ fee_source: 'SHOPIFY_ORDER_TX', transaction_fees: 2.00 })],
+    'FF-3e-padded': () => [fx1({ fee_source: ' shopify_order_tx', transaction_fees: 2.00 })],
+    'FF-3f': () => [fx1({ fee_source: REAL, transaction_fees: 0 })],
+    'FF-4-null': () => [fx1({ fee_source: null, transaction_fees: 2.00 })],
+    'FF-4-empty': () => [fx1({ fee_source: '', transaction_fees: 2.00 })],
+    'FF-4-estimated': () => [fx1({ fee_source: 'estimated', transaction_fees: 2.00 })],
+    'FF-5': () => [fx1({ dbActualPayout: 90, actual_payout: 90 })],
+    'FF-6': () => [line({ internal_recipe_name: 'Z', actual_sale_price: 0, total: 0, fee_source: REAL, transaction_fees: 0.50 })],
+    'FF-R': () => [fx7({ fee_source: REAL, transaction_fees: 3.00 })],
+    'FT-1': () => [fx7({ refunded_tax: 2.50 })],
+    'FT-2': () => [fx7({ refunded_tax: 0 })],
+    'FT-3a': () => [fx7({ refunded_tax: 9.00 })],
+    'FT-3b': () => [fx7({ refunded_tax: 5, refunded_amount: 3 })],
+    'FT-4-null': () => [fx7({ refunded_tax: null })],
+    'FT-4-empty': () => [fx7({ refunded_tax: '' })],
+    'FT-4-negative': () => [fx7({ refunded_tax: -1 })],
+    'FT-4-text': () => [fx7({ refunded_tax: 'abc' })],
+    'FT-6a': () => ft6(6, 2.50, 4.00),
+    'FT-6b': () => ft6(3.50, 2.50, 4.00),
+    'FT-6c': () => [fx1({ refunded_tax: 2.00 })]
+};
+
 // ---------- fixtures (§9.2) ----------
 const FX = {
     'FX-1': () => [line({ internal_recipe_name: 'C', actual_sale_price: 100, discount_amount: 10, shipping: 8, taxes: 5, total: 103, cogs_at_sale: 20.00, actual_shipping_cost: 6.50 })],
@@ -217,7 +293,8 @@ const FX = {
     'FX-9': () => [line({ actual_sale_price: 60, total: 60, actual_shipping_cost: 0, cogs_at_sale: 15 })],
     'FX-10': () => [line({ transaction_type: 'Gift', actual_sale_price: 40, discount_amount: 40, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })],
     'FX-11': () => [line({ transaction_type: 'Warranty', actual_sale_price: 100, total: 0, actual_shipping_cost: 5, cogs_at_sale: 10 })],
-    ...B1_FX
+    ...B1_FX,
+    ...B2_FX
 };
 
 describe('Cent quantizer (Q-I: half away from zero)', () => {
@@ -754,5 +831,384 @@ describe('STATZ hub card (syncStatzStats via neogleamz:processed-sales)', () => 
         expect(read('statStatzRawExp')).toBe('$188.00');
         // ORDERZ keeps the legacy unit count (Q-B).
         expect(read('statOrderzUnits')).toBe('11');
+    });
+});
+
+// =====================================================================================================
+// Batch 2: real fees, dated fee-rate table, exact refunded tax (plan feat-profit-numbers-fix-pass2.md)
+// Cents below are hand-derived from the engine arithmetic (see the shape comments above B2_FX).
+// =====================================================================================================
+const feeOf = (p) => p.find(r => r.engineParts.isCarrier);
+
+describe('Batch 2 fee source contract (FF fixtures)', () => {
+    test('FF-1: a real fee on the carrier row replaces the estimate (98 - 2.75 - 6.50 - 20 = 68.75)', () => {
+        const p = run(FX['FF-1']());
+        expect(summarize(p)).toMatchObject({ fees: 275, net: 6875, residual: 0 });
+        expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Actual', feeSource: 'shopify_order_tx', feeRejected: '' });
+    });
+
+    test('FF-1 variants: balance transactions are Actual, a channel report is badged Channel report', () => {
+        const b = run(FX['FF-1-balance']());
+        expect(summarize(b)).toMatchObject({ fees: 275, net: 6875 });
+        expect(feeOf(b).engineParts).toMatchObject({ feeBasis: 'Actual', feeSource: 'shopify_balance_tx', feeRejected: '' });
+        const c = run(FX['FF-1-report']());
+        expect(summarize(c)).toMatchObject({ fees: 275, net: 6875 });
+        expect(feeOf(c).engineParts).toMatchObject({ feeBasis: 'Channel report', feeSource: 'channel_report', feeRejected: '' });
+    });
+
+    test('FF-2: a real fee stored on a non-carrier row is used, for both input orders', () => {
+        const rows = FX['FF-2']();
+        [rows, [...rows].reverse()].forEach(order => {
+            const p = run(order);
+            expect(summarize(p)).toMatchObject({ fees: 350, gross: 10800, cogs: 2000, net: 8450, residual: 0 });
+            const carrier = feeOf(p);
+            expect(carrier.line_item_id).toBe('1');
+            expect(carrier.fee).toBe(3.5);
+            expect(carrier.engineParts).toMatchObject({ feeBasis: 'Actual', feeSource: 'shopify_order_tx', feeRejected: '' });
+            const other = p.find(r => !r.engineParts.isCarrier);
+            expect(other.fee).toBe(0);
+            expect(other.engineParts).toMatchObject({ feeBasis: 'None', feeSource: '', feeRejected: '', taxRefundBasis: 'None' });
+        });
+    });
+
+    test('FF-3a: a negative real fee is rejected and the estimate is used', () => {
+        const p = run(FX['FF-3a']());
+        expect(summarize(p)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+        expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: 'negative' });
+    });
+
+    test('FF-3b: the 15% cap on $103.00 is $15.45 (accepted) and $15.46 is rejected (whole-cent compare)', () => {
+        const ok = run(FX['FF-3b-ok']());
+        expect(summarize(ok)).toMatchObject({ fees: 1545, net: 5605, residual: 0 });
+        expect(feeOf(ok).engineParts).toMatchObject({ feeBasis: 'Actual', feeRejected: '' });
+        const over = run(FX['FF-3b-over']());
+        expect(summarize(over)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+        expect(feeOf(over).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: 'over-cap' });
+    });
+
+    test('FF-3c: eBay cap is 30% ($15.00 of $50), web cap is 15% ($7.50 of $50)', () => {
+        expect(summarize(run(FX['FF-3c-ebay-ok']()))).toMatchObject({ fees: 1500, net: 2000, residual: 0 });
+        const eo = run(FX['FF-3c-ebay-over']());
+        expect(summarize(eo)).toMatchObject({ fees: 1194, net: 2306, residual: 0 });
+        expect(feeOf(eo).engineParts.feeRejected).toBe('over-cap');
+        expect(summarize(run(FX['FF-3c-web-ok']()))).toMatchObject({ fees: 750, net: 2750, residual: 0 });
+        const wo = run(FX['FF-3c-web-over']());
+        expect(summarize(wo)).toMatchObject({ fees: 175, net: 3325, residual: 0 });
+        expect(feeOf(wo).engineParts.feeRejected).toBe('over-cap');
+    });
+
+    test('FF-3d: two different real fees conflict (estimate 3.58); equal copies are accepted (3.50)', () => {
+        const c = run(FX['FF-3d-conflict']());
+        expect(summarize(c)).toMatchObject({ fees: 358, net: 8442, residual: 0 });
+        expect(feeOf(c).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: 'conflict' });
+        const e = run(FX['FF-3d-equal']());
+        expect(summarize(e)).toMatchObject({ fees: 350, net: 8450, residual: 0 });
+        expect(feeOf(e).engineParts.feeRejected).toBe('');
+        // A real zero next to a real non-zero is not a conflict; the largest value wins.
+        const z = run(FX['FF-3d-zero-and-real']());
+        expect(summarize(z)).toMatchObject({ fees: 350, net: 8450, residual: 0 });
+        expect(feeOf(z).engineParts).toMatchObject({ feeBasis: 'Actual', feeRejected: '' });
+    });
+
+    test('FF-3e: a real source with a non-numeric fee is invalid; hostile or wrong-case sources are estimates and never echoed', () => {
+        ['FF-3e-invalid', 'FF-3e-null-fee'].forEach(id => {
+            const p = run(FX[id]());
+            expect(summarize(p)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+            expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: 'invalid' });
+        });
+        ['FF-3e-hostile', 'FF-3e-case', 'FF-3e-padded'].forEach(id => {
+            const p = run(FX[id]());
+            expect(summarize(p)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+            expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: '' });
+            expect(JSON.stringify(p[0].engineParts)).not.toMatch(/img|onerror|SHOPIFY/);
+        });
+    });
+
+    test('FF-3f (pin, Review Focus): a real fee of exactly $0 is accepted as a real zero', () => {
+        const p = run(FX['FF-3f']());
+        expect(summarize(p)).toMatchObject({ fees: 0, net: 7150, residual: 0 });
+        expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Actual', feeSource: 'shopify_order_tx', feeRejected: '' });
+    });
+
+    test('FF-4: a stored fee with no real source (NULL, empty, estimated) is ignored, exactly as today', () => {
+        ['FF-4-null', 'FF-4-empty', 'FF-4-estimated'].forEach(id => {
+            const p = run(FX[id]());
+            expect(summarize(p)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+            expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Estimated', feeSource: '', feeRejected: '' });
+        });
+    });
+
+    test('FF-5 (red first): a stored payout under any key is ignored (old dead branch gave fee 13.00)', () => {
+        const p = run(FX['FF-5']());
+        expect(summarize(p)).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+        expect(feeOf(p).fee).toBe(3.29);
+    });
+
+    test('FF-6: a real fee on an order with a $0 captured base is rejected over-cap (documented limitation)', () => {
+        const p = run(FX['FF-6']());
+        expect(summarize(p)).toMatchObject({ fees: 0, net: 0, residual: 0 });
+        expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'None', feeSource: '', feeRejected: 'over-cap' });
+    });
+
+    test('FF-R (Q-F4): a refunded order keeps its real fee (79 - (30 - 1.58) = 50.58)', () => {
+        const p = run(FX['FF-R']());
+        expect(summarize(p)).toMatchObject({ fees: 300, taxRefunded: 158, gross: 7958, net: 5058, residual: 0 });
+        expect(feeOf(p).engineParts).toMatchObject({ feeBasis: 'Actual', feeSource: 'shopify_order_tx', taxRefundBasis: 'Estimated' });
+    });
+
+    test('an estimated order emits the new keys with their neutral values', () => {
+        const p = run(FX['FX-1']());
+        expect(p[0].engineParts).toMatchObject({ v: 1, feeBasis: 'Estimated', feeSource: '', feeRejected: '', taxRefundBasis: 'None' });
+        const ig = run(FX['FX-6']());
+        expect(ig[0].engineParts).toMatchObject({ feeBasis: 'None', feeSource: '', feeRejected: '', taxRefundBasis: 'None' });
+    });
+});
+
+// ---------- dated fee-rate table ----------
+const SEEDS = () => [
+    { id: 's1', channel: 'web', pct_rate: 0.029, flat_fee: 0.3, effective_from: '2000-01-01' },
+    { id: 's2', channel: 'ebay', pct_rate: 0.2388, flat_fee: 0, effective_from: '2000-01-01' },
+    { id: 's3', channel: 'etsy', pct_rate: 0.029, flat_fee: 0.3, effective_from: '2000-01-01' },
+    { id: 's4', channel: 'tiktok', pct_rate: 0.029, flat_fee: 0.3, effective_from: '2000-01-01' },
+    { id: 's5', channel: 'manual', pct_rate: 0, flat_fee: 0, effective_from: '2000-01-01' }
+];
+// The same seeds typed the way numeric(7,5) / numeric(10,2) text would arrive if serialized as strings.
+const SEEDS_TEXT = () => [
+    { id: 't1', channel: 'web', pct_rate: '0.02900', flat_fee: '0.30', effective_from: '2000-01-01' },
+    { id: 't2', channel: 'ebay', pct_rate: '0.23880', flat_fee: '0.00', effective_from: '2000-01-01' },
+    { id: 't3', channel: 'etsy', pct_rate: '0.02900', flat_fee: '0.30', effective_from: '2000-01-01' },
+    { id: 't4', channel: 'tiktok', pct_rate: '0.02900', flat_fee: '0.30', effective_from: '2000-01-01' },
+    { id: 't5', channel: 'manual', pct_rate: '0.00000', flat_fee: '0.00', effective_from: '2000-01-01' }
+];
+
+describe('Batch 2 dated fee-rate table (FR fixtures)', () => {
+    test('FR-rate-1: the latest row dated on or before the sale wins; no sale date means the latest row', () => {
+        window.channelFeeRatesDB = [...SEEDS(), { id: 'n1', channel: 'web', pct_rate: 0.03, flat_fee: 0.25, effective_from: '2026-06-01' }];
+        // 103 x 0.03 + 0.25 = 3.34 -> net 98 - 3.34 - 6.50 - 20 = 68.16
+        expect(summarize(run([fx1({ sale_date: '2026-05-31' })]))).toMatchObject({ fees: 329, net: 6821, residual: 0 });
+        expect(summarize(run([fx1({ sale_date: '2026-06-01' })]))).toMatchObject({ fees: 334, net: 6816, residual: 0 });
+        expect(summarize(run([fx1({ sale_date: '2026-06-01T15:04:05+00:00' })]))).toMatchObject({ fees: 334, net: 6816 });
+        expect(summarize(run([fx1({ sale_date: null })]))).toMatchObject({ fees: 334, net: 6816, residual: 0 });
+        expect(summarize(run([fx1({})]))).toMatchObject({ fees: 334, net: 6816 });
+        // The table is read regardless of row order.
+        window.channelFeeRatesDB = [{ id: 'n1', channel: 'web', pct_rate: 0.03, flat_fee: 0.25, effective_from: '2026-06-01' }, ...SEEDS()].reverse();
+        expect(summarize(run([fx1({ sale_date: '2026-05-31' })])).fees).toBe(329);
+        expect(summarize(run([fx1({ sale_date: '2026-06-02' })])).fees).toBe(334);
+    });
+
+    test('FR-rate-1b: the carrier row\'s sale date drives the lookup, for any input order', () => {
+        window.channelFeeRatesDB = [...SEEDS(), { id: 'n1', channel: 'web', pct_rate: 0.03, flat_fee: 0.25, effective_from: '2026-06-01' }];
+        const rows = ff2({ sale_date: '2026-06-05' }, { sale_date: '2026-05-01' });
+        // carrier is row 1 (2026-06-05): 113 x 0.03 + 0.25 = 3.64
+        expect(summarize(run(rows)).fees).toBe(364);
+        expect(summarize(run([...rows].reverse())).fees).toBe(364);
+    });
+
+    test('FR-rate-2: no table, an empty table, or an invalid latest row all fall back to 3.29', () => {
+        [undefined, null, [], 'not-an-array', {}].forEach(db => {
+            window.channelFeeRatesDB = db;
+            expect(summarize(run([fx1({ sale_date: '2026-12-01' })])).fees).toBe(329);
+        });
+        const bad = [
+            { channel: 'web', pct_rate: 2, flat_fee: 0.3, effective_from: '2026-01-01' },
+            { channel: 'web', pct_rate: 'abc', flat_fee: 0.3, effective_from: '2026-01-02' },
+            { channel: 'web', pct_rate: 0.05, flat_fee: -1, effective_from: '2026-01-03' },
+            { channel: 'web', pct_rate: 0.05, flat_fee: 'x', effective_from: '2026-01-04' },
+            { channel: 'web', pct_rate: -0.01, flat_fee: 0, effective_from: '2026-01-05' },
+            { channel: 'web', pct_rate: null, flat_fee: 0, effective_from: '2026-01-06' },
+            { channel: 'web', pct_rate: '', flat_fee: 0, effective_from: '2026-01-07' },
+            { channel: 'web', pct_rate: 0.05, flat_fee: null, effective_from: '2026-01-08' },
+            { channel: 'web', pct_rate: Infinity, flat_fee: 0, effective_from: '2026-01-09' },
+            { channel: 'web', pct_rate: 0.05, flat_fee: 0, effective_from: 'garbage' },
+            { channel: 'web', pct_rate: 0.05, flat_fee: 0, effective_from: null },
+            null,
+            'row'
+        ];
+        bad.forEach(b => {
+            window.channelFeeRatesDB = [...SEEDS(), b];
+            expect(summarize(run([fx1({ sale_date: '2026-12-01' })])).fees).toBe(329);
+            window.channelFeeRatesDB = [b];
+            expect(summarize(run([fx1({ sale_date: '2026-12-01' })])).fees).toBe(329);
+        });
+        // An invalid latest row is skipped and the previous valid row applies.
+        window.channelFeeRatesDB = [...SEEDS(), { channel: 'web', pct_rate: 0.03, flat_fee: 0.25, effective_from: '2026-06-01' }, { channel: 'web', pct_rate: 2, flat_fee: 0, effective_from: '2026-07-01' }];
+        expect(summarize(run([fx1({ sale_date: '2026-12-01' })])).fees).toBe(334);
+    });
+
+    test('FR-rate-3: an eBay row with a flat fee (13.6% + 0.40 from 2026-12-01)', () => {
+        window.channelFeeRatesDB = [...SEEDS(), { id: 'e1', channel: 'ebay', pct_rate: 0.136, flat_fee: 0.40, effective_from: '2026-12-01' }];
+        // 50 x 0.136 + 0.40 = 7.20 -> net 50 - 7.20 - 5 - 10 = 27.80
+        expect(summarize(run([shape50({ sale_date: '2026-12-05' })]))).toMatchObject({ fees: 720, net: 2780, residual: 0 });
+        expect(summarize(run([shape50({ sale_date: '2026-11-30' })]))).toMatchObject({ fees: 1194, net: 2306, residual: 0 });
+        // ebay-us is eBay too
+        expect(summarize(run([shape50({ Source: 'ebay-us', sale_date: '2026-12-05' })])).fees).toBe(720);
+    });
+
+    test('a rate row for one channel never applies to another channel', () => {
+        window.channelFeeRatesDB = [{ channel: 'etsy', pct_rate: 0.10, flat_fee: 1, effective_from: '2000-01-01' }];
+        expect(summarize(run([fx1({ sale_date: '2026-12-01' })])).fees).toBe(329); // web order: constants
+        expect(summarize(run([fx1({ Source: 'Etsy', sale_date: '2026-12-01' })])).fees).toBe(1130); // 10.30 + 1
+    });
+
+    test('FR-grid: seeded table, no table and the old inline formula are strictly equal (no tolerance)', () => {
+        const oldFormula = (amt, source) => {
+            const a = parseFloat(amt) || 0;
+            if (a <= 0) return 0;
+            const s = source ? String(source).toLowerCase().trim() : 'web';
+            if (s.includes('manual')) return 0;
+            if (s.includes('ebay')) return a * 0.2388;
+            return (a * 0.029) + 0.30;
+        };
+        const AMTS = [0.01, 1, 9.99, 49.5, 123.45, 1000, 103, 113, 114, 0, -5, '103.00', 'x'];
+        const SRCS = [undefined, null, '', 'web', 'eBay', 'ebay-us', 'etsy', 'tiktok', 'manual', 'shopify_draft_order', '3890849', 3890849, ' EBAY ', 'Manual Invoice'];
+        const DATES = [undefined, null, '', '2026-12-26', '1999-12-31', '2026-06-01T00:00:00Z'];
+        let checked = 0;
+        AMTS.forEach(a => SRCS.forEach(s => {
+            const expected = oldFormula(a, s);
+            window.channelFeeRatesDB = null;
+            expect(window.getEngineStripeFee(a, s)).toBe(expected);
+            DATES.forEach(d => {
+                window.channelFeeRatesDB = null;
+                expect(window.getEngineStripeFee(a, s, d)).toBe(expected);
+                window.channelFeeRatesDB = SEEDS();
+                expect(window.getEngineStripeFee(a, s, d)).toBe(expected);
+                window.channelFeeRatesDB = SEEDS_TEXT();
+                expect(window.getEngineStripeFee(a, s, d)).toBe(expected);
+                checked += 3;
+            });
+        }));
+        expect(checked).toBeGreaterThan(3000);
+    });
+});
+
+// ---------- exact refunded tax ----------
+describe('Batch 2 exact refunded tax (FT fixtures)', () => {
+    test('FT-1: refunded_tax 2.50 is used exactly (net 78.39 - 27.50 = 50.89)', () => {
+        const p = run(FX['FT-1']());
+        expect(summarize(p)).toMatchObject({ taxRefunded: 250, gross: 8050, fees: 361, net: 5089, residual: 0 });
+        expect(p[0].engineParts.taxRefundBasis).toBe('Exact');
+    });
+
+    test('FT-2: refunded_tax 0 means captured, none refunded', () => {
+        const p = run(FX['FT-2']());
+        expect(summarize(p)).toMatchObject({ taxRefunded: 0, gross: 7800, net: 4839, residual: 0 });
+        expect(p[0].engineParts.taxRefundBasis).toBe('Exact');
+    });
+
+    test('FT-3: capped at the order tax and at the concession', () => {
+        const a = run(FX['FT-3a']());
+        expect(summarize(a)).toMatchObject({ taxRefunded: 600, gross: 8400, net: 5439, residual: 0 });
+        expect(a[0].engineParts.taxRefundBasis).toBe('Exact');
+        const b = run(FX['FT-3b']());
+        expect(summarize(b)).toMatchObject({ taxRefunded: 300, net: 7839, residual: 0 });
+    });
+
+    test('FT-4: NULL, empty, negative or text is unknown and the pro-rata line runs unchanged', () => {
+        ['FT-4-null', 'FT-4-empty', 'FT-4-negative', 'FT-4-text'].forEach(id => {
+            const p = run(FX[id]());
+            expect(summarize(p)).toMatchObject({ fees: 361, taxRefunded: 158, gross: 7958, net: 4997, residual: 0 });
+            expect(p[0].engineParts.taxRefundBasis).toBe('Estimated');
+        });
+        const p = run(FX['FX-7']());
+        expect(p[0].engineParts.taxRefundBasis).toBe('Estimated');
+    });
+
+    test('FT-5: exact 2.50 versus pro-rata 1.58 moves net and Gross by exactly +92 cents', () => {
+        const exact = summarize(run(FX['FT-1']()));
+        const est = summarize(run(FX['FT-4-null']()));
+        expect(exact.net - est.net).toBe(92);
+        expect(exact.gross - est.gross).toBe(92);
+    });
+
+    test('FT-6: the largest stored value across rows is used, then capped; no concession means None', () => {
+        const a = run(FX['FT-6a']());
+        expect(summarize(a)).toMatchObject({ taxRefunded: 400, gross: 10200, fees: 419, net: 6681, residual: 0 });
+        expect(feeOf(a).engineParts.taxRefundBasis).toBe('Exact');
+        expect(summarize(run([...FX['FT-6a']()].reverse()))).toMatchObject({ taxRefunded: 400, net: 6681 });
+        const b = run(FX['FT-6b']());
+        expect(summarize(b)).toMatchObject({ taxRefunded: 350, gross: 10150, fees: 411, net: 6639, residual: 0 });
+        const c = run(FX['FT-6c']());
+        expect(summarize(c)).toMatchObject({ taxRefunded: 0, net: 6821, residual: 0 });
+        expect(c[0].engineParts.taxRefundBasis).toBe('None');
+    });
+});
+
+// ---------- Batch 2 seeded property test (own seed; the shared generators above are untouched) ----------
+const FEE_SOURCES = [null, undefined, '', 'estimated', 'shopify_order_tx', 'shopify_balance_tx', 'channel_report', 'shopify_order_tx', '<b onmouseover=x>', 'SHOPIFY_ORDER_TX'];
+const REAL_SET = new Set(['shopify_order_tx', 'shopify_balance_tx', 'channel_report']);
+
+function feeOrder(rand, n) {
+    const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+    const money = (max) => Math.round(rand() * max * 100) / 100;
+    const rows = randomOrder(rand, n);
+    rows.forEach(r => {
+        r.order_id = `#F${n}`;
+        r.fee_source = pick(FEE_SOURCES);
+        r.transaction_fees = pick([null, 0, money(6), money(6), money(40), -1, 'abc']);
+        r.actual_payout = rand() < 0.3 ? money(200) : null;
+        if (rand() < 0.3) r.dbActualPayout = money(200);
+        r.refunded_tax = pick([null, undefined, '', 0, money(10), money(3), -2, 'x']);
+    });
+    return rows;
+}
+
+describe('Batch 2 seeded property test (fee sources, payouts, refunded tax)', () => {
+    test('300 seeded orders: permutation-stable, estimates ignore stored values, caps hold, identities hold', () => {
+        const rand = mulberry32(20261227);
+        const q2 = window.quantizeEngineMoney;
+        const c = (x) => Math.round(q2(x) * 100);
+        let accepted = 0;
+        let realOrders = 0;
+        for (let n = 0; n < 300; n++) {
+            const rows = feeOrder(rand, n);
+            const shuffled = [...rows];
+            for (let i = shuffled.length - 1; i > 0; i--) {
+                const j = Math.floor(rand() * (i + 1));
+                [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+            }
+            const a = run(rows);
+            const b = run(shuffled);
+            const byId = new Map(b.map(r => [r.id, rowSignature(r)]));
+            a.forEach(r => expect(rowSignature(r)).toEqual(byId.get(r.id)));
+
+            const allIgnore = rows.every(r => r.transaction_type === 'IGNORE');
+            expect(a.filter(r => r.engineParts.isCarrier)).toHaveLength(allIgnore ? 0 : 1);
+
+            const s = summarize(a);
+            expect(s.captured).toBe(s.charges - s.refunds);
+
+            const hasReal = rows.some(r => REAL_SET.has(r.fee_source));
+            if (hasReal) realOrders += 1;
+            if (!hasReal) {
+                const zeroed = run(rows.map(r => ({ ...r, transaction_fees: 0, actual_payout: 0, dbActualPayout: 0 })));
+                const z = new Map(zeroed.map(r => [r.id, rowSignature(r)]));
+                a.forEach(r => expect(rowSignature(r)).toEqual(z.get(r.id)));
+            }
+
+            a.forEach(r => {
+                const ep = r.engineParts;
+                expect(['Actual', 'Channel report', 'Estimated', 'None']).toContain(ep.feeBasis);
+                expect(['', 'shopify_order_tx', 'shopify_balance_tx', 'channel_report']).toContain(ep.feeSource);
+                expect(['', 'invalid', 'negative', 'conflict', 'over-cap']).toContain(ep.feeRejected);
+                expect(['Exact', 'Estimated', 'None']).toContain(ep.taxRefundBasis);
+                expect(c(ep.taxRefunded)).toBeLessThanOrEqual(c(ep.concession));
+                expect(c(ep.taxRefunded)).toBeLessThanOrEqual(c(ep.taxCollected));
+                expect(c(ep.taxRefunded)).toBeGreaterThanOrEqual(0);
+                if (!ep.isCarrier) expect(ep).toMatchObject({ feeSource: '', feeRejected: '', taxRefundBasis: 'None' });
+                if (ep.isCarrier && ep.feeSource !== '') {
+                    accepted += 1;
+                    // Fee base = sum of line revenue + order shipping + order tax + unspent exchange credit.
+                    const base = a.reduce((t, x) => t + x.trueLineCaptured, 0)
+                        + Math.max(0, ...rows.map(x => parseFloat(x.shipping || 0)))
+                        + Math.max(0, ...rows.map(x => parseFloat(x.taxes || 0)))
+                        + ep.exchangeCredit;
+                    const pct = String(r.Source).toLowerCase().includes('ebay') ? 30 : 15;
+                    expect(c(r.fee) * 100).toBeLessThanOrEqual(c(base) * pct);
+                    expect(c(r.fee)).toBeGreaterThanOrEqual(0);
+                }
+            });
+        }
+        expect(realOrders).toBeGreaterThan(50);
+        expect(accepted).toBeGreaterThan(10);
     });
 });

@@ -1464,6 +1464,7 @@ async function syncAndCalculate() {
 // --- 13. NEW BACKUP & RESTORE SYSTEM ---
 const APP_TABLES = [
     { tableName: 'app_settings', sheetName: 'App_Settings', conflictKey: 'setting_key' },
+    { tableName: 'channel_fee_rates', sheetName: 'Channel_Fee_Rates', conflictKey: 'id' },
     { tableName: 'cyclez', sheetName: 'Cyclez', conflictKey: 'id' },
     { tableName: 'full_landed_costs', sheetName: 'Master_Ledger', conflictKey: 'parcel_no, di_item_id' },
     { tableName: 'inventory_adjustments_log', sheetName: 'Inventory_Adjustments_Log', conflictKey: 'id' },
@@ -1760,14 +1761,18 @@ window.executeExport = async function() {
             const ws = XLSX.utils.json_to_sheet(exportData); XLSX.utils.book_append_sheet(wb, ws, sheetName);
         }
         
+        // A listed table that does not exist in the database yet (client shipped before its migration) is skipped, not fatal.
+        const notCreatedYet = [];
         for (const tbl of APP_TABLES) {
+            if (!activeTableNames.includes(tbl.tableName)) { notCreatedYet.push(tbl.tableName); continue; }
             await addSheet(tbl.tableName, tbl.sheetName);
         }
-        
+        if (notCreatedYet.length > 0) sysLog(`Backup skipped tables not created yet: ${notCreatedYet.join(', ')}`);
+
         const now = new Date(); const dateStr = now.toISOString().split('T')[0]; const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-');
         XLSX.writeFile(wb, `Neogleamz_Full_Backup_${dateStr}_${timeStr}.xlsx`);
         setMasterStatus("Export Complete!", "mod-success");
-        setExportBackupMsg('Backup downloaded.', 'mod-success');
+        setExportBackupMsg(notCreatedYet.length > 0 ? `Backup downloaded (skipped tables not created yet: ${notCreatedYet.join(', ')}).` : 'Backup downloaded.', 'mod-success');
         setTimeout(()=>{ setMasterStatus("Ready.", "status-idle"); }, 3000);
     }).catch(e => {
         sysLog(e.message, true); setMasterStatus("Export Error", "mod-error");
