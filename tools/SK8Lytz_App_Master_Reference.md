@@ -141,9 +141,9 @@ graph LR
         Revenuez -.-> RV_Analyticz[STATZ Pane<br>DOM: paneSalezAnalyticz]
         Revenuez -.-> RV_Commandz[SIMULATORZ Pane<br>DOM: paneSalezCommandz]
         
-        RV_Bridge --> ActualNetModal[Actual Net Breakdown Modal<br>Btn: ACTUAL NET]
+        RV_Bridge -->|"Btn: ACTUAL NET"| ProfitForensiczModal
         RV_Bridge --> MathSimulatorModal[Sandbox Math Simulator Modal<br>Btn: SANDBOX NET]
-        RV_Analyticz --> ProfitForensiczModal[PROFIT FORENSICZ Modal<br>DOM: profitForensiczModal<br>Trigger: STATZ hub KPI rows + STATZ pane KPI cards]
+        RV_Analyticz --> ProfitForensiczModal[PROFIT FORENSICZ Modal<br>DOM: profitForensiczModal<br>Trigger: STATZ hub KPI rows + STATZ pane KPI cards + ORDERZ ACTUAL NET button]
         Revenuez --> ProfitForensiczModal
         ProfitForensiczModal --> PF_OrderXray[ORDER X-RAY Drawer<br>Trigger: Order Ledger row]
         PF_OrderXray --> PF_LabelCost["Label cost entry (ORDER X-RAY section)<br>DOM: pfLabelAmount, pfLabelSaveBtn, pfLabelNoneBtn<br>Btns: Save label cost, No label was needed<br>Writes sales_ledger.actual_shipping_cost + postage_source (manual / not_required)"]
