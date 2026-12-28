@@ -1,0 +1,574 @@
+/**
+ * feat/profit-forensicz-phase-3 Batch 1 of 5 - static checks for the order header table migration, its backfill
+ * and the rollback written in advance. The SQL is never executed here: the files are read as text, tokenized
+ * (dollar-quoted bodies respected, comments removed from statements) and checked against the plan
+ * docs/plans/feat-profit-forensicz-phase-3-pass1.md (Database Changes, Implementation Steps 1d, 2 and 3).
+ *
+ * Website objects only: the new public.sales_orders table, read-only use of public.sales_ledger and the existing
+ * admin check routine. Nothing here names or reads a SK8Lytz phone app object, apart from the guard that the
+ * two phone-app preset tables are never mentioned by these files.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const MIG_DIR = path.join(ROOT, 'supabase', 'migrations');
+const CREATE_NAME = '20261228150000_create_sales_orders.sql';
+const BACKFILL_NAME = '20261228150100_backfill_sales_orders.sql';
+const PREVIOUS_STAMP = '20261227130000';
+const PLAN_REL = 'docs/plans/feat-profit-forensicz-phase-3-pass1.md';
+const ROLLBACK_REL = 'docs/plans/feat-profit-forensicz-phase-3_ROLLBACK.sql';
+const CREATE_PATH = path.join(MIG_DIR, CREATE_NAME);
+const BACKFILL_PATH = path.join(MIG_DIR, BACKFILL_NAME);
+const ROLLBACK_PATH = path.join(ROOT, ...ROLLBACK_REL.split('/'));
+/** The neutral-wording word list is shared with an earlier migration test (read from there, not copied). */
+const WORDING_SOURCE = path.join(__dirname, 'read-access-migration.test.js');
+const SETTING_PREFIX = 'neogleamz_pf3';
+
+const TABLE = 'public.sales_orders';
+const ADMIN_EXPR = '(SELECT public.is_admin())';
+/** SK8Lytz phone app tables that must never be reused or touched by this work. */
+const PHONE_APP_TABLES = ['user_saved_presets', 'custom_builder_presets'];
+/** The only app-schema names these files may reference. */
+const ALLOWED_PUBLIC_NAMES = ['is_admin', 'sales_ledger', 'sales_orders'];
+
+/** Money columns that are NOT NULL, default 0, and capped 0 to 10,000,000. */
+const MONEY = ['shipping_collected', 'tax_collected', 'order_total', 'outstanding_balance', 'refunded_amount'];
+/** Planned columns, in order, as they appear in the CREATE TABLE statement (whitespace collapsed). */
+const COLUMNS = [
+    'id uuid NOT NULL DEFAULT gen_random_uuid()',
+    'order_id text NOT NULL',
+    'sale_date date',
+    'source text',
+    ...MONEY.map((c) => `${c} numeric(12,2) NOT NULL DEFAULT 0`),
+    'refunded_tax numeric(12,2)',
+    'ship_province text',
+    'ship_country text',
+    'written_by text NOT NULL',
+    'created_at timestamptz NOT NULL DEFAULT now()',
+    'updated_at timestamptz NOT NULL DEFAULT now()',
+];
+const CONSTRAINTS = [
+    'CONSTRAINT sales_orders_pkey PRIMARY KEY(id)',
+    'CONSTRAINT sales_orders_order_id_key UNIQUE(order_id)',
+    'CONSTRAINT sales_orders_order_id_length_check CHECK(char_length(order_id) BETWEEN 1 AND 64)',
+    ...MONEY.map((c) => `CONSTRAINT sales_orders_${c}_check CHECK(${c} BETWEEN 0 AND 10000000)`),
+    'CONSTRAINT sales_orders_refunded_tax_check CHECK(refunded_tax IS NULL OR refunded_tax BETWEEN 0 AND 10000000)',
+    'CONSTRAINT sales_orders_ship_province_length_check CHECK(ship_province IS NULL OR char_length(ship_province) <= 64)',
+    'CONSTRAINT sales_orders_ship_country_length_check CHECK(ship_country IS NULL OR char_length(ship_country) <= 64)',
+    "CONSTRAINT sales_orders_written_by_check CHECK(written_by IN('backfill', 'webhook', 'csv_import'))",
+];
+/** Columns the backfill writes (never id). */
+const INSERT_COLUMNS = ['order_id', 'sale_date', 'source', ...MONEY, 'refunded_tax', 'ship_province', 'ship_country', 'written_by', 'created_at', 'updated_at'];
+/** Columns a re-run refreshes on a backfill-written row (never id, order_id or created_at). */
+const UPDATE_COLUMNS = ['sale_date', 'source', ...MONEY, 'refunded_tax', 'ship_province', 'ship_country', 'written_by', 'updated_at'];
+/** Header money column -> ledger source column alias inside the backfill's line subquery. */
+const MONEY_SOURCE = {
+    shipping_collected: 'shipping',
+    tax_collected: 'taxes',
+    order_total: 'total',
+    outstanding_balance: 'outstanding_balance',
+    refunded_amount: 'refunded_amount',
+};
+
+const collapse = (s) => s.replace(/\s+/g, ' ').trim();
+/** Collapse whitespace and drop spaces around opening and before closing parentheses. */
+const norm = (s) => collapse(s).replace(/\s*\(\s*/g, '(').replace(/\s+\)/g, ')');
+
+/**
+ * Tokenize SQL into top-level statements. Comments outside dollar quotes are collected separately and
+ * removed; dollar-quoted bodies are kept verbatim in `bodies` and replaced by a placeholder in `outer`.
+ * @param {string} sql - Raw SQL text.
+ * @returns {{stmts: Array<{outer: string, bodies: string[]}>, comments: string[]}}
+ */
+function tokenize(sql) {
+    const src = sql.replace(/\r\n/g, '\n');
+    const stmts = [];
+    const comments = [];
+    let outer = '';
+    let bodies = [];
+    let i = 0;
+    const flush = () => {
+        if (outer.trim()) stmts.push({ outer: collapse(outer), bodies });
+        outer = '';
+        bodies = [];
+    };
+    while (i < src.length) {
+        const ch = src[i];
+        const two = src.slice(i, i + 2);
+        if (two === '--') {
+            const end = src.indexOf('\n', i);
+            const stop = end === -1 ? src.length : end;
+            comments.push(src.slice(i + 2, stop));
+            i = stop;
+            continue;
+        }
+        if (two === '/*') {
+            const end = src.indexOf('*/', i + 2);
+            const stop = end === -1 ? src.length : end + 2;
+            comments.push(src.slice(i + 2, stop - 2));
+            i = stop;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            let j = i + 1;
+            while (j < src.length) {
+                if (src[j] === ch && src[j + 1] === ch) j += 2;
+                else if (src[j] === ch) break;
+                else j += 1;
+            }
+            outer += src.slice(i, j + 1);
+            i = j + 1;
+            continue;
+        }
+        if (ch === '$') {
+            const m = src.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+            if (m) {
+                const tag = m[0];
+                const end = src.indexOf(tag, i + tag.length);
+                bodies.push(src.slice(i + tag.length, end === -1 ? src.length : end));
+                outer += ' $BODY$ ';
+                i = end === -1 ? src.length : end + tag.length;
+                continue;
+            }
+        }
+        if (ch === ';') {
+            flush();
+            i += 1;
+            continue;
+        }
+        outer += ch;
+        i += 1;
+    }
+    flush();
+    return { stmts, comments };
+}
+
+/** Code of a dollar-quoted body with its comments removed (string literals kept). */
+const bodyCode = (body) => tokenize(body).stmts.map((s) => s.outer).join(';\n');
+
+/** Take a balanced `KW(...)` clause from the start of `rest`; returns [inner, remaining] or [null, rest]. */
+function takeClause(rest, kw) {
+    const m = rest.match(new RegExp(`^ ${kw}\\(`));
+    if (!m) return [null, rest];
+    const start = m[0].length - 1;
+    let depth = 0;
+    let i = start;
+    for (; i < rest.length; i += 1) {
+        if (rest[i] === '(') depth += 1;
+        else if (rest[i] === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+        }
+    }
+    return [rest.slice(start + 1, i), rest.slice(i + 1)];
+}
+
+/** Parse `CREATE POLICY ...` into its parts, or null for any other shape. */
+function parseCreatePolicy(outer) {
+    const s = norm(outer);
+    const head = s.match(/^CREATE POLICY ([a-z_][a-z0-9_]*) ON ([a-z_]+\.[a-z_][a-z0-9_]*)(?: AS (PERMISSIVE|RESTRICTIVE))? FOR (SELECT|INSERT|UPDATE|DELETE|ALL) TO ([a-z_]+(?:, [a-z_]+)*)(.*)$/);
+    if (!head) return null;
+    let rest = head[6];
+    let using;
+    let check;
+    [using, rest] = takeClause(rest, 'USING');
+    [check, rest] = takeClause(rest, 'WITH CHECK');
+    if (rest !== '') return null;
+    return {
+        name: head[1],
+        table: head[2],
+        permissive: head[3] !== 'RESTRICTIVE',
+        cmd: head[4],
+        roles: head[5].split(', ').sort(),
+        using,
+        check,
+    };
+}
+
+/** Split the inside of a balanced parenthesised list at top-level commas. */
+function splitTopLevel(inner) {
+    const out = [];
+    let depth = 0;
+    let quote = false;
+    let cur = '';
+    for (const ch of inner) {
+        if (ch === "'") quote = !quote;
+        if (!quote && ch === '(') depth += 1;
+        if (!quote && ch === ')') depth -= 1;
+        if (!quote && depth === 0 && ch === ',') {
+            out.push(cur.trim());
+            cur = '';
+        } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+
+/** Inside of the first balanced parenthesis group that starts at or after `from` in `s`. */
+function firstGroup(s, from = 0) {
+    const start = s.indexOf('(', from);
+    if (start === -1) return null;
+    let depth = 0;
+    for (let i = start; i < s.length; i += 1) {
+        if (s[i] === '(') depth += 1;
+        else if (s[i] === ')') {
+            depth -= 1;
+            if (depth === 0) return s.slice(start + 1, i);
+        }
+    }
+    return null;
+}
+
+/** Load one SQL file and derive the views the tests use. */
+function load(file) {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const t = tokenize(text);
+    const stmts = t.stmts.map((s) => s.outer);
+    const nstmts = stmts.map(norm);
+    const code = t.stmts.map((s) => [s.outer, ...s.bodies.map(bodyCode)].join('\n')).join('\n');
+    const doStmts = t.stmts.filter((s) => /^DO\b/i.test(s.outer));
+    return { text, t, stmts, nstmts, code, doStmts, idx: (re) => nstmts.findIndex((s) => re.test(s)) };
+}
+
+const C = load(CREATE_PATH);
+const B = load(BACKFILL_PATH);
+const R = load(ROLLBACK_PATH);
+
+/** Writes and definitions that must never target the ledger (it is read only). */
+const LEDGER_WRITES = [
+    /\bALTER TABLE (ONLY )?public\.sales_ledger\b/i,
+    /\bUPDATE (ONLY )?public\.sales_ledger\b/i,
+    /\bDELETE FROM (ONLY )?public\.sales_ledger\b/i,
+    /\bINSERT INTO public\.sales_ledger\b/i,
+    /\bTRUNCATE\b[^;\n]*\bsales_ledger\b/i,
+    /\b(CREATE|DROP|ALTER) POLICY\b[^;\n]*\bON public\.sales_ledger\b/i,
+    /\b(GRANT|REVOKE)\b[^;\n]*\bpublic\.sales_ledger\b/i,
+    /\bCREATE (UNIQUE )?INDEX\b[^;\n]*\bON public\.sales_ledger\b/i,
+    /\bCREATE TRIGGER\b[^;\n]*\bsales_ledger\b/i,
+];
+
+/** Shapes that would reach outside the new table. */
+const OUTSIDE_CHANGES = [
+    /\bCREATE OR REPLACE\b/i,
+    /\bCREATE (TRIGGER|FUNCTION|PROCEDURE|VIEW|MATERIALIZED VIEW|RULE|EXTENSION)\b/i,
+    /\bALTER DEFAULT PRIVILEGES\b/i,
+    /\bALTER (ROLE|USER|FUNCTION|SCHEMA|PUBLICATION|POLICY)\b/i,
+    /\b(CREATE|ALTER) PUBLICATION\b/i,
+    /\bSET (LOCAL )?ROLE\b/i,
+    /\bSET SESSION AUTHORIZATION\b/i,
+    /FUNCTION public\.is_admin\b/i,
+    /\bcron\.(schedule|unschedule|alter_job|schedule_in_database)\b/i,
+    /\bDROP (TABLE|FUNCTION|VIEW|INDEX|SCHEMA|TRIGGER)\b/i,
+    /\bSECURITY DEFINER\b/i,
+    /\bGRANT\b[^;\n]*\bTO\b[^;\n]*\banon\b/i,
+    /\bGRANT\b[^;\n]*\bTO\b[^;\n]*\bPUBLIC\b(?!\.)/,
+];
+
+/** Replace every single-quoted literal with an empty literal (so catalog privilege names are not read as code). */
+const stripStrings = (s) => s.replace(/'(?:[^']|'')*'/g, "''");
+
+const publicNames = (code) => [...new Set([...code.matchAll(/\bpublic\.("?)([A-Za-z_][A-Za-z0-9_]*)\1/g)].map((m) => m[2]))].sort();
+
+describe('sales order header: files', () => {
+    test('both migration files exist with unique stamps, newer than the last migration, create before backfill', () => {
+        expect(fs.existsSync(CREATE_PATH)).toBe(true);
+        expect(fs.existsSync(BACKFILL_PATH)).toBe(true);
+        const stamps = fs.readdirSync(MIG_DIR).filter((f) => f.endsWith('.sql')).map((f) => f.slice(0, 14));
+        [CREATE_NAME, BACKFILL_NAME].forEach((f) => {
+            const stamp = f.slice(0, 14);
+            expect(stamp > PREVIOUS_STAMP).toBe(true);
+            expect(stamps.filter((s) => s === stamp)).toHaveLength(1);
+        });
+        expect(CREATE_NAME.slice(0, 14) < BACKFILL_NAME.slice(0, 14)).toBe(true);
+    });
+
+    test('each migration header names the plan, the rollback file and its own apply command', () => {
+        [[C, CREATE_NAME], [B, BACKFILL_NAME]].forEach(([f, name]) => {
+            const header = f.t.comments.join('\n');
+            expect(header).toContain(PLAN_REL);
+            expect(header).toContain(ROLLBACK_REL);
+            expect(header).toContain(`npx supabase db query --linked -f supabase/migrations/${name}`);
+            expect(header).toMatch(/never `supabase db push`/);
+        });
+    });
+
+    test('the create header carries the backup ordering note; the backfill header names the create file', () => {
+        const ch = C.t.comments.join('\n');
+        expect(ch).toMatch(/FULL SQL BACKUP/);
+        expect(ch).toMatch(/backup list/);
+        expect(B.t.comments.join('\n')).toContain(CREATE_NAME);
+    });
+
+    test('neither migration nor the rollback mentions a SK8Lytz phone app preset table', () => {
+        [C.text, B.text, R.text].forEach((text) => {
+            PHONE_APP_TABLES.forEach((n) => expect({ n, found: text.toLowerCase().includes(n) }).toEqual({ n, found: false }));
+        });
+    });
+
+    test('code references only the new table, the ledger and the admin check routine', () => {
+        [C, B, R].forEach((f) => {
+            publicNames(f.code).forEach((n) => expect({ n, allowed: ALLOWED_PUBLIC_NAMES.includes(n) }).toEqual({ n, allowed: true }));
+        });
+        expect(publicNames(C.code)).toEqual(['is_admin', 'sales_ledger', 'sales_orders']);
+        expect(publicNames(B.code)).toEqual(['sales_ledger', 'sales_orders']);
+    });
+
+    test('the ledger is only ever read (no write, rule, right, index or trigger on it) in any of the three files', () => {
+        [C, B, R].forEach((f, k) => {
+            LEDGER_WRITES.forEach((re) => expect({ k, re: String(re), found: re.test(f.code) }).toEqual({ k, re: String(re), found: false }));
+        });
+    });
+
+    test('neutral wording: the migrations contain none of the shared forbidden words', () => {
+        const src = fs.readFileSync(WORDING_SOURCE, 'utf8');
+        const m = src.match(/const FORBIDDEN_WORDS = \[([^\]]*)\]/);
+        expect(m).not.toBeNull();
+        const words = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+        expect(words.length).toBeGreaterThan(5);
+        [C.text, B.text].forEach((t, k) => {
+            const text = t.toLowerCase();
+            words.forEach((w) => expect({ k, w, found: text.includes(w) }).toEqual({ k, w, found: false }));
+        });
+    });
+});
+
+describe('create migration: shape', () => {
+    test('one transaction: BEGIN first, one COMMIT, no ROLLBACK, schema reload after COMMIT', () => {
+        expect(C.nstmts.filter((s) => /^BEGIN$/i.test(s))).toHaveLength(1);
+        expect(C.nstmts.filter((s) => /^COMMIT$/i.test(s))).toHaveLength(1);
+        expect(C.nstmts[0]).toBe('BEGIN');
+        expect(C.code).not.toMatch(/\bROLLBACK\b/i);
+        expect(C.nstmts[C.nstmts.length - 2]).toBe('COMMIT');
+        expect(C.nstmts[C.nstmts.length - 1]).toBe("NOTIFY pgrst, 'reload schema'");
+    });
+
+    test('statements appear in the planned order (comments on the new table aside) and nothing else', () => {
+        const planned = [
+            /^BEGIN$/,
+            /^DO \$BODY\$$/,
+            /^CREATE TABLE IF NOT EXISTS public\.sales_orders\(/,
+            /^CREATE INDEX IF NOT EXISTS sales_orders_sale_date_idx ON public\.sales_orders\(sale_date\)$/,
+            /^ALTER TABLE public\.sales_orders ENABLE ROW LEVEL SECURITY$/,
+            /^DROP POLICY IF EXISTS sales_orders_admin_all ON public\.sales_orders$/,
+            /^CREATE POLICY sales_orders_admin_all ON public\.sales_orders /,
+            /^REVOKE ALL ON TABLE public\.sales_orders FROM PUBLIC, anon, authenticated$/,
+            /^GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\.sales_orders TO authenticated$/,
+            /^GRANT ALL ON TABLE public\.sales_orders TO service_role$/,
+            /^DO \$BODY\$$/,
+            /^COMMIT$/,
+            /^NOTIFY pgrst, 'reload schema'$/,
+        ];
+        const main = C.nstmts.filter((s) => !/^COMMENT ON\b/.test(s));
+        expect(main).toHaveLength(planned.length);
+        planned.forEach((re, i) => expect({ i, s: main[i], ok: re.test(main[i] || '') }).toEqual({ i, s: main[i], ok: true }));
+    });
+
+    test('comments target only the new table and its columns, after it is created', () => {
+        const comments = C.nstmts.map((s, i) => ({ s, i })).filter((x) => /^COMMENT ON\b/.test(x.s));
+        expect(comments.length).toBeGreaterThan(0);
+        comments.forEach(({ s, i }) => {
+            expect(s).toMatch(/^COMMENT ON (TABLE public\.sales_orders|COLUMN public\.sales_orders\.[a-z_]+) IS '/);
+            expect(i).toBeGreaterThan(C.idx(/^CREATE TABLE\b/));
+        });
+    });
+
+    test('never changes anything outside the new table', () => {
+        OUTSIDE_CHANGES.forEach((re) => expect({ re: String(re), found: re.test(C.code) }).toEqual({ re: String(re), found: false }));
+        const drops = C.nstmts.filter((s) => /^DROP\b/.test(s));
+        expect(drops).toEqual(['DROP POLICY IF EXISTS sales_orders_admin_all ON public.sales_orders']);
+    });
+});
+
+describe('create migration: the table', () => {
+    const create = C.nstmts[C.idx(/^CREATE TABLE IF NOT EXISTS public\.sales_orders\(/)] || '';
+    const items = splitTopLevel(firstGroup(create) || '');
+    const cols = items.filter((s) => !/^CONSTRAINT\b/.test(s));
+    const cons = items.filter((s) => /^CONSTRAINT\b/.test(s));
+
+    test('exactly the planned fifteen columns with their types, null settings and defaults', () => {
+        expect(cols).toEqual(COLUMNS);
+    });
+
+    test('order_id is unique and 1 to 64 characters; money is 0 to 10,000,000; refunded tax may be unknown (NULL)', () => {
+        expect(cons).toEqual(CONSTRAINTS);
+    });
+
+    test('no foreign key (a header never blocks a ledger write)', () => {
+        expect(create).not.toMatch(/\bREFERENCES\b/i);
+        expect(create).not.toMatch(/\bFOREIGN KEY\b/i);
+    });
+
+    test('row security is enabled after the table is created', () => {
+        expect(C.idx(/^ALTER TABLE public\.sales_orders ENABLE ROW LEVEL SECURITY$/)).toBeGreaterThan(C.idx(/^CREATE TABLE\b/));
+    });
+
+    test('exactly one rule on the table: admin-only for every command, logged-in role only', () => {
+        const rules = C.stmts.filter((s) => /^CREATE POLICY\b/i.test(s)).map(parseCreatePolicy);
+        expect(rules).toEqual([{
+            name: 'sales_orders_admin_all',
+            table: TABLE,
+            permissive: true,
+            cmd: 'ALL',
+            roles: ['authenticated'],
+            using: ADMIN_EXPR,
+            check: ADMIN_EXPR,
+        }]);
+        expect(C.idx(/^DROP POLICY IF EXISTS sales_orders_admin_all\b/)).toBeLessThan(C.idx(/^CREATE POLICY sales_orders_admin_all\b/));
+    });
+
+    test('rights: revoked from the logged-out role, PUBLIC and the logged-in role first; then only the planned grants', () => {
+        const revoke = C.idx(/^REVOKE ALL ON TABLE public\.sales_orders FROM PUBLIC, anon, authenticated$/);
+        expect(revoke).toBeGreaterThan(C.idx(/^CREATE TABLE\b/));
+        const grants = C.nstmts.filter((s) => /^GRANT\b/.test(s));
+        expect(grants).toEqual([
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sales_orders TO authenticated',
+            'GRANT ALL ON TABLE public.sales_orders TO service_role',
+        ]);
+        C.nstmts.map((s, i) => ({ s, i })).filter((x) => /^GRANT\b/.test(x.s)).forEach((x) => expect(x.i).toBeGreaterThan(revoke));
+        expect(C.nstmts.filter((s) => /^REVOKE\b/.test(s))).toHaveLength(1);
+    });
+
+    test('creates no catch-all rule', () => {
+        expect(C.code).not.toMatch(/USING\s*\(\s*true\s*\)/i);
+        expect(C.code).not.toMatch(/WITH CHECK\s*\(\s*true\s*\)/i);
+    });
+});
+
+describe('create migration: before-record and self-check', () => {
+    const before = C.doStmts[0] ? bodyCode(C.doStmts[0].bodies[0]) : '';
+    const check = C.doStmts[1] ? bodyCode(C.doStmts[1].bodies[0]) : '';
+    const written = [...before.matchAll(new RegExp(`set_config\\('${SETTING_PREFIX}\\.([a-z_0-9]+)'`, 'g'))].map((m) => m[1]).sort();
+    const read = [...new Set([...check.matchAll(new RegExp(`current_setting\\('${SETTING_PREFIX}\\.([a-z_0-9]+)'\\)`, 'g'))].map((m) => m[1]))].sort();
+
+    test('two DO blocks: the before-record ahead of the table, the self-check right before COMMIT', () => {
+        expect(C.doStmts).toHaveLength(2);
+        const doIdx = C.nstmts.map((s, i) => (/^DO\b/.test(s) ? i : -1)).filter((i) => i >= 0);
+        expect(doIdx[0]).toBeLessThan(C.idx(/^CREATE TABLE\b/));
+        expect(doIdx[1]).toBeGreaterThan(C.idx(/^GRANT ALL ON TABLE public\.sales_orders TO service_role$/));
+        expect(doIdx[1]).toBe(C.idx(/^COMMIT$/) - 1);
+    });
+
+    test('every recorded value is read back by the self-check (transaction-local settings)', () => {
+        expect(written).toEqual(['ledger_acl', 'ledger_rows', 'ledger_rules_md5', 'outside_count', 'outside_md5', 'rights_counts', 'rights_md5', 'rls_md5', 'routine_acl_md5']);
+        expect(read).toEqual(written);
+        written.forEach((k) => expect(before).toMatch(new RegExp(`set_config\\('${SETTING_PREFIX}\\.${k}', v_[a-z_0-9]+(::text)?, true\\)`)));
+    });
+
+    test('the before-record and self-check read the ledger only (count, rules, rights)', () => {
+        expect(before).toMatch(/count\(\*\)[^;]*FROM public\.sales_ledger/);
+        expect(check).toMatch(/count\(\*\)[^;]*FROM public\.sales_ledger/);
+        [before, check].forEach((b) => expect(stripStrings(b)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|EXECUTE)\b/i));
+    });
+
+    test('the self-check raises on each planned difference', () => {
+        ['a', 'b', 'c', 'd', 'e', 'f'].forEach((k) => {
+            expect({ k, found: check.includes(`RAISE EXCEPTION 'create_sales_orders self-check (${k})`) }).toEqual({ k, found: true });
+        });
+        expect(check).toContain('relrowsecurity');
+        expect(check).toContain("p.policyname = 'sales_orders_admin_all'");
+        expect(check).toContain("p.roles = ARRAY['authenticated']::name[]");
+        expect(check).toContain("has_table_privilege('anon', v_rel, v_priv)");
+        expect(check).toContain("has_table_privilege('public', v_rel, v_priv)");
+        expect(check).toMatch(/x\.grantee = 0/);
+        expect(check).toContain("'sales_orders_sale_date_idx'");
+        expect(check).toMatch(/contype = 'f'/);
+        expect(check).toMatch(/to_regprocedure\('public\.is_admin\(\)'\)/);
+    });
+
+    test('the self-check names the ledger rules, rights and row count explicitly', () => {
+        expect(check).toMatch(/sales_ledger row count is %/);
+        expect(check).toMatch(/sales_ledger rules changed/);
+        expect(check).toMatch(/sales_ledger rights changed/);
+    });
+});
+
+describe('backfill migration', () => {
+    const ins = B.nstmts[B.idx(/^INSERT INTO public\.sales_orders\b/)] || '';
+
+    test('one transaction: BEGIN, pre-check, one INSERT, self-check, COMMIT; nothing else', () => {
+        const planned = [/^BEGIN$/, /^DO \$BODY\$$/, /^INSERT INTO public\.sales_orders AS h\(/, /^DO \$BODY\$$/, /^COMMIT$/];
+        expect(B.nstmts).toHaveLength(planned.length);
+        planned.forEach((re, i) => expect({ i, s: B.nstmts[i], ok: re.test(B.nstmts[i] || '') }).toEqual({ i, s: B.nstmts[i], ok: true }));
+        expect(B.code).not.toMatch(/\bROLLBACK\b/i);
+    });
+
+    test('the only write is the insert into the new table; the DO blocks only read and raise', () => {
+        OUTSIDE_CHANGES.forEach((re) => expect({ re: String(re), found: re.test(B.code) }).toEqual({ re: String(re), found: false }));
+        B.doStmts.forEach((d) => {
+            const body = stripStrings(bodyCode(d.bodies[0]));
+            expect(body).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|EXECUTE)\b/i);
+        });
+        expect(B.nstmts.filter((s) => /^(UPDATE|DELETE|ALTER|CREATE|DROP|GRANT|REVOKE|TRUNCATE|NOTIFY)\b/.test(s))).toEqual([]);
+    });
+
+    test('inserts exactly the planned columns (never id) from the ledger grouped by order', () => {
+        const head = ins.match(/^INSERT INTO public\.sales_orders AS h\(([^)]*)\) SELECT /);
+        expect(head).not.toBeNull();
+        expect(head[1].split(', ')).toEqual(INSERT_COLUMNS);
+        expect(ins).toMatch(/ FROM public\.sales_ledger l\b/);
+        expect(ins).toMatch(/ GROUP BY o\.order_id ON CONFLICT\(order_id\) DO UPDATE SET /);
+        expect(ins).toContain("'backfill'");
+    });
+
+    test('money: the largest value across the order lines, at least 0, rounded to cents', () => {
+        Object.entries(MONEY_SOURCE).forEach(([dst, src]) => {
+            expect({ dst, found: ins.includes(`round(GREATEST(0, max(o.${src})), 2)`) }).toEqual({ dst, found: true });
+        });
+        expect(ins).toContain('l."Outstanding Balance" AS outstanding_balance');
+    });
+
+    test('refunded tax: the largest value at least 0, else unknown (NULL)', () => {
+        expect(ins).toContain('round(max(o.refunded_tax) FILTER(WHERE o.refunded_tax >= 0), 2)');
+        expect(ins).not.toMatch(/coalesce\(max\(o\.refunded_tax\)/i);
+    });
+
+    test('text: first non-empty value in (line_item_id blanks last, then id) order, trimmed and capped at 64', () => {
+        expect(ins).toMatch(/row_number\(\) OVER\(PARTITION BY l\.order_id ORDER BY\(coalesce\(btrim\(l\.line_item_id\), ''\) = ''\)/);
+        expect(ins).toContain('l.id::text COLLATE "C"');
+        expect(ins).toContain('(array_agg(o.sale_date ORDER BY o.line_rank) FILTER(WHERE o.sale_date IS NOT NULL))[1]');
+        expect(ins).toContain("left(btrim((array_agg(o.source ORDER BY o.line_rank) FILTER(WHERE btrim(o.source) <> ''))[1]), 64)");
+        expect(ins).toContain("left(btrim((array_agg(o.shipping_province ORDER BY o.line_rank) FILTER(WHERE btrim(o.shipping_province) <> ''))[1]), 64)");
+        expect(ins).toContain("left(btrim((array_agg(o.shipping_country ORDER BY o.line_rank) FILTER(WHERE btrim(o.shipping_country) <> ''))[1]), 64)");
+    });
+
+    test('a re-run refreshes only rows the backfill wrote (never a webhook or CSV import row)', () => {
+        const m = ins.match(/ ON CONFLICT\(order_id\) DO UPDATE SET (.*) WHERE h\.written_by = 'backfill'$/);
+        expect(m).not.toBeNull();
+        const sets = m[1].split(', ');
+        expect(sets).toEqual(UPDATE_COLUMNS.map((c) => `${c} = EXCLUDED.${c}`));
+    });
+
+    test('the pre-check needs the new table with row security on and order ids that fit', () => {
+        const pre = B.doStmts[0] ? bodyCode(B.doStmts[0].bodies[0]) : '';
+        expect(pre).toMatch(/to_regclass\('public\.sales_orders'\)/);
+        expect(pre).toContain('relrowsecurity');
+        expect(pre).toMatch(/char_length\(order_id\) NOT BETWEEN 1 AND 64/);
+        expect(pre).toMatch(/set_config\('neogleamz_pf3bf\.ledger_rows', [a-z_:]+, true\)/);
+    });
+
+    test('the self-check raises unless header rows equal ledger orders, values and sums match, and text agrees', () => {
+        const check = B.doStmts[1] ? bodyCode(B.doStmts[1].bodies[0]) : '';
+        ['a', 'b', 'c', 'd', 'e', 'f'].forEach((k) => {
+            expect({ k, found: check.includes(`RAISE EXCEPTION 'backfill_sales_orders self-check (${k})`) }).toEqual({ k, found: true });
+        });
+        expect(check).toMatch(/count\(DISTINCT order_id\)[^;]*FROM public\.sales_ledger/);
+        expect(check).toMatch(/current_setting\('neogleamz_pf3bf\.ledger_rows'\)/);
+        expect(check).toMatch(/sum\(h\.shipping_collected\)/);
+        expect(check).toMatch(/sum\(x\.s\)/);
+        expect(check).toMatch(/count\(DISTINCT[^)]*shipping_province\)/);
+        expect(check).toMatch(/count\(DISTINCT[^)]*"Source"\)/);
+        expect(check).toMatch(/count\(DISTINCT[^)]*sale_date\)/);
+        expect(check).toContain("h.written_by = 'backfill'");
+    });
+});
+
+describe('rollback file (written in advance)', () => {
+    test('the active section drops only the new table, in one transaction, then reloads the schema', () => {
+        expect(R.nstmts[0]).toBe('BEGIN');
+        expect(R.nstmts.filter((s) => /^COMMIT$/.test(s))).toHaveLength(1);
+        expect(R.nstmts.filter((s) => /^DROP\b/.test(s))).toEqual(['DROP TABLE IF EXISTS public.sales_orders']);
+        R.nstmts.forEach((s) => expect(s).not.toMatch(/^(ALTER|CREATE|GRANT|REVOKE|TRUNCATE|INSERT|UPDATE|DELETE)\b/));
+        expect(R.nstmts[R.nstmts.length - 1]).toBe("NOTIFY pgrst, 'reload schema'");
+    });
+});

@@ -2155,6 +2155,177 @@ window.fetchAllSalesLedgerRows = async function(client) {
 };
 
 // ==========================================
+// ORDER HEADER (sales_orders): one row per order (PROFIT FORENSICZ Phase 3, plan
+// docs/plans/feat-profit-forensicz-phase-3-pass1.md). Pure helpers plus one injected-client writer.
+// Nothing reads sales_orders yet; runForensicAccounting is unchanged and these helpers never add a key
+// to the rows it returns.
+// ==========================================
+(function () {
+    const HEADER_TEXT_MAX = 64;
+    const HEADER_MONEY_MAX_CENTS = 1000000000; // 10,000,000.00, the table's CHECK limit
+    const HEADER_CHUNK = 200;
+    const HEADER_COLUMNS = new Set(['order_id', 'sale_date', 'source', 'shipping_collected', 'tax_collected', 'order_total',
+        'outstanding_balance', 'refunded_amount', 'refunded_tax', 'ship_province', 'ship_country', 'written_by', 'updated_at']);
+
+    // Same key order as the engine's carrier row: NULL/'' last; digit-only strings by (length, lexicographic);
+    // otherwise plain < / > (never localeCompare).
+    const cmpHeaderKey = (a, b) => {
+        const sa = (a === null || a === undefined) ? '' : String(a).trim();
+        const sb = (b === null || b === undefined) ? '' : String(b).trim();
+        if (sa === sb) return 0;
+        if (sa === '') return 1;
+        if (sb === '') return -1;
+        if (/^\d+$/.test(sa) && /^\d+$/.test(sb) && sa.length !== sb.length) return sa.length - sb.length;
+        return sa < sb ? -1 : 1;
+    };
+    const toCents = (dollars) => Math.round(window.quantizeEngineMoney(dollars) * 100);
+    const firstText = (ordered, field) => {
+        for (const r of ordered) {
+            const v = r[field];
+            if (v === null || v === undefined) continue;
+            const s = String(v).trim();
+            if (s !== '') return s;
+        }
+        return null;
+    };
+
+    /**
+     * Derives one order's header from its sales_ledger lines with the engine's exact current rules
+     * (runForensicAccounting's harvest loop): shipping, tax, refunded amount, outstanding balance and order
+     * total are each the largest value across the lines, starting at 0 (negatives and non-numbers ignored;
+     * parsed with parseFloat like the engine). Refunded tax is the largest finite value >= 0 (strict parse),
+     * else null (unknown). Money is whole cents via window.quantizeEngineMoney. Text (order id, sale date,
+     * source, ship-to province and country) comes from the first line with a non-empty value in
+     * (line_item_id, id) order, so input order cannot change the result. Input rows are not changed.
+     * @param {Array<Object>} rows - sales_ledger lines of ONE order.
+     * @returns {?{orderId: string, shippingCents: number, taxCents: number, refundedAmountCents: number,
+     *   refundedTaxCents: ?number, orderTotalCents: number, outstandingBalanceCents: number,
+     *   saleDate: ?string, source: ?string, shipProvince: ?string, shipCountry: ?string}} Null for empty input.
+     */
+    window.deriveOrderHeaderFromRows = function (rows) {
+        if (!Array.isArray(rows) || rows.length === 0) return null;
+        const ordered = rows
+            .map((r, i) => ({ r: r || {}, i }))
+            .sort((a, b) => cmpHeaderKey(a.r.line_item_id, b.r.line_item_id) || cmpHeaderKey(a.r.id, b.r.id) || (a.i - b.i))
+            .map(x => x.r);
+        let ship = 0;
+        let tax = 0;
+        let refunded = 0;
+        let outstanding = 0;
+        let total = 0;
+        let refundedTax = -1;
+        ordered.forEach(r => {
+            const s = parseFloat(r.shipping || 0);
+            if (s > ship) ship = s;
+            const tx = parseFloat(r.taxes || 0);
+            if (tx > tax) tax = tx;
+            const ref = parseFloat(r.refunded_amount) || 0;
+            if (ref > refunded) refunded = ref;
+            const ob = parseFloat(r['Outstanding Balance']) || 0;
+            if (ob > outstanding) outstanding = ob;
+            const t = parseFloat(r.total || 0);
+            if (t > total) total = t;
+            const rt = engineStrictNumber(r.refunded_tax);
+            if (rt >= 0 && rt > refundedTax) refundedTax = rt;
+        });
+        return {
+            orderId: firstText(ordered, 'order_id') || '',
+            shippingCents: toCents(ship),
+            taxCents: toCents(tax),
+            refundedAmountCents: toCents(refunded),
+            refundedTaxCents: refundedTax >= 0 ? toCents(refundedTax) : null,
+            orderTotalCents: toCents(total),
+            outstandingBalanceCents: toCents(outstanding),
+            saleDate: firstText(ordered, 'sale_date'),
+            source: firstText(ordered, 'Source'),
+            shipProvince: firstText(ordered, 'shipping_province'),
+            shipCountry: firstText(ordered, 'shipping_country')
+        };
+    };
+
+    /**
+     * Groups sales_ledger lines by order_id and builds one sales_orders insert object per order, using
+     * only the table's columns: order_id, sale_date, source, shipping_collected, tax_collected, order_total,
+     * outstanding_balance, refunded_amount, refunded_tax (left OUT when unknown), ship_province, ship_country,
+     * written_by ('csv_import'), updated_at. Never an id or a hash column. Text is cut to 64 characters; a
+     * sale date that is not YYYY-MM-DD becomes null. Lines with an empty order id, or one longer than 64
+     * characters, are skipped, as is an order with a money value above 10,000,000 (the table would refuse
+     * it; the lines stay the source for that order).
+     * @param {Array<Object>} rows - sales_ledger lines (any number of orders).
+     * @param {string} [nowIso] - updated_at value (defaults to the current time).
+     * @returns {Array<Object>} One payload per order, in first-seen order.
+     */
+    window.buildSalesOrderHeaderPayloads = function (rows, nowIso) {
+        if (!Array.isArray(rows) || rows.length === 0) return [];
+        const updatedAt = (typeof nowIso === 'string' && nowIso !== '') ? nowIso : new Date().toISOString();
+        const groups = new Map();
+        rows.forEach(r => {
+            if (!r || r.order_id === null || r.order_id === undefined) return;
+            const key = String(r.order_id);
+            if (key.trim() === '' || key.length > HEADER_TEXT_MAX) return;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(r);
+        });
+        const cap = (s) => (s === null ? null : s.slice(0, HEADER_TEXT_MAX));
+        const out = [];
+        groups.forEach((lines, orderId) => {
+            const h = window.deriveOrderHeaderFromRows(lines);
+            if (!h) return;
+            const money = [h.shippingCents, h.taxCents, h.refundedAmountCents, h.orderTotalCents, h.outstandingBalanceCents];
+            if (h.refundedTaxCents !== null) money.push(h.refundedTaxCents);
+            if (money.some(c => !Number.isFinite(c) || c < 0 || c > HEADER_MONEY_MAX_CENTS)) return;
+            const date = h.saleDate === null ? '' : h.saleDate.slice(0, 10);
+            const payload = {
+                order_id: orderId,
+                sale_date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null,
+                source: cap(h.source),
+                shipping_collected: h.shippingCents / 100,
+                tax_collected: h.taxCents / 100,
+                order_total: h.orderTotalCents / 100,
+                outstanding_balance: h.outstandingBalanceCents / 100,
+                refunded_amount: h.refundedAmountCents / 100,
+                ship_province: cap(h.shipProvince),
+                ship_country: cap(h.shipCountry),
+                written_by: 'csv_import',
+                updated_at: updatedAt
+            };
+            if (h.refundedTaxCents !== null) payload.refunded_tax = h.refundedTaxCents / 100;
+            out.push(payload);
+        });
+        return out;
+    };
+
+    /**
+     * Writes header payloads to sales_orders, insert-if-absent: one
+     * `upsert(chunk, { onConflict: 'order_id', ignoreDuplicates: true })` per chunk of 200, so an existing
+     * header (webhook or backfill) is never overwritten. Never deletes, never touches another table, never
+     * throws. A payload key outside the table's columns refuses the whole batch before any write.
+     * @param {Object} client - Supabase client (injected).
+     * @param {Array<Object>} payloads - From window.buildSalesOrderHeaderPayloads.
+     * @returns {Promise<{ok: boolean, written: number, error?: *}>} written = payloads sent in successful chunks.
+     */
+    window.commitSalesOrderHeaders = async function (client, payloads) {
+        if (!Array.isArray(payloads) || payloads.length === 0) return { ok: true, written: 0 };
+        const badKey = payloads.some(p => !p || typeof p !== 'object' || Object.keys(p).some(k => !HEADER_COLUMNS.has(k)));
+        if (badKey) return { ok: false, written: 0, error: new Error('Order header payload has a field outside the sales_orders columns') };
+        if (!client || typeof client.from !== 'function') return { ok: false, written: 0, error: new Error('Supabase client unavailable') };
+        let written = 0;
+        for (let i = 0; i < payloads.length; i += HEADER_CHUNK) {
+            const chunk = payloads.slice(i, i + HEADER_CHUNK);
+            let res;
+            try {
+                res = await client.from('sales_orders').upsert(chunk, { onConflict: 'order_id', ignoreDuplicates: true });
+            } catch (e) {
+                return { ok: false, written, error: e };
+            }
+            if (res && res.error) return { ok: false, written, error: res.error };
+            written += chunk.length;
+        }
+        return { ok: true, written };
+    };
+})();
+
+// ==========================================
 // SALES LEDGER CATCH-UP REFRESH (sales-only, no repaint)
 // ==========================================
 // Used by system-realtime-sync.js after a reconnect / wake / online / login / ORDERZ open, because Realtime
