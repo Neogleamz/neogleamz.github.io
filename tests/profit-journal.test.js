@@ -1500,13 +1500,35 @@ describe('B3.1 ACTUAL NET repoint and retired legacy popup', () => {
         expect(openSpy).toHaveBeenLastCalledWith({ lens: 'net', trigger: btn });
     });
 
-    test('a valid data-pf-lens is passed through and a stray data-pf-focus is not passed', () => {
+    test('a valid data-pf-focus is passed, an invalid one is omitted, ACTUAL NET stays exact', () => {
         const btn = mountActualNet();
         btn.setAttribute('data-pf-lens', 'roc');
         btn.setAttribute('data-pf-focus', 'charges');
+        btn.setAttribute('data-pf-range', 'd30');
+        btn.setAttribute('data-pf-query', 'month:2026-02');
         btn.click();
-        expect(openSpy).toHaveBeenCalledWith({ lens: 'roc', trigger: btn });
-        expect(openSpy.mock.calls[0][0]).not.toHaveProperty('focus');
+        expect(openSpy).toHaveBeenCalledWith({ lens: 'roc', trigger: btn, focus: 'charges' });
+        expect(Object.keys(openSpy.mock.calls[0][0]).sort()).toEqual(['focus', 'lens', 'trigger']);
+        const d = document.getElementById('profitForensiczModal');
+        ['bogus', '', '__proto__', 'constructor', 'CHARGES'].forEach((bad) => {
+            if (d.hasAttribute('open')) d.close();
+            openSpy.mockClear();
+            btn.setAttribute('data-pf-focus', bad);
+            window.click_openProfitForensicz(btn);
+            expect(openSpy).toHaveBeenCalledTimes(1);
+            expect(openSpy.mock.calls[0][0]).not.toHaveProperty('focus');
+            expect(openSpy.mock.calls[0][0]).not.toHaveProperty('range');
+            expect(openSpy.mock.calls[0][0]).not.toHaveProperty('query');
+        });
+        // The real ACTUAL NET markup (no data-pf-focus) still sends exactly { lens: 'net', trigger }.
+        if (d.hasAttribute('open')) d.close();
+        host.remove();
+        openSpy.mockClear();
+        const plain = mountActualNet();
+        expect(plain.hasAttribute('data-pf-focus')).toBe(false);
+        plain.click();
+        expect(openSpy).toHaveBeenCalledWith({ lens: 'net', trigger: plain });
+        expect(Object.keys(openSpy.mock.calls[0][0]).sort()).toEqual(['lens', 'trigger']);
     });
 
     test.each([
@@ -1586,6 +1608,233 @@ describe('B3.1 ACTUAL NET repoint and retired legacy popup', () => {
         expect(KPI_SRC).not.toContain('generateReport_statRevenuezNet');
         expect(KPI_SRC).toContain('window.generateReport_statRevenuezRaw = function');
         expect(KPI_SRC).toContain('window.generateReport_statRevenuezBuilt = function');
+    });
+});
+
+// ---------- B3.2: STATZ compact profit bridge, monthly series and launcher options ----------
+describe('B3.2 compact bridge, monthly series and launcher options', () => {
+    const WALK_KEYS = ['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net'];
+    const ROW_ATTRS = new Set(['type', 'class', 'data-click', 'data-pf-lens', 'data-pf-focus', 'data-pf-kind', 'aria-label']);
+    const HOSTILE = '<img src=x onerror=window.__pwn=1>';
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const q = (sel) => dlgEl().querySelector(sel);
+    const qa = (sel) => Array.from(dlgEl().querySelectorAll(sel));
+    const ref = (name) => q(`[data-pf-ref="${name}"]`);
+    const pressed = () => qa('.pf-wrow[aria-pressed="true"]').map((b) => b.getAttribute('data-pf-focus'));
+    const rangeOn = () => qa('[data-pf-range][aria-pressed="true"]').map((b) => b.getAttribute('data-pf-range'));
+    const ledgerRows = () => qa('tbody[data-pf-ref="rows"] tr.pf-row');
+    const money = (t) => parseFloat(String(t).replace('−', '-').replace(/[$,+]/g, ''));
+    let box;
+
+    function loadGlobal() {
+        window.salesDB = rawRows(GLOBAL_IDS.concat(['FX-RES']));
+        window.__renderSalesTableForTest();
+    }
+    function openWith(extra) {
+        return window.openProfitForensicz({ lens: 'net', trigger: document.body, ...(extra || {}) });
+    }
+
+    beforeAll(() => {
+        require('../assets/js/kpi-reports-module.js');
+    });
+    beforeEach(() => {
+        jest.useFakeTimers();
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        box = document.createElement('div');
+        document.body.appendChild(box);
+        loadGlobal();
+    });
+    afterEach(() => {
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        box.remove();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+    });
+
+    test('exports the compact renderer and the monthly series helper', () => {
+        expect(typeof PF.renderCompactWalk).toBe('function');
+        expect(typeof PF.monthlySeries).toBe('function');
+    });
+
+    test('compact rows equal the dialog walk amounts and residual line; Net equals the journal and the hub', () => {
+        expect(openWith()).toBe(true);
+        const j = PF.getJournal();
+        expect(j.summary.cents.residual).not.toBe(0); // FX-RES keeps the non-zero residual path covered
+        PF.renderCompactWalk(box, j);
+        const rows = Array.from(box.querySelectorAll('.pf-cwrow'));
+        expect(rows.map((r) => r.getAttribute('data-pf-focus'))).toEqual(WALK_KEYS);
+        rows.forEach((r) => {
+            const k = r.getAttribute('data-pf-focus');
+            expect(r.querySelector('.pf-cwamt').textContent).toBe(q(`.pf-wrow[data-pf-focus="${k}"] .pf-wamt`).textContent);
+        });
+        expect(box.querySelector('.pf-cresidual').textContent).toBe(ref('residual').textContent);
+        expect(box.querySelector('.pf-cresidual').getAttribute('data-pf-tone')).toBe('warn');
+        const netText = box.querySelector('.pf-cwrow[data-pf-focus="net"] .pf-cwamt').textContent;
+        expect(netText).toBe(PF.fmtCents(j.summary.cents.net));
+        expect(money(netText)).toBeCloseTo(money(document.getElementById('statStatzNet').innerText), 2);
+        expect(box.getAttribute('aria-busy')).toBe('false');
+    });
+
+    test('row attributes are allowlisted, each row has a hidden sign glyph and a dollar amount, no style attribute', () => {
+        PF.renderCompactWalk(box, PF.getJournal());
+        const rows = Array.from(box.querySelectorAll('.pf-cwrow'));
+        expect(rows).toHaveLength(8);
+        rows.forEach((r, i) => {
+            expect(r.tagName).toBe('BUTTON');
+            r.getAttributeNames().forEach((n) => expect(ROW_ATTRS.has(n)).toBe(true));
+            expect(r.getAttribute('type')).toBe('button');
+            expect(r.getAttribute('data-click')).toBe('click_openProfitForensicz');
+            expect(r.getAttribute('data-pf-lens')).toBe('net');
+            expect(r.getAttribute('data-pf-focus')).toBe(WALK_KEYS[i]);
+            expect(['total', 'step', 'pass']).toContain(r.getAttribute('data-pf-kind'));
+            expect(r.hasAttribute('style')).toBe(false);
+            const sign = r.querySelector('.pf-cwsign');
+            expect(sign.getAttribute('aria-hidden')).toBe('true');
+            expect(sign.textContent).toBe(r.getAttribute('data-pf-kind') === 'total' ? '=' : '−');
+            expect(r.querySelector('.pf-cwamt').textContent).toContain('$');
+            expect(r.getAttribute('aria-label')).toBe(r.querySelector('.pf-cwlabel').textContent + ': ' + r.querySelector('.pf-cwamt').textContent + '. Open PROFIT FORENSICZ sorted by this amount.');
+        });
+        expect(box.querySelectorAll('[style]')).toHaveLength(0);
+    });
+
+    test('clicking a compact row opens the dialog through the real delegator, sorted by that row', () => {
+        PF.renderCompactWalk(box, PF.getJournal());
+        const row = box.querySelector('.pf-cwrow[data-pf-focus="postage"]');
+        row.click();
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        expect(pressed()).toEqual(['postage']);
+        expect(q('.pf-table').getAttribute('data-pf-focus')).toBe('postage');
+        expect(q('[data-pf-sort="postage"]').closest('th').getAttribute('aria-sort')).toBe('ascending');
+        expect(q('[data-pf-lens="net"]').getAttribute('aria-selected')).toBe('true');
+    });
+
+    test('hostile product name, order id and sale date never become markup', () => {
+        delete window.__pwn;
+        const j = PF.buildProfitJournal(processRows([
+            line({ order_id: HOSTILE, internal_recipe_name: HOSTILE, storefront_sku: HOSTILE, sale_date: HOSTILE, actual_sale_price: 40, total: 40, cogs_at_sale: 10, actual_shipping_cost: 5 })
+        ]));
+        PF.renderCompactWalk(box, j);
+        expect(box.querySelector('img')).toBeNull();
+        expect(box.innerHTML).not.toMatch(/onerror/i);
+        expect(window.__pwn).toBeUndefined();
+        expect(PF.monthlySeries(j)).toEqual({ months: [], undated: { gross: j.summary.cents.gross, net: j.summary.cents.net } });
+    });
+
+    test('Loading, Empty and repeat renders: fixed texts, -- amounts, no accumulation', () => {
+        PF.renderCompactWalk(box, null);
+        expect(box.getAttribute('aria-busy')).toBe('true');
+        expect(box.querySelector('.pf-cstatus').textContent).toBe('Waiting for the sales ledger...');
+        expect(box.querySelector('.pf-cstatus').getAttribute('role')).toBe('status');
+        const loading = Array.from(box.querySelectorAll('.pf-cwrow'));
+        expect(loading).toHaveLength(8);
+        loading.forEach((r) => expect(r.querySelector('.pf-cwamt').textContent).toBe('--'));
+        PF.renderCompactWalk(box, null);
+        expect(box.querySelectorAll('.pf-cwrow')).toHaveLength(8);
+
+        PF.renderCompactWalk(box, PF.buildProfitJournal([]));
+        expect(box.getAttribute('aria-busy')).toBe('false');
+        expect(box.querySelector('.pf-cempty').textContent).toBe('No orders yet');
+        expect(box.querySelectorAll('button')).toHaveLength(0);
+
+        const j = PF.getJournal();
+        PF.renderCompactWalk(box, j);
+        PF.renderCompactWalk(box, j);
+        expect(box.querySelectorAll('.pf-cwrow')).toHaveLength(8);
+        expect(box.querySelectorAll('.pf-cresidual')).toHaveLength(1);
+        expect(box.querySelectorAll('.pf-cstatus, .pf-cempty')).toHaveLength(0);
+        expect(() => PF.renderCompactWalk(null, j)).not.toThrow();
+    });
+
+    test('monthlySeries: months ascending, months + undated add up to the journal totals in integer cents', () => {
+        const rows = [
+            line({ order_id: '__proto__', sale_date: null, actual_sale_price: 50, total: 50, cogs_at_sale: 10, actual_shipping_cost: 5 }),
+            line({ order_id: 'constructor', sale_date: 'not a date', actual_sale_price: 70, total: 70, cogs_at_sale: 12, actual_shipping_cost: 5 }),
+            line({ order_id: '#M-3', sale_date: '2026-03-02', actual_sale_price: 90, total: 90, cogs_at_sale: 20, actual_shipping_cost: 6 }),
+            line({ order_id: '#M-1', sale_date: '2026-01-31', actual_sale_price: 60, total: 60, cogs_at_sale: 15, actual_shipping_cost: 5 }),
+            line({ order_id: '#M-2a', sale_date: '2026-02-10', actual_sale_price: 33.33, total: 33.33, cogs_at_sale: 9.99, actual_shipping_cost: 4.44 }),
+            line({ order_id: '#M-2b', sale_date: '2026-02-28T10:00:00Z', actual_sale_price: 41.17, total: 41.17, cogs_at_sale: 7.77, actual_shipping_cost: 3.33 }),
+            line({ order_id: '#M-X', sale_date: '2026-13-01', actual_sale_price: 10, total: 10, cogs_at_sale: 2, actual_shipping_cost: 0 })
+        ];
+        const j = PF.buildProfitJournal(processRows(rows));
+        const s = PF.monthlySeries(j);
+        expect(s.months.map((m) => m.key)).toEqual(['2026-01', '2026-02', '2026-03']);
+        const sum = (f) => s.months.reduce((a, m) => a + m[f], 0) + s.undated[f];
+        expect(sum('gross')).toBe(j.summary.cents.gross);
+        expect(sum('net')).toBe(j.summary.cents.net);
+        [...s.months.flatMap((m) => [m.gross, m.net]), s.undated.gross, s.undated.net].forEach((v) => expect(Number.isInteger(v)).toBe(true));
+        expect(s.undated.gross).not.toBe(0); // __proto__, constructor and the bad month are undated
+        const feb = s.months.find((m) => m.key === '2026-02');
+        const febOrders = j.orders.filter((o) => o.month === '2026-02');
+        expect(febOrders).toHaveLength(2);
+        expect(feb.gross).toBe(febOrders.reduce((a, o) => a + o.cents.gross, 0));
+        [null, undefined, {}, { orders: 'x' }, 5, PF.buildProfitJournal([])].forEach((bad) => {
+            expect(PF.monthlySeries(bad)).toEqual({ months: [], undated: { gross: 0, net: 0 } });
+        });
+    });
+
+    test('launcher focus: a valid key presses that walk row and sorts the ledger; invalid keys are ignored', () => {
+        expect(openWith({ focus: 'gross' })).toBe(true);
+        expect(pressed()).toEqual(['gross']);
+        expect(q('.pf-table').getAttribute('data-pf-focus')).toBe('gross');
+        expect(q('[data-pf-sort="gross"]').closest('th').getAttribute('aria-sort')).toBe('descending');
+        dlgEl().close();
+        ['bogus', '__proto__', 'constructor', 'CHARGES', 5, {}].forEach((bad) => {
+            expect(openWith({ focus: bad })).toBe(true);
+            expect(pressed()).toEqual([]);
+            expect(q('.pf-table').getAttribute('data-pf-focus')).toBe('none');
+            dlgEl().close();
+        });
+    });
+
+    test('launcher range: a preset chip is applied; custom and unknown values fall back to All time', () => {
+        expect(openWith({ range: 'd30' })).toBe(true);
+        expect(rangeOn()).toEqual(['d30']);
+        dlgEl().close();
+        ['custom', 'bogus', '__proto__', 7].forEach((bad) => {
+            expect(openWith({ range: bad })).toBe(true);
+            expect(rangeOn()).toEqual(['all']);
+            expect(ref('range-panel') ? ref('range-panel').hidden : true).toBe(true);
+            dlgEl().close();
+        });
+    });
+
+    test('launcher query: only the exact month:YYYY-MM shape is applied to the search box and the ledger scope', () => {
+        const all = PF.getJournal().orders.length;
+        const feb = PF.getJournal().orders.filter((o) => o.month === '2026-02').length;
+        expect(feb).toBeGreaterThan(0);
+        expect(openWith({ query: 'month:2026-02' })).toBe(true);
+        expect(document.getElementById('pfSearch').value).toBe('month:2026-02');
+        expect(ledgerRows()).toHaveLength(feb);
+        jest.advanceTimersByTime(500); // a pending search debounce never wipes the launcher query
+        expect(document.getElementById('pfSearch').value).toBe('month:2026-02');
+        expect(ledgerRows()).toHaveLength(feb);
+        dlgEl().close();
+        ['<img src=x onerror=1>', 'month:2026-02 extra', 'order:#FX-1', 'month:2026-02' + 'x'.repeat(187), 5, null].forEach((bad) => {
+            expect(openWith({ query: bad })).toBe(true);
+            expect(document.getElementById('pfSearch').value).toBe('');
+            expect(ledgerRows()).toHaveLength(all);
+            expect(dlgEl().querySelector('img')).toBeNull();
+            dlgEl().close();
+        });
+    });
+
+    test('a resume open ignores the launcher focus, range and query', () => {
+        expect(openWith({ resume: { lens: 'net' }, focus: 'gross', range: 'd30', query: 'month:2026-02' })).toBe(true);
+        expect(pressed()).toEqual([]);
+        expect(rangeOn()).toEqual(['all']);
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(q('[data-pf-sort="gross"]').closest('th').getAttribute('aria-sort')).toBe('none');
+    });
+
+    test('a second launch while the dialog is open returns true and leaves the open state unchanged', () => {
+        expect(openWith()).toBe(true);
+        const before = ledgerRows().length;
+        expect(openWith({ focus: 'gross', range: 'd30', query: 'month:2026-02' })).toBe(true);
+        expect(pressed()).toEqual([]);
+        expect(rangeOn()).toEqual(['all']);
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(ledgerRows()).toHaveLength(before);
     });
 });
 

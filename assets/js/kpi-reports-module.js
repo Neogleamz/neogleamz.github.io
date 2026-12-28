@@ -17,10 +17,14 @@ const PF_KPI_LENS = Object.freeze({
 const PF_UNAVAILABLE_MSG = 'PROFIT FORENSICZ is unavailable in this browser. Use Chrome 120 or newer.';
 // The lens keys a launcher may ask for (one source of truth: PF_KPI_LENS). Checked with .has(), never by lookup.
 const PF_LENS_SET = Object.freeze(new Set(Object.values(PF_KPI_LENS)));
+// The walk-row focus keys a launcher may pass (mirrors FOCUS_KEYS in profit-forensicz-module.js). Checked with .has().
+const PF_FOCUS_SET = Object.freeze(new Set(['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'units']));
 
 function pfUnavailableToast() {
     if (typeof window.showToast === 'function') window.showToast(PF_UNAVAILABLE_MSG, 'error');
 }
+// Shared with the STATZ pane month-bar click (analytics-module.js), so every launcher shows the same plain message.
+window.pfUnavailableToast = pfUnavailableToast;
 
 // Writes the shared message into the legacy KPI report window synchronously (no timer, no HTML).
 function pfUnavailableInKpiWindow() {
@@ -36,14 +40,19 @@ function pfUnavailableInKpiWindow() {
     modal.style.display = 'flex';
 }
 
-// ORDERZ ACTUAL NET (data-click="click_openProfitForensicz"): opens PROFIT FORENSICZ on the data-pf-lens lens.
-// Unknown or missing lens values fall back to 'net'. If the dialog cannot open, an error toast explains why.
+// ORDERZ ACTUAL NET and the STATZ pane compact walk rows (data-click="click_openProfitForensicz"): opens
+// PROFIT FORENSICZ on the data-pf-lens lens. Unknown or missing lens values fall back to 'net'. A data-pf-focus
+// key is passed only when it is in PF_FOCUS_SET (the dialog re-validates it). If the dialog cannot open, an
+// error toast explains why.
 window.click_openProfitForensicz = function (el) {
     const raw = el && el.getAttribute ? el.getAttribute('data-pf-lens') : null;
     const lens = PF_LENS_SET.has(raw) ? raw : 'net';
+    const rawFocus = el && el.getAttribute ? el.getAttribute('data-pf-focus') : null;
+    const args = { lens, trigger: el };
+    if (PF_FOCUS_SET.has(rawFocus)) args.focus = rawFocus;
     let opened = false;
     try {
-        opened = typeof window.openProfitForensicz === 'function' && window.openProfitForensicz({ lens, trigger: el }) !== false;
+        opened = typeof window.openProfitForensicz === 'function' && window.openProfitForensicz(args) !== false;
     } catch (pfErr) {
         if (typeof window.sysLog === 'function') window.sysLog('[KPI] PROFIT FORENSICZ failed to open: ' + pfErr.message, true);
     }

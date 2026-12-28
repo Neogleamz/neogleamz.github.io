@@ -9,9 +9,30 @@
  * @property {number} net
  */
 // --- PROFITABILITY DASHBOARD MODULE ---
-let waterfallChart = null;
 let expenseDoughnut = null;
 let trendsChart = null;
+/** The window.processedSalesDB array the STATZ pane last painted (identity check for the repaint listener). */
+let statzPaintedRows = null;
+let statzRepaintTimer = 0;
+/** A real order month key (YYYY-MM, month 01-12): the only text a month bar label or click may carry. */
+const STATZ_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function statzPaneVisible() {
+    const p = document.getElementById('paneSalezAnalyticz');
+    return !!p && p.style.display === 'flex';
+}
+
+// Zero-refresh (B3.2): repaint the STATZ pane when new sales data is published, only while the pane is
+// visible. Debounced 50 ms, and skipped when a direct renderAnalyticsDashboard() call already painted the
+// same rows. Registered once at load; the event detail is never read.
+window.addEventListener('neogleamz:processed-sales', function () {
+    if (!statzPaneVisible()) return;
+    window.clearTimeout(statzRepaintTimer);
+    statzRepaintTimer = window.setTimeout(function () {
+        statzRepaintTimer = 0;
+        if (statzPaneVisible() && statzPaintedRows !== window.processedSalesDB) renderAnalyticsDashboard();
+    }, 50);
+});
 
 window.sortAnalytics = function(c) { 
     if(isResizing) return; 
@@ -22,6 +43,7 @@ window.sortAnalytics = function(c) {
 
 function renderAnalyticsDashboard() {
     try {
+        statzPaintedRows = window.processedSalesDB;
         // 1. Raw Material Value (Sunk Capital)
         let rawInvValue = 0;
         Object.keys(catalogCache).forEach(k => { 
@@ -43,38 +65,28 @@ function renderAnalyticsDashboard() {
         let totals = window.salesEngineTotals || { gross: 0, discounts: 0, captured: 0, cogs: 0, shipping: 0, stripe: 0, net: 0 };
         let processedSalesDB = window.processedSalesDB || salesDB;
 
-        // PROFIT FORENSICZ: the charts read the memoized profit journal so the waterfall, doughnut and
-        // trends close to the same cents as the STATZ hub cards and the PROFIT FORENSICZ dialog.
+        // PROFIT FORENSICZ: the compact walk card, the doughnut and the monthly chart read the memoized profit
+        // journal, so they close to the same cents as the STATZ hub rows and the PROFIT FORENSICZ dialog.
+        // Pane state: Loading (no processed rows yet) / Error (module missing, or the journal, card or series
+        // throws) / Empty (no orders) / Success.
+        const pf = window.ProfitForensicz;
+        const hasRows = Array.isArray(window.processedSalesDB);
         let journal = null;
-        try {
-            journal = (typeof window.getProfitJournal === 'function') ? window.getProfitJournal() : null;
-        } catch (jErr) {
-            sysLog('Profit journal unavailable, STATZ charts use engine totals: ' + jErr.message, true);
-        }
-        let journalBacked = !!(journal && journal.orders.length);
-
-        let trendData = {}; // { 'YYYY-MM-DD': { captured: 0, net: 0 } } (captured = Gross Revenue ex-tax when journal-backed)
-
-        if (journalBacked) {
-            journal.orders.forEach(o => {
-                let dt = o.date || 'Unknown';
-                if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
-                trendData[dt].captured += o.cents.gross / 100;
-                trendData[dt].net += o.cents.net / 100;
-            });
-        } else {
-            processedSalesDB.forEach(s => {
-                let dt = s.sale_date || 'Unknown';
-                // Trace exact "Captured" values (resolves discounts/shipping/tax) to match actual payouts
-                let lineCaptured = (parseFloat(s.total) || 0) + (parseFloat(s.exchAdj) || 0);
-
-                // Inherit the dynamically corrected net profit straight from the master ledger math
-                let lineNet = parseFloat(s.net) || 0;
-
-                if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
-                trendData[dt].captured += lineCaptured;
-                trendData[dt].net += lineNet;
-            });
+        let paneState = hasRows ? 'success' : 'loading';
+        let errorText = '';
+        if (!pf || typeof window.getProfitJournal !== 'function') {
+            paneState = 'error';
+            errorText = 'PROFIT FORENSICZ module not loaded';
+        } else if (hasRows) {
+            try {
+                journal = window.getProfitJournal();
+                if (!journal || !Array.isArray(journal.orders)) throw new Error('no journal for the processed rows');
+                if (journal.orders.length === 0) paneState = 'empty';
+            } catch (jErr) {
+                journal = null;
+                paneState = 'error';
+                errorText = jErr.message;
+            }
         }
 
         // Update KPI Cards
@@ -93,14 +105,56 @@ function renderAnalyticsDashboard() {
         let elProfit = document.getElementById('kpiTotalProfit');
         if (elProfit) elProfit.innerText = `$${totals.net.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 
-        // --- CHART 1: WATERFALL (PROFIT DERIVATION) ---
-        renderWaterfallChart(totals, journalBacked ? journal : null);
+        // --- CARD 1: COMPACT PROFIT WALK (DOM only; a throw switches the pane to Error) ---
+        const walkEl = document.getElementById('statzCompactWalk');
+        if (paneState !== 'error') {
+            try {
+                pf.renderCompactWalk(walkEl, paneState === 'loading' ? null : journal);
+            } catch (bErr) {
+                paneState = 'error';
+                errorText = bErr.message;
+            }
+        }
+        let series = null;
+        if (paneState === 'success') {
+            try {
+                series = pf.monthlySeries(journal);
+            } catch (sErr) {
+                paneState = 'error';
+                errorText = sErr.message;
+            }
+        } else if (paneState !== 'error') {
+            series = { months: [], undated: { gross: 0, net: 0 } };
+        }
+        if (paneState === 'error') {
+            journal = null;
+            series = null;
+            paintWalkError(walkEl, totals, grossExTax);
+            sysLog('Profit journal unavailable, STATZ pane uses engine totals: ' + errorText, true);
+        }
+
+        // Daily fallback (Error only): engine rows; a label is a YYYY-MM-DD date or 'Unknown', never raw text.
+        let trendData = {}; // { 'YYYY-MM-DD' | 'Unknown': { captured: 0, net: 0 } }
+        if (series === null) {
+            (Array.isArray(processedSalesDB) ? processedSalesDB : []).forEach(s => {
+                let dt = (typeof s.sale_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.sale_date)) ? s.sale_date : 'Unknown';
+                // Trace exact "Captured" values (resolves discounts/shipping/tax) to match actual payouts
+                let lineCaptured = (parseFloat(s.total) || 0) + (parseFloat(s.exchAdj) || 0);
+
+                // Inherit the dynamically corrected net profit straight from the master ledger math
+                let lineNet = parseFloat(s.net) || 0;
+
+                if(!trendData[dt]) trendData[dt] = { captured: 0, net: 0 };
+                trendData[dt].captured += lineCaptured;
+                trendData[dt].net += lineNet;
+            });
+        }
 
         // --- CHART 2: DOUGHNUT (EXPENSE DISTRIBUTION) ---
-        renderExpenseDoughnut(totals, journalBacked ? journal : null);
+        renderExpenseDoughnut(totals, paneState === 'success' ? journal : null);
 
-        // --- CHART 3: TRENDS (REVENUE VS PROFIT) ---
-        renderTrendsChart(trendData, journalBacked);
+        // --- CHART 3: TRENDS (MONTHLY BARS, OR THE DAILY LINE IN THE ERROR STATE) ---
+        renderTrendsChart(trendData, series);
 
         // 4. Matrix (FILTERED to hide Sub-Assemblies)
         renderProfitabilityMatrix();
@@ -120,94 +174,33 @@ function destroyChartOn(ctx, tracked) {
     }
 }
 
+/** Dollars -> "$1,234.56", the same text the STATZ KPI cards show. */
+function statzUsd(v) {
+    return '$' + (Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 /**
- * Renders the primary financial waterfall chart indicating gross to net progression.
- * When a profit journal is supplied the bars are: Customer Charges, Refunds, Sales Tax, GROSS (ex-tax),
- * Fees, Postage, COGS, (Unexplained when the journal does not close), NET PROFIT.
- * @param {TrueNetWaterfallToken} t - The financial totals token (fallback when no journal).
- * @param {Object|null} journal - Result of window.getProfitJournal(), or null.
+ * STATZ compact walk card, Error state: a fixed message plus three engine totals as text (textContent only),
+ * so the card is never blank when the profit journal or the PROFIT FORENSICZ module is unavailable.
+ * @param {Element|null} container
+ * @param {TrueNetWaterfallToken} totals - window.salesEngineTotals (or the zero fallback).
+ * @param {number} grossExTax - the same Gross revenue (ex-tax) number as the KPI card.
  */
-function renderWaterfallChart(t, journal) {
-    try {
-        const ctx = document.getElementById('waterfallChart');
-        if (!ctx) return;
-        destroyChartOn(ctx, waterfallChart);
-        waterfallChart = null;
-
-        let labels; let data; let colors;
-        if (journal) {
-            const c = journal.summary.cents;
-            const d = (v) => v / 100;
-            let run = d(c.charges);
-            labels = ['Customer Charges', 'Refunds', 'Sales Tax', 'GROSS (ex-tax)', 'Fees', 'Postage', 'True COGS'];
-            colors = ['#6366f1', '#fb7185', '#94a3b8', '#4338ca', '#94a3b8', '#fbbf24', '#f43f5e'];
-            data = [[0, run]];
-            [d(c.refunds), d(c.taxPassthrough)].forEach(step => { data.push([run, run + step]); run += step; });
-            data.push([0, d(c.gross)]);
-            run = d(c.gross);
-            [d(c.fees), d(c.postage), d(c.cogs)].forEach(step => { data.push([run, run + step]); run += step; });
-            if (c.residual !== 0) {
-                labels.push('Unexplained');
-                colors.push('#ef4444');
-                data.push([run, run + d(c.residual)]);
-            }
-            labels.push('NET PROFIT');
-            colors.push('#10b981');
-            data.push([0, d(c.net)]);
-        } else {
-            const netSales = t.gross - t.discounts;
-            labels = ['Gross Sales', 'Discounts', 'True COGS', 'Shipping', 'Fees', 'NET PROFIT'];
-            data = [
-                [0, t.gross],                       // Gross Sales
-                [t.gross, netSales],                // Discounts
-                [netSales, netSales - t.cogs],      // COGS
-                [netSales - t.cogs, netSales - t.cogs - t.shipping], // Shipping
-                [netSales - t.cogs - t.shipping, netSales - t.cogs - t.shipping - t.stripe], // Stripe Fees
-                [0, t.net]                          // Net Profit (Final)
-            ];
-            colors = [
-                '#6366f1', // Indigo
-                '#fb7185', // Rose (Loss)
-                '#f43f5e', // Red (Loss)
-                '#fbbf24', // Amber (Loss)
-                '#94a3b8', // Blue Gray (Loss)
-                '#10b981'  // Emerald (Profit)
-            ];
-        }
-
-        waterfallChart = new Chart(ctx, {
-            type: 'bar',
-            data: {
-                labels: labels,
-                datasets: [{
-                    label: 'Financial Flow',
-                    data: data,
-                    backgroundColor: colors,
-                    borderRadius: 4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        callbacks: {
-                            label: (context) => {
-                                const val = context.raw;
-                                const diff = Math.abs(val[1] - val[0]);
-                                return `$${diff.toLocaleString(undefined, {minimumFractionDigits:2})}`;
-                            }
-                        }
-                    }
-                },
-                scales: {
-                    y: { beginAtZero: true, ticks: { font: { size: 9 }, callback: v => '$' + v.toLocaleString() } },
-                    x: { ticks: { font: { size: 9 } } }
-                }
-            }
-        });
-    } catch(e) { sysLog('Waterfall chart render error: ' + e.message, true); }
+function paintWalkError(container, totals, grossExTax) {
+    if (!container) return;
+    container.textContent = '';
+    container.setAttribute('aria-busy', 'false');
+    const msg = document.createElement('p');
+    msg.className = 'pf-cstatus';
+    msg.setAttribute('role', 'status');
+    msg.textContent = 'Profit bridge unavailable. Showing engine totals.';
+    container.appendChild(msg);
+    [['Gross revenue (ex-tax)', grossExTax], ['COGS', totals.cogs], ['Net profit', totals.net]].forEach(pair => {
+        const p = document.createElement('p');
+        p.className = 'pf-cstatus';
+        p.textContent = pair[0] + ': ' + statzUsd(pair[1]);
+        container.appendChild(p);
+    });
 }
 
 /**
@@ -252,18 +245,98 @@ function renderExpenseDoughnut(t, journal) {
     } catch(e) { sysLog('Expense doughnut render error: ' + e.message, true); }
 }
 
+/** Cents -> "$1,234.56" / "−$1.00": the PROFIT FORENSICZ formatter, or a local fallback when that module is missing. */
+function statzFmtCents(cents) {
+    const pf = window.ProfitForensicz;
+    if (pf && typeof pf.fmtCents === 'function') return pf.fmtCents(cents);
+    const v = Number(cents) || 0;
+    return (v < 0 ? '−' : '') + '$' + (Math.abs(v) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 /**
- * Renders the time-series trends chart mapping captured revenue versus net profit.
- * @param {Object} trendData - Dictionary mapping YYYY-MM-DD dates to {captured, net} totals.
- * @param {boolean} [journalBacked] - True when `captured` is Gross Revenue (ex-tax) from the profit journal.
+ * Month-bar click: opens PROFIT FORENSICZ on the Net Profit lens, All time, searching `month:YYYY-MM`.
+ * The index is mapped through the chart's own month keys (the Undated bar sits past the end and never opens);
+ * the key is re-validated before use. A missing, refusing or throwing opener shows the shared toast.
+ * @param {Array} els - Chart.js active elements from options.onClick.
+ * @param {string[]} monthKeys - validated YYYY-MM keys, in bar order.
  */
-function renderTrendsChart(trendData, journalBacked) {
+function openStatzMonth(els, monthKeys) {
+    if (!Array.isArray(els) || els.length === 0 || !els[0]) return;
+    const idx = els[0].index;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= monthKeys.length) return;
+    const key = monthKeys[idx];
+    if (typeof key !== 'string' || !STATZ_MONTH_RE.test(key)) return;
+    let opened = false;
+    try {
+        opened = typeof window.openProfitForensicz === 'function' && window.openProfitForensicz({ lens: 'net', range: 'all', query: 'month:' + key }) !== false;
+    } catch (pfErr) {
+        sysLog('[STATZ] PROFIT FORENSICZ failed to open for a month bar: ' + pfErr.message, true);
+    }
+    if (opened) return;
+    sysLog('[STATZ] PROFIT FORENSICZ is unavailable for the month bar click.', true);
+    if (typeof window.pfUnavailableToast === 'function') window.pfUnavailableToast();
+}
+
+/**
+ * Renders the STATZ trends chart.
+ * With a monthly series (journal-backed): clustered bars of Gross revenue (ex-tax) and Net profit per month,
+ * plus an "Undated" bar when undated orders carry a non-zero amount; a month bar opens PROFIT FORENSICZ.
+ * Without one (Error fallback): the daily line of captured revenue vs. net profit from the engine rows.
+ * @param {Object} trendData - Dictionary mapping YYYY-MM-DD (or 'Unknown') to {captured, net} totals (fallback only).
+ * @param {Object|null} series - ProfitForensicz.monthlySeries() result (integer cents), or null for the fallback.
+ */
+function renderTrendsChart(trendData, series) {
     try {
         const ctx = document.getElementById('trendsChart');
         if (!ctx) return;
         destroyChartOn(ctx, trendsChart);
         trendsChart = null;
+        const titleEl = document.getElementById('trendsChartTitle');
 
+        if (series) {
+            if (titleEl) titleEl.textContent = 'Monthly Gross Revenue vs. Net Profit';
+            // Labels are validated YYYY-MM keys; anything else is folded into Undated so the bars still add up.
+            const monthKeys = []; const grossVals = []; const netVals = [];
+            let undatedGross = series.undated.gross; let undatedNet = series.undated.net;
+            series.months.forEach(m => {
+                if (typeof m.key === 'string' && STATZ_MONTH_RE.test(m.key)) {
+                    monthKeys.push(m.key); grossVals.push(m.gross / 100); netVals.push(m.net / 100);
+                } else {
+                    undatedGross += m.gross; undatedNet += m.net;
+                }
+            });
+            const labels = monthKeys.slice();
+            if (undatedGross !== 0 || undatedNet !== 0) {
+                labels.push('Undated'); grossVals.push(undatedGross / 100); netVals.push(undatedNet / 100);
+            }
+            trendsChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        { label: 'Gross revenue (ex-tax)', data: grossVals, backgroundColor: '#6366f1', borderRadius: 4 },
+                        { label: 'Net profit', data: netVals, backgroundColor: '#10b981', borderRadius: 4 }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    onClick: (evt, els) => openStatzMonth(els, monthKeys),
+                    plugins: {
+                        legend: { position: 'top', align: 'end', labels: { boxWidth: 12, font: { size: 10 }, padding: 8 } },
+                        tooltip: { callbacks: { label: (c) => c.dataset.label + ': ' + statzFmtCents(Math.round(Number(c.raw) * 100)) } }
+                    },
+                    scales: {
+                        x: { grid: { display: false }, ticks: { font: { size: 9 } } },
+                        y: { beginAtZero: true, ticks: { font: { size: 9 }, callback: v => '$' + v.toLocaleString() } }
+                    }
+                }
+            });
+            return;
+        }
+
+        if (titleEl) titleEl.textContent = 'Revenue vs. Profit Trends';
         const sortedDates = Object.keys(trendData).sort();
         const capturedVals = sortedDates.map(d => trendData[d].captured);
         const netVals = sortedDates.map(d => trendData[d].net);
@@ -274,7 +347,7 @@ function renderTrendsChart(trendData, journalBacked) {
                 labels: sortedDates,
                 datasets: [
                     {
-                        label: journalBacked ? 'Gross Revenue (ex-tax)' : 'Captured Revenue',
+                        label: 'Captured Revenue',
                         data: capturedVals,
                         borderColor: '#6366f1',
                         backgroundColor: 'rgba(99, 102, 241, 0.1)',

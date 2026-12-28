@@ -230,6 +230,8 @@
     });
     /** focus key -> ledger column key */
     const FOCUS_COL = Object.freeze({ charges: 'charges', refunds: 'refunds', tax: 'tax', gross: 'gross', fees: 'fees', postage: 'postage', cogs: 'cogs', net: 'net', units: 'units' });
+    /** The only search text a launcher may pre-fill (STATZ month bar): `month:` plus YYYY-MM, after normalizeQuery. */
+    const LAUNCH_QUERY_RE = /^month:\d{4}-\d{2}$/;
     const RANGE_LABEL = Object.freeze({ all: 'All time', ytd: 'Year to date', d90: 'Last 90 days', d30: 'Last 30 days', qtd: 'This quarter', lq: 'Last quarter', custom: 'Custom range' });
     const COL_ORDER = Object.freeze(['date', 'order', 'channel', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'flags']);
     const MONEY_COLS = Object.freeze(['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net']);
@@ -1599,6 +1601,89 @@
         refs.residual.setAttribute('data-pf-tone', bad === 0 ? 'ok' : 'warn');
     }
 
+    // ---- STATZ pane views (B3.2). Pure reads of the journal; no dialog state, no database text. ----
+
+    /**
+     * Gross revenue (ex-tax) and net profit per order month, in integer cents. Orders without a usable date
+     * (`order.month === ''`, from parseDateParts) go to `undated`, so months + undated always equal
+     * `journal.summary.cents.gross / net`. Months are sorted oldest first. Never throws.
+     * @param {Object|null} j - result of getJournal() / buildProfitJournal().
+     * @returns {{months:{key:string, gross:number, net:number}[], undated:{gross:number, net:number}}}
+     */
+    function monthlySeries(j) {
+        const out = { months: [], undated: { gross: 0, net: 0 } };
+        if (!j || typeof j !== 'object' || !Array.isArray(j.orders)) return out;
+        const acc = new Map(); // Map, not {}: keys are data
+        for (let i = 0; i < j.orders.length; i++) {
+            const o = j.orders[i];
+            if (!o || !o.cents) continue;
+            const key = typeof o.month === 'string' ? o.month : '';
+            if (key === '') {
+                out.undated.gross += o.cents.gross;
+                out.undated.net += o.cents.net;
+                continue;
+            }
+            let m = acc.get(key);
+            if (!m) { m = { key: key, gross: 0, net: 0 }; acc.set(key, m); }
+            m.gross += o.cents.gross;
+            m.net += o.cents.net;
+        }
+        Array.from(acc.keys()).sort(cmpPlain).forEach(function (k) { out.months.push(acc.get(k)); });
+        return out;
+    }
+
+    /** One compact walk row: a button that opens the dialog on the Net Profit lens, focused on `r.key`. */
+    function compactRow(r, text) {
+        const b = el('button', 'pf-cwrow');
+        b.type = 'button';
+        b.setAttribute('data-click', 'click_openProfitForensicz');
+        b.setAttribute('data-pf-lens', 'net');
+        b.setAttribute('data-pf-focus', r.key);
+        b.setAttribute('data-pf-kind', r.kind);
+        b.setAttribute('aria-label', r.name + ': ' + text + '. Open PROFIT FORENSICZ sorted by this amount.');
+        const sign = el('span', 'pf-cwsign', r.kind === 'total' ? '=' : '−');
+        sign.setAttribute('aria-hidden', 'true');
+        b.appendChild(sign);
+        b.appendChild(el('span', 'pf-cwlabel', r.name));
+        b.appendChild(el('span', 'pf-cwamt', text));
+        return b;
+    }
+
+    /**
+     * STATZ pane compact profit walk: the eight WALK_ROWS with the same amount text as the dialog walk,
+     * plus the dialog's residual line. Loading (journal null): a status line and eight "--" rows.
+     * Empty (no orders): "No orders yet". Fixed labels and formatted numbers only (textContent).
+     * @param {Element|null} container
+     * @param {Object|null} j - the memoized journal, or null while the sales ledger is loading.
+     */
+    function renderCompactWalk(container, j) {
+        if (!container) return;
+        container.textContent = '';
+        if (!j || typeof j !== 'object' || !Array.isArray(j.orders)) {
+            container.setAttribute('aria-busy', 'true');
+            const wait = el('p', 'pf-cstatus', 'Waiting for the sales ledger...');
+            wait.setAttribute('role', 'status');
+            container.appendChild(wait);
+            WALK_ROWS.forEach(function (r) { container.appendChild(compactRow(r, '--')); });
+            return;
+        }
+        container.setAttribute('aria-busy', 'false');
+        if (j.orders.length === 0) {
+            container.appendChild(el('p', 'pf-cempty', 'No orders yet'));
+            return;
+        }
+        const s = j.summary; const c = s.cents;
+        const vals = { charges: c.charges, refunds: c.refunds, tax: c.taxPassthrough, gross: c.gross, fees: c.fees, postage: c.postage, cogs: c.cogs, net: c.net };
+        WALK_ROWS.forEach(function (r) {
+            container.appendChild(compactRow(r, r.kind === 'total' ? fmtCents(vals[r.key]) : fmtSigned(vals[r.key])));
+        });
+        const bad = s.orderCount - s.closesCount;
+        const res = el('p', 'pf-cresidual', bad === 0 ? '✓ Residual $0.00' : 'Residual ' + fmtSigned(c.residual) + ' across ' + bad + (bad === 1 ? ' order' : ' orders'));
+        res.setAttribute('role', 'status');
+        res.setAttribute('data-pf-tone', bad === 0 ? 'ok' : 'warn');
+        container.appendChild(res);
+    }
+
     function renderFlags() {
         const ps = view.preSums;
         const unknownN = ps.flagCounts.unknowntype;
@@ -2323,8 +2408,34 @@
     // ---------------------------------------------------------------------------------
 
     /**
+     * Launcher scope (B3.2): optional focus / range / query from a STATZ pane launcher. Every value is
+     * re-validated here: focus by FOCUS_SET, range by RANGE_SET (never 'custom'), query normalized and then
+     * accepted only in the exact `month:YYYY-MM` shape. Invalid values are ignored silently. Runs after the
+     * search-box reset so the reset cannot erase the query; the query is only ever a plain input value.
+     * Not saved to preferences.
+     */
+    function applyLaunchScope(o) {
+        if (FOCUS_SET.has(o.focus)) {
+            state.focus = o.focus;
+            state.sort = { key: FOCUS_COL[o.focus], dir: defaultDir(FOCUS_COL[o.focus]) };
+        }
+        if (RANGE_SET.has(o.range) && o.range !== 'custom') state.range = o.range;
+        if (typeof o.query === 'string') {
+            const q = normalizeQuery(o.query);
+            if (LAUNCH_QUERY_RE.test(q)) {
+                window.clearTimeout(searchTimer);
+                state.q = q;
+                refs.search.value = q;
+            }
+        }
+    }
+
+    /**
      * Opens the PROFIT FORENSICZ dialog.
-     * @param {{lens?:string, trigger?:Element, resume?:Object}} [opts]
+     * `focus` (walk row key), `range` (preset key, never 'custom') and `query` (`month:YYYY-MM` only) are
+     * optional launcher scope, validated by applyLaunchScope and ignored on a resume open. While the dialog is
+     * already open the call returns true and ignores every option.
+     * @param {{lens?:string, trigger?:Element, resume?:Object, focus?:string, range?:string, query?:string}} [opts]
      * @returns {boolean} false when the dialog markup or native <dialog> support is missing (caller falls back).
      */
     window.openProfitForensicz = function (opts) {
@@ -2352,6 +2463,7 @@
         refs.search.removeAttribute('aria-invalid');
         if (refs.qhint) { refs.qhint.hidden = true; refs.qhint.textContent = ''; }
         resetRangePanel();
+        if (!resuming) applyLaunchScope(o);
         paintPivotWaiting();
         journal = null; view = null;
 
@@ -3002,6 +3114,9 @@
         toCents: toCents,
         normalizeQuery: normalizeQuery,
         fmtCents: fmtCents,
+        // B3.2 STATZ pane: compact bridge card and monthly chart series (read-only views of the journal).
+        renderCompactWalk: renderCompactWalk,
+        monthlySeries: monthlySeries,
         BUCKETS: BUCKETS,
         CSV_HEADER: CSV_HEADER,
         postageSourceKey: postageSourceKey,
