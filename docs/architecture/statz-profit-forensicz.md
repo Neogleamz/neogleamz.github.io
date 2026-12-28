@@ -1,6 +1,6 @@
 # ADR: STATZ Profit Forensicz — Penny-Exact P&L Bridge, Order Ledger & Order X-Ray
 
-*Whiteboard session — 2026-12-23 · Status: **Proposed** (awaiting `/idea-intake`) · Fees and refunded tax resolved 2026-12-27 (`feat/profit-numbers-fix` Batch 4)*
+*Whiteboard session — 2026-12-23 · Status: **Phase 0, Phase 1 and Phase 2 delivered** (Phase 2 on 2026-12-27/28, branch `feat/profit-forensicz-phase-2`, see §4.5); Phase 3 is the only open phase · Fees and refunded tax resolved 2026-12-27 (`feat/profit-numbers-fix` Batch 4)*
 
 - **Clickable prototype (synthetic data, private):** https://claude.ai/artifact/MbtXzFuk9v4QeQtArGy5sc
 - **Locked owner decisions (2026-12-23):** sales tax excluded from Gross · COGS frozen at sale · net per unit **sold** · fees from actual payouts **where trusted**, estimated otherwise, every fee badged.
@@ -149,7 +149,7 @@ The engine stays the single authority. It gains **additive** per-row fields (`ta
 | File | Change |
 |---|---|
 | `assets/js/neogleamz-engine.js` | `runForensicAccounting` (236-457): snapshot-first COGS, tax memo out of `engineGrossCaptured` (keep tax in the fee base), deterministic carrier row, no fees/refunds on all-IGNORE orders, handle `'Refund'`, emit basis fields. `syncStatzStats` (972-984): new labels and per-unit math. Fee config (20-25, 159-170) → per-channel fee table. |
-| `assets/js/sales-module.js` | Totals pass (837-878): dispatch `neogleamz:processed-sales`. Guard `cogs_at_sale` writes (980-987, 1052-1066). Sandbox ×qty fix (1211). Phase 2: point ACTUAL NET (1105, 1735) at the new modal. |
+| `assets/js/sales-module.js` | Totals pass (837-878): dispatch `neogleamz:processed-sales`. Guard `cogs_at_sale` writes (980-987, 1052-1066). Sandbox ×qty fix (1211). Phase 2: point ACTUAL NET (1105, 1735) at the new modal *(delivered 2026-12-28, §4.5)*. |
 | `assets/js/analytics-module.js` | Replace the waterfall (93-150) with the compact bridge; trends by month on journal values (46-59, 189-236); guard `backfillFinancials` (339-343). |
 | `assets/js/kpi-reports-module.js` | `openKPIReport` (25-50): route `statRevenuez{Gross,Net,ROI,Yield,Cogs}` to `openProfitForensicz({lens})`. Reuse the fixed print pattern (130-164). |
 | `assets/js/profit-forensicz-module.js` | **New:** journal builder + dialog renderer (DOM building only). |
@@ -170,7 +170,7 @@ ProfitForensiczModal --> PF_ExportCsv[Export CSV Action<br>Btn: Export CSV]
 ProfitForensiczModal --> PF_PrintPnl[Print P&L Action<br>Btn: Print P&L]
 PF_OrderXray --> MathSimulatorModal
 ```
-Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is repointed, and removes `ActualNetModal`.
+Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is repointed, and removes `ActualNetModal`. **Delivered 2026-12-28 (§4.5).**
 
 ---
 
@@ -241,6 +241,8 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
   - No print-window null check.
   - A selector built without `CSS.escape` (`sales-module.js:1907`).
   - The ACTUAL NET search re-renders and logs on every keystroke.
+
+*Update 2026-12-28 (resolved by removal):* Phase 2 retired the old Actual Net popup and the legacy Gross/Net KPI generators. Findings in this list that lived only in that retired code no longer apply; the others stand until they are re-checked against current code. Remaining items stay tracked in the ledger.
 
 ### 3.3 Vanilla JS & data flow
 - **No framework, no build step.** One new module file loaded like the other `*-module.js` files. DOM built with `createElement`/`<template>`; events via the existing delegator tokens (`data-click`, `data-input`); no inline handlers.
@@ -325,7 +327,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 | DR-6 | **Client-side journal** for now | Postgres view `v_profit_journal` | The engine is client-side and there are 91 rows; one implementation avoids drift. Revisit at about 5k orders or when a second consumer appears (then use a `security_invoker` view). |
 | DR-7 | Engine **emits component fields; the journal is a pure projection**; residual must be 0 | Derive buckets after the fact as a plug | A plug hides engine bugs. An explicit residual exposes them (e.g. D14). |
 | DR-8 | **Integer cents** in all reconciliation math | Floats with epsilon | Penny-exact claims need exact arithmetic. |
-| DR-9 | **New `profit-forensicz-module.js` + `<dialog>`** | Extend `#kpiReportModal`; extend ACTUAL NET | `kpiReportModal` is a single-table string-HTML shell with `innerText` sorting (XSS and performance risk). ACTUAL NET sums order-level fields across rows. Phase 2 repoints ACTUAL NET here and retires it (Mermaid update). |
+| DR-9 | **New `profit-forensicz-module.js` + `<dialog>`** | Extend `#kpiReportModal`; extend ACTUAL NET | `kpiReportModal` is a single-table string-HTML shell with `innerText` sorting (XSS and performance risk). ACTUAL NET sums order-level fields across rows. Phase 2 repoints ACTUAL NET here and retires it (Mermaid update). *Delivered 2026-12-28 (§4.5).* |
 | DR-10 | **Scope vs focus** interaction model | Bar click filters the table | The numbers on screen must always agree; "type gift → still ✓ $0.00" is the moment to protect. |
 | DR-11 | **PENNY BRIDGE drawn as DOM/flexbox rows** (each row a ≥48px button) in the modal; Chart.js kept for time series | Chart.js vertical waterfall + datalabels (UI validator's sketch) | Keyboard and screen-reader access built in; prints without canvas conversion; no `destroy()` lifecycle; two-line layout on phones. The vertical Chart.js form stays acceptable for the compact STATZ-pane view if preferred. |
 | DR-12 | **Drawer (flex sibling)** for Order X-Ray | Inline expandable rows | Keeps scroll position; compatible with `applyTableInteractivity`. |
@@ -348,11 +350,11 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
   - ORDER LEDGER with totals row; ORDER X-RAY with Prev/Next and Open in Sandbox.
   - Export CSV; Print P&L.
   - All four states, keyboard, Mermaid update.
-- **Phase 2 — Power:**
-  - Search operators (`net:<0`, `type:gift`, `ch:ebay`, `state:tx`, `month:`), group-by pivots, remaining flags (stored-net drift, unknown type, COGS fallback), custom ranges and quarters.
-  - STATZ pane compact bridge + monthly trends.
-  - ACTUAL NET → Forensicz.
-  - DR-4 real fee sources and the per-channel fee table.
+- **Phase 2 — Power (delivered 2026-12-27/28, see §4.5):**
+  - Search operators (`net:<0`, `type:gift`, `ch:ebay`, `state:tx`, `month:`), group-by pivots, remaining flags (stored-net drift, unknown type, COGS fallback), custom ranges and quarters. *Delivered.*
+  - STATZ pane compact bridge + monthly trends. *Delivered.*
+  - ACTUAL NET → Forensicz. *Delivered.*
+  - DR-4 real fee sources and the per-channel fee table. *Delivered earlier by `feat/profit-numbers-fix` (see DR-4 and §4.4).*
 - **Phase 3 — Foundation:** `sales_orders` header table (DR-15); a server view if volume warrants; period-over-period comparison; tax by state; saved views.
 
 ### 4.2 Open questions for the implementation plan
@@ -380,6 +382,21 @@ Source plan: `docs/plans/chore-profit-forensicz-go-live-2.md`. Owner accepted al
 | 1. Deploy `shopify-webhook` | **Done 2026-12-23, v54** (owner approved). |
 | 2. Payout cleanup (`scripts/backfill-shopify-operational-data.js --apply`) | **Deferred** into `feat/real-fees-and-exact-refunded-tax` Step A6 (script rewrite with the empty-fees fix and a wider rollback CSV), with A7 stopping the webhook from re-writing estimated payouts. Not run; script unchanged. Reasons in the D10 row. *Update 2026-12-27: the old branch name is superseded by `feat/profit-numbers-fix`; the rewritten script ran in its Batch 4 (44 rows: real fees on 41 orders, exact refunded tax on 6 rows).* |
 | 3. Q-E: production sign-ups disabled? | **PASS 2026-12-23.** Method (read-only, no secrets): `GET https://qefmeivpjyaukbwadgaz.supabase.co/auth/v1/settings` with the publishable key as `apikey`. Results: `disable_signup = true`; `external.anonymous_users = false`; email is the only enabled provider. Anonymous REST read of `sales_ledger` with the publishable key returned `[]` (anon blocked by the `TO authenticated` policy). `auth.users`: 8 accounts, 0 anonymous, none created since 2026-06-17; the owner confirmed all 8 are known people. Re-run if auth settings change. |
-| 4. Export CSV | **Enabled 2026-12-23** (`PF_EXPORT_ENABLED = true`, `profit-forensicz-module.js:25`). All 19 allowlisted columns kept: `order_id, date, channel, types, units_kept, charges, refunds, tax_passthrough, gross_ex_tax, fees, fee_basis, postage, postage_basis, cogs, cogs_basis, net, residual, flags, postage_source`. No PII, no `*_hash`, no `engineParts`. Exports the **current filtered scope**. Button is `#pfExportBtn` (`data-click="click_pfExportCsv"`), wrapped in `executeWithButtonAction('pfExportBtn','Exporting...','Exported!')`. Formula-injection guard covers `= + - @ TAB CR` and the full-width variants. |
+| 4. Export CSV | **Enabled 2026-12-23** (`PF_EXPORT_ENABLED = true`, `profit-forensicz-module.js:27`). All 19 allowlisted columns kept: `order_id, date, channel, types, units_kept, charges, refunds, tax_passthrough, gross_ex_tax, fees, fee_basis, postage, postage_basis, cogs, cogs_basis, net, residual, flags, postage_source`. No PII, no `*_hash`, no `engineParts`. Exports the **current filtered scope**. Button is `#pfExportBtn` (`data-click="click_pfExportCsv"`), wrapped in `executeWithButtonAction('pfExportBtn','Exporting...','Exported!')`. Formula-injection guard covers `= + - @ TAB CR` and the full-width variants. |
 
 **Rollback / kill switch:** set `PF_EXPORT_ENABLED` back to `false` and ship; the button is removed on next dialog open and the handler no-ops. Do this immediately if sign-ups or anonymous sign-ins are ever re-enabled, an unknown account appears in Users, or a PII column is found in the CSV.
+
+### 4.5 Phase 2 delivered (2026-12-27/28)
+
+Branch `feat/profit-forensicz-phase-2`; source plans in `docs/plans/feat-profit-forensicz-phase-2*.md`.
+
+| Area | What shipped |
+|---|---|
+| PROFIT FORENSICZ dialog | Search operators; group-by pivots; quarter and custom date ranges; 8 RED FLAGZ in total. |
+| STATZ pane | **Profit Bridge** card whose 8 rows equal the dialog's PENNY BRIDGE; monthly **Gross vs Net** bars with a month click-through into the dialog; a three-card layout with a capped chart height. |
+| ORDERZ | **ACTUAL NET** now opens PROFIT FORENSICZ on the Net Profit lens. |
+| Retired | The old Actual Net popup and the legacy Gross/Net KPI generators were removed (Mermaid blueprint updated in the same change). |
+| Ship-review fixes | Footer label during a drill; a drill folded into "All other" is cleared; the hint mentions "Copy summary". |
+
+- **Closed earlier, no Phase 2 action:** Q-E (production sign-ups disabled) passed on 2026-12-23 (§4.4 step 3), and the payout cleanup was closed by `feat/profit-numbers-fix` Batch 4 (§4.4 step 2).
+- **Still open:** Phase 3 (`sales_orders` header table, period-over-period comparison, tax by state, saved views) and the owner questions listed in §4.2 that are not marked resolved.

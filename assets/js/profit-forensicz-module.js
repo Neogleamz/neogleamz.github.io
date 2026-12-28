@@ -45,6 +45,10 @@
     /** Stored net_profit vs engine net: differences above this many cents raise the `drift` flag. */
     const DRIFT_TOLERANCE_CENTS = 5;
     const PIVOT_MAX_GROUPS = 200;
+    /** Pivot footer labels (screen and Print P&L): the footer sums every group, so under a drill it says so. */
+    const PIVOT_FOOT_LABEL = 'All groups';
+    const PIVOT_FOOT_DRILL_LABEL = 'All groups (before drill-in)';
+    const DRILL_FOLDED_TEXT = 'The group you had selected is now part of "All other", so it was cleared.';
     const GROUP_KEY_MAX = 200;
     const GROUP_LABEL_MAX = 60;
     const SORT_KEYS = Object.freeze(['date', 'order', 'channel', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'flags']);
@@ -929,12 +933,11 @@
     }
 
     /**
-     * Pivot groups over `idxs` for one dimension: [{key, label, idxs, sums, fold}]. Every order lands in
-     * exactly one group. Month rows are newest first (undated last); the others are gross high to low,
-     * ties by key. Past PIVOT_MAX_GROUPS the rest fold into one non-drillable "All other" row so the
-     * table still totals to the scope. summarizeOrders runs only for the shown groups and the fold.
+     * Ranked raw groups over `idxs` for one dimension: [{key, idxs, gross}] in pivot row order. Month rows
+     * are newest first (undated last); the others are gross high to low, ties by key. [] for an invalid or
+     * 'none' dimension. Shared by groupOrders (rows + fold) and reresolveDrill (is the drill still shown).
      */
-    function groupOrders(orders, idxs, dim) {
+    function rankGroups(orders, idxs, dim) {
         if (!GROUP_SET.has(dim) || dim === 'none') return [];
         const list = idxs || orders.map(function (_o, i) { return i; });
         const map = new Map();
@@ -957,6 +960,18 @@
         } else {
             all.sort(function (a, b) { return (b.gross - a.gross) || cmpPlain(a.key, b.key); });
         }
+        return all;
+    }
+
+    /**
+     * Pivot groups over `idxs` for one dimension: [{key, label, idxs, sums, fold}]. Every order lands in
+     * exactly one group, in rankGroups order. Past PIVOT_MAX_GROUPS the rest fold into one non-drillable
+     * "All other" row so the table still totals to the scope. summarizeOrders runs only for the shown
+     * groups and the fold.
+     */
+    function groupOrders(orders, idxs, dim) {
+        if (!GROUP_SET.has(dim) || dim === 'none') return [];
+        const all = rankGroups(orders, idxs, dim);
         const shown = all.slice(0, PIVOT_MAX_GROUPS);
         const out = shown.map(function (g) {
             return { key: g.key, label: groupLabel(dim, g.key), idxs: g.idxs, sums: summarizeOrders(orders, g.idxs), fold: false };
@@ -1367,14 +1382,20 @@
         return view;
     }
 
-    /** Drops a drill whose group no longer exists in the grouped scope (after a refresh, Sandbox return or filter change). */
+    /**
+     * Drops a drill whose group is no longer a shown pivot row (after a refresh, Sandbox return or filter change).
+     * Returns false when the drill stays, 'gone' when its group left the grouped scope, or 'folded' when the
+     * group still exists but now sits inside the non-drillable "All other" row (past PIVOT_MAX_GROUPS).
+     */
     function reresolveDrill() {
         if (!view.drill) return false;
-        const dim = state.group; const key = state.gsel.key; const orders = journal.orders;
-        for (let i = 0; i < view.groupSource.length; i++) if (keyOf(orders[view.groupSource[i]], dim) === key) return false;
+        const key = state.gsel.key;
+        const ranked = rankGroups(journal.orders, view.groupSource, state.group);
+        if (ranked.slice(0, PIVOT_MAX_GROUPS).some(function (g) { return g.key === key; })) return false;
+        const folded = ranked.some(function (g) { return g.key === key; });
         state.gsel = null;
         computeView();
-        return true;
+        return folded ? 'folded' : 'gone';
     }
 
     // ---------------------------------------------------------------------------------
@@ -1728,7 +1749,7 @@
         });
         const more = total - shown.length;
         return 'Not applied: ' + shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '') +
-            '. Other filters still apply. Export and Print are paused until this is fixed.';
+            '. Other filters still apply. Export and Print are paused until this is fixed; Copy summary still works.';
     }
 
     function renderScopeControls() {
@@ -1819,6 +1840,8 @@
                 frag.appendChild(tr);
             });
             body.replaceChildren(frag);
+            // The footer sums every group (the drill is not applied), so under a drill it is labelled as such.
+            if (refs['pivot-foot-label']) refs['pivot-foot-label'].textContent = view.drill ? PIVOT_FOOT_DRILL_LABEL : PIVOT_FOOT_LABEL;
             const totals = pivotCells(summarizeOrders(journal.orders, view.groupSource));
             refs['pivot-table'].querySelectorAll('[data-pf-ptotal]').forEach(function (cell) {
                 const k = PIVOT_TOTAL_KEYS.indexOf(cell.getAttribute('data-pf-ptotal'));
@@ -2159,7 +2182,7 @@
         renderFlags();
         renderPivot();
         renderLedger();
-        if (drillDropped) setStatus('info', 'The group you had selected is no longer in this scope, so it was cleared.', false);
+        if (drillDropped) setStatus('info', drillDropped === 'folded' ? DRILL_FOLDED_TEXT : 'The group you had selected is no longer in this scope, so it was cleared.', false);
         if (state.drawerOrderId !== null && !journal.orderIndex.has(state.drawerOrderId)) {
             state.drawerOrderId = null;
             setStatus('info', 'The order you had open is no longer in the ledger, so the X-Ray was closed.', false);
@@ -2684,9 +2707,9 @@
         return 'This order has a label cost of ' + old + ' (' + phrase + '). Mark it as "no label was needed" and remove that cost?';
     }
 
-    /** Zero-refresh after a write: new processedSalesDB (journal memo miss), hub cards, PF dialog, Actual Net list. */
+    /** Zero-refresh after a write: new processedSalesDB (journal memo miss), hub cards, PF dialog. */
     function repaintAfterLabelSave() {
-        ['renderSalesTable', 'renderActualNetList', 'updateHubStats'].forEach(function (name) {
+        ['renderSalesTable', 'updateHubStats'].forEach(function (name) {
             if (typeof window[name] !== 'function') return;
             try { window[name](); } catch (e) { log(name + ' failed after a label cost save: ' + (e && e.message ? e.message : 'unknown error'), true); }
         });
@@ -3025,7 +3048,7 @@
             });
             pt.appendChild(pb);
             const pf = el('tfoot'); const pfr = el('tr');
-            pfr.appendChild(td('All groups', false));
+            pfr.appendChild(td(view.drill ? PIVOT_FOOT_DRILL_LABEL : PIVOT_FOOT_LABEL, false));
             pivotCells(summarizeOrders(journal.orders, view.groupSource)).forEach(function (v) { pfr.appendChild(td(v, true)); });
             pf.appendChild(pfr); pt.appendChild(pf);
             root.appendChild(pt);

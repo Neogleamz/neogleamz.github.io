@@ -577,7 +577,6 @@ describe('ORDER X-RAY Label cost box', () => {
         window.confirm = jest.fn(() => true);
         window.showToast = jest.fn();
         window.renderSalesTable = jest.fn(fakeRenderSalesTable);
-        window.renderActualNetList = jest.fn();
         window.updateHubStats = jest.fn();
         realRefresh = window.refreshSalesLedger;
         window.refreshSalesLedger = jest.fn(async () => ({ ok: true, changed: false }));
@@ -715,6 +714,8 @@ describe('ORDER X-RAY Label cost box', () => {
         currentOrder = '#T';
         load([line({ order_id: '#T', line_item_id: '1', isFirstRow: true, actual_shipping_cost: 3, postage_source: 'label_tag' })]);
         const before = window.processedSalesDB;
+        const retired = jest.fn();
+        window.renderActualNetList = retired;
         openOrder('#T');
         typeAmount('$5.10');
         document.getElementById('pfLabelSaveBtn').click();
@@ -730,7 +731,8 @@ describe('ORDER X-RAY Label cost box', () => {
         expect(msg().getAttribute('data-pf-tone')).toBe('ok');
         expect(ref('xr-label-amount').value).toBe('');
         expect(window.renderSalesTable).toHaveBeenCalled();
-        expect(window.renderActualNetList).toHaveBeenCalled();
+        expect(retired).not.toHaveBeenCalled(); // the retired repaint name is no longer called
+        delete window.renderActualNetList;
         expect(window.updateHubStats).toHaveBeenCalled();
         expect(window.processedSalesDB).not.toBe(before); // new array -> journal memo miss
         expect(ref('xr-label-now').textContent).toBe('On file: $5.10. Source: entered by hand.');

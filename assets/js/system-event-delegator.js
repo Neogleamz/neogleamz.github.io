@@ -635,33 +635,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_commitSimToLedger':
                     if (typeof window.click_commitSimToLedger === 'function') window.click_commitSimToLedger();
                     break;
-                case 'click_actualNetSort_o':
-                    if (typeof actualNetSort === 'function') actualNetSort('o');
-                    break;
-                case 'click_actualNetSort_d':
-                    if (typeof actualNetSort === 'function') actualNetSort('d');
-                    break;
-                case 'click_actualNetSort_g':
-                    if (typeof actualNetSort === 'function') actualNetSort('g');
-                    break;
-                case 'click_actualNetSort_a':
-                    if (typeof actualNetSort === 'function') actualNetSort('a');
-                    break;
-                case 'click_actualNetSort_c':
-                    if (typeof actualNetSort === 'function') actualNetSort('c');
-                    break;
-                case 'click_actualNetSort_s':
-                    if (typeof actualNetSort === 'function') actualNetSort('s');
-                    break;
-                case 'click_actualNetSort_t':
-                    if (typeof actualNetSort === 'function') actualNetSort('t');
-                    break;
-                case 'click_actualNetSort_f':
-                    if (typeof actualNetSort === 'function') actualNetSort('f');
-                    break;
-                case 'click_actualNetSort_n':
-                    if (typeof actualNetSort === 'function') actualNetSort('n');
-                    break;
                 case 'click_openLtvModal':
                     openLtvModal();
                     break;
