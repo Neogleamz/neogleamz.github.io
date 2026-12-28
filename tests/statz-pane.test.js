@@ -429,7 +429,13 @@ describe('STATZ pane: static checks', () => {
         // The retired STATZ card only; the SIMULATORZ "True Profit Waterfall" (ceoWaterfallChart) is a different chart.
         ['id="waterfallChart"', 'Profit Waterfall Analysis', 'Estimated Profit (Net)'].forEach((s) => expect(INDEX_HTML).not.toContain(s));
         expect(INDEX_HTML).not.toMatch(/\bwaterfallChart\b/);
-        expect(INDEX_HTML).toMatch(/@media \(max-width: 900px\) \{ \.analytics-charts \{ grid-template-columns: 1fr !important; \} \}/);
+        // Chart row: three cards on wide screens, the chart above the other two below 1280px, one column below 700px.
+        // The chart box height is capped so it follows the bridge instead of stretching to the column beside it.
+        expect(INDEX_HTML).toMatch(/\.analytics-charts \{ display: grid; grid-template-columns: minmax\(0, 2fr\) minmax\(0, 1\.3fr\) minmax\(0, 1fr\);/);
+        expect(INDEX_HTML).toMatch(/\.statz-chart-box \{[^}]*height: clamp\(240px, 36vh, 440px\);/);
+        expect(INDEX_HTML).toMatch(/@media \(max-width: 1279px\) \{ \.analytics-charts \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\); \} \.statz-trends-card \{ grid-column: 1 \/ -1; \} \}/);
+        expect(INDEX_HTML).toMatch(/@media \(max-width: 700px\) \{ \.analytics-charts \{ grid-template-columns: minmax\(0, 1fr\); \} \}/);
+        expect(INDEX_HTML).not.toMatch(/class="analytics-charts" style=/);
     });
 
     test('analytics-module.js has no waterfall code, no var and no data written as HTML', () => {

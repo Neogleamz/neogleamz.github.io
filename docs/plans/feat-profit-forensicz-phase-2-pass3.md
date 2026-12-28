@@ -189,6 +189,7 @@ All website scope unless stated. Final tags (2026-12-28):
 - The launcher's month pattern also accepts out-of-range month numbers; the chart's own check and the dialog parser reject them → 🚫 No task: below threshold
 - Grouping of orders whose id is a reserved object name in the ORDERZ table builder (store order ids cannot take that form) → 🚫 No task: below threshold
 - Nomenclature advisory "unused CSS" notes for the new bridge row classes (set through a helper the scanner cannot see) → 🚫 No task: false positive
+- Owner testing: the monthly chart stretched to the height of the bridge plus doughnut column (about 900 px at 1440p); owner chose a three-card row (chart | Profit Bridge | doughnut) with a capped chart height, chart above the other two below 1280 px, one column below 700 px → ✅ Fixed in this batch (layout follow-up commit)
 - The 6 temporary ghost-id warnings accepted in B3.1 remain until B3.3 → 📌 Tracked in feat/profit-forensicz-phase-2 (B3.3 follow-up token)
 
 ## Validation evidence
