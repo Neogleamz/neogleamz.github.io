@@ -187,7 +187,7 @@ All website scope. Final tags (2026-12-28):
 - A shell in-place edit converted Windows line endings (restored before commit); prefer Edit or a node rewrite → 🚫 No task: below threshold
 - Test-run console notice about the sanitizer fallback in the engine → 🚫 No task: below threshold
 - Nomenclature baseline count wording differs from its header total → 🚫 No task: below threshold
-- Pre-existing advisory scanner hits on the internal QA page → 🚫 No task: owner declined 2026-12-25 (security-debt cluster closed)
+- Older advisory scanner hits outside this change → 🚫 No task: owner declined 2026-12-25 (security-debt cluster closed)
 - Master Reference prose about the old popup is updated in B3.3 → 📌 Tracked in feat/profit-forensicz-phase-2 (B3.3)
 
 ## Validation evidence
