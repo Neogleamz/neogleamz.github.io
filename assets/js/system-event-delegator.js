@@ -131,6 +131,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_openKPIReport':
                     if (typeof window.openKPIReport === 'function') window.openKPIReport(el);
                     break;
+                case 'click_openProfitForensicz':
+                    if (typeof window.click_openProfitForensicz === 'function') window.click_openProfitForensicz(el);
+                    break;
                 case 'click_closeKPIReport': {
                     const kpiModal = document.getElementById('kpiReportModal');
                     if (kpiModal) kpiModal.style.display = 'none';
@@ -611,9 +614,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_showSalezPane_commandz':
                     showSalezPane('commandz');
                     break;
-                case 'click_openActualNetModal':
-                    if (typeof openActualNetModal === 'function') openActualNetModal();
-                    break;
                 case 'click_labelzAddProductName':
                     if (typeof window.click_labelzAddProductName === 'function') window.click_labelzAddProductName();
                     break;
@@ -622,9 +622,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'click_labelzAddBarcodeContext':
                     if (typeof window.click_labelzAddBarcodeContext === 'function') window.click_labelzAddBarcodeContext();
-                    break;
-                case 'click_closeActualNetModal':
-                    if (typeof closeActualNetModal === 'function') closeActualNetModal();
                     break;
                 case 'click_runMathSimulator':
                     if (typeof initMathSimulator === 'function') initMathSimulator();
@@ -637,33 +634,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'click_commitSimToLedger':
                     if (typeof window.click_commitSimToLedger === 'function') window.click_commitSimToLedger();
-                    break;
-                case 'click_actualNetSort_o':
-                    if (typeof actualNetSort === 'function') actualNetSort('o');
-                    break;
-                case 'click_actualNetSort_d':
-                    if (typeof actualNetSort === 'function') actualNetSort('d');
-                    break;
-                case 'click_actualNetSort_g':
-                    if (typeof actualNetSort === 'function') actualNetSort('g');
-                    break;
-                case 'click_actualNetSort_a':
-                    if (typeof actualNetSort === 'function') actualNetSort('a');
-                    break;
-                case 'click_actualNetSort_c':
-                    if (typeof actualNetSort === 'function') actualNetSort('c');
-                    break;
-                case 'click_actualNetSort_s':
-                    if (typeof actualNetSort === 'function') actualNetSort('s');
-                    break;
-                case 'click_actualNetSort_t':
-                    if (typeof actualNetSort === 'function') actualNetSort('t');
-                    break;
-                case 'click_actualNetSort_f':
-                    if (typeof actualNetSort === 'function') actualNetSort('f');
-                    break;
-                case 'click_actualNetSort_n':
-                    if (typeof actualNetSort === 'function') actualNetSort('n');
                     break;
                 case 'click_openLtvModal':
                     openLtvModal();
@@ -2038,9 +2008,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'input_filterSOPAuditLog':
                     filterSOPAuditLog();
-                    break;
-                case 'input_actualNetSearch':
-                    if (typeof renderActualNetList === 'function') renderActualNetList();
                     break;
                 case 'input_renderSkaters':
                     if (typeof window.renderSkaters === 'function') window.renderSkaters();

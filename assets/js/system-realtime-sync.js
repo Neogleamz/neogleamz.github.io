@@ -37,7 +37,6 @@
     const SALES_REPAINT_FNS = Object.freeze([
         'renderSalesTable',
         'fetchUnfulfilledOrders',
-        'renderActualNetList',
         'renderSimulatorOrder',
         'renderCeoTerminal',
         'renderUnifiedBuilderTable',
@@ -590,7 +589,6 @@
             if (name === 'renderVelocityzFGI') return typeof window.renderVelocityzFGI === 'function' ? window.renderVelocityzFGI : null;
             if (name === 'renderSOPAuditLogRows') return typeof window.renderSOPAuditLogRows === 'function' ? window.renderSOPAuditLogRows : null;
             if (name === 'renderSimulatorOrder') return typeof window.renderSimulatorOrder === 'function' ? window.renderSimulatorOrder : null;
-            if (name === 'renderActualNetList') return typeof window.renderActualNetList === 'function' ? window.renderActualNetList : null;
             if (name === 'renderCeoTerminal') return typeof window.renderCeoTerminal === 'function' ? window.renderCeoTerminal : null;
             if (name === 'renderUnifiedBuilderTable') return typeof window.renderUnifiedBuilderTable === 'function' ? window.renderUnifiedBuilderTable : null;
             if (name === 'renderLtvWhalesTable') return typeof window.renderLtvWhalesTable === 'function' ? window.renderLtvWhalesTable : null;
