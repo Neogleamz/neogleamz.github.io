@@ -20,6 +20,12 @@ This document acts as the permanent, living task tracker integrated directly wit
 ### 🟠 P1 High Priority (Active Epics)
 *Clean sweep — all P1 tasks completed and archived (2026-12-28; PROFIT FORENSICZ Phase 2 shipped v1.7.3).* ✅
 
+### Target: `main`
+**Epic: PROFIT FORENSICZ Phase 3 (roadmap batch B9) (branch `feat/profit-forensicz-phase-3`)**
+*(Recovered by the 2026-12-24 lost-items audit — roadmap batch never logged)*
+
+- [ ] `feat/profit-forensicz-phase-3` : **PROFIT FORENSICZ Phase 3** - A `sales_orders` header table, a `v_profit_journal` security-invoker view, period-over-period comparison, tax by state and saved views. Needs owner approval for the schema changes at the plan stop. (Plan: [docs/plans/feat-profit-forensicz-phase-3.md](../docs/plans/feat-profit-forensicz-phase-3.md)) [Type: numbers, backend, ui] [Files: supabase/migrations/, supabase/functions/shopify-webhook/index.ts, assets/js/profit-forensicz-module.js, assets/js/neogleamz-engine.js, assets/js/sales-module.js, assets/js/system-tools-module.js, assets/js/system-event-delegator.js, index.html, tests/profit-journal.test.js, tests/forensic-engine.test.js, tools/SK8Lytz_App_Master_Reference.md] Parked by owner 2026-12-24 — do not start until un-parked. **Un-parked by owner 2026-12-28.** **Batch 1 of 5 (header table, backfill and writers) done in commit `2825807` (owner "proceed" with all 9 defaults, 2026-12-28):** new website table `sales_orders` (row security on, admin-only rule, no logged-out access) and the backfill of 84 orders applied and verified (0 mismatches, sums equal, PROFIT FORENSICZ and STATZ numbers identical before and after); `shopify-webhook` header block plus one non-fatal upsert (redeploy at `/ship-it`); engine header helpers, CSV-import header write and the XLSX backup list entry; tests 3476/3476, ESLint clean; SQL applied: yes. Owner decisions 2026-12-28: no `v_profit_journal` view (DR-6, revisit at about 5,000 orders), saved views stay in this browser, 2-letter stored state, keep the row-maximum fallback (no Batch 6). Remaining: Batches 2 to 5, one token each. Pass plan: [docs/plans/feat-profit-forensicz-phase-3-pass1.md](../docs/plans/feat-profit-forensicz-phase-3-pass1.md). {FU: Batch 2 of 5 - engine reads the order header for shipping, tax, refund and refunded tax with the lines as fallback, keeps the rule that a voided money-carrying line counts 0 shipping and tax, loads headers at start and marks them stale on line events, adds a header-vs-lines drift check, decides whether the owner-run fee backfill script refreshes headers, and proves zero moved orders with a live replay (from pass1 plan) → open} {FU: Batch 3 of 5 - stored 2-letter ship-to state, browser-side state guessing removed, TAX BY STATE panel with Close, 9 orders shown as Unknown (from pass1 plan) → open} {FU: Batch 4 of 5 - period-over-period comparison against the previous period and the same period last year, with an Empty state (from pass1 plan) → open} {FU: Batch 5 of 5 - saved views in browser storage, then ADR close-out (DR-6 decision, row counts and a wording refresh) and Master Reference blueprint sync (from pass1 plan) → open}
+
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
 *Empty after the 2026-12-25 ledger consolidation (merged into the three P1 tasks).*
 
@@ -32,11 +38,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 ## 🧊 Parked
 *Parked by owner 2026-12-24 and 2026-12-25 (ledger triage). `/bucketlist` skips these until the owner un-parks them.*
 
-### Target: `main`
-**Epic: PROFIT FORENSICZ Phase 3 (roadmap batch B9) (branch `feat/profit-forensicz-phase-3`)**
-*(Recovered by the 2026-12-24 lost-items audit — roadmap batch never logged)*
-
-- [ ] `feat/profit-forensicz-phase-3` : **PROFIT FORENSICZ Phase 3** - A `sales_orders` header table, a `v_profit_journal` security-invoker view, period-over-period comparison, tax by state and saved views. Needs owner approval for the schema changes at the plan stop. (Plan: [docs/plans/feat-profit-forensicz-phase-3.md](../docs/plans/feat-profit-forensicz-phase-3.md)) [Type: numbers, backend, ui] [Files: supabase/migrations/, assets/js/profit-forensicz-module.js, assets/js/neogleamz-engine.js, index.html, tests/profit-journal.test.js, tools/SK8Lytz_App_Master_Reference.md] Parked by owner 2026-12-24 — do not start until un-parked.
+*2026-12-28: PROFIT FORENSICZ Phase 3 un-parked by the owner and moved to P1 (above).*
 
 ## 📥 Follow-up Inbox
 *Anything noticed and not fixed lands here (one bullet per item) unless it fits an open task. `/wind-down` triages it into tasks — see CLAUDE.md § No orphaned findings.*
