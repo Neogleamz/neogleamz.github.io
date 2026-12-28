@@ -12,20 +12,63 @@ const PF_KPI_LENS = Object.freeze({
     statRevenuezCogs: 'cogs'
 });
 
+// Shared "cannot open" message for the ORDERZ ACTUAL NET button and the five STATZ profit rows (B3.1).
+// Static text only; it is always written with textContent or passed to showToast as plain text.
+const PF_UNAVAILABLE_MSG = 'PROFIT FORENSICZ is unavailable in this browser. Use Chrome 120 or newer.';
+// The lens keys a launcher may ask for (one source of truth: PF_KPI_LENS). Checked with .has(), never by lookup.
+const PF_LENS_SET = Object.freeze(new Set(Object.values(PF_KPI_LENS)));
+
+function pfUnavailableToast() {
+    if (typeof window.showToast === 'function') window.showToast(PF_UNAVAILABLE_MSG, 'error');
+}
+
+// Writes the shared message into the legacy KPI report window synchronously (no timer, no HTML).
+function pfUnavailableInKpiWindow() {
+    const modal = document.getElementById('kpiReportModal');
+    const titleEl = document.getElementById('kpiReportTitle');
+    const contentEl = document.getElementById('kpiReportContent');
+    if (!modal || !titleEl || !contentEl) {
+        pfUnavailableToast();
+        return;
+    }
+    titleEl.textContent = 'PROFIT FORENSICZ';
+    contentEl.textContent = PF_UNAVAILABLE_MSG;
+    modal.style.display = 'flex';
+}
+
+// ORDERZ ACTUAL NET (data-click="click_openProfitForensicz"): opens PROFIT FORENSICZ on the data-pf-lens lens.
+// Unknown or missing lens values fall back to 'net'. If the dialog cannot open, an error toast explains why.
+window.click_openProfitForensicz = function (el) {
+    const raw = el && el.getAttribute ? el.getAttribute('data-pf-lens') : null;
+    const lens = PF_LENS_SET.has(raw) ? raw : 'net';
+    let opened = false;
+    try {
+        opened = typeof window.openProfitForensicz === 'function' && window.openProfitForensicz({ lens, trigger: el }) !== false;
+    } catch (pfErr) {
+        if (typeof window.sysLog === 'function') window.sysLog('[KPI] PROFIT FORENSICZ failed to open: ' + pfErr.message, true);
+    }
+    if (!opened) pfUnavailableToast();
+};
+
 window.openKPIReport = function(el) {
     const kpiId = el.getAttribute('data-kpi-id');
 
     // Route the five STATZ profit KPIs to the PROFIT FORENSICZ dialog. If the module (or native <dialog>
-    // support) is missing, openProfitForensicz returns false and we fall through to the legacy generators,
-    // so the hub is never a dead click.
-    if (Object.prototype.hasOwnProperty.call(PF_KPI_LENS, kpiId) && typeof window.openProfitForensicz === 'function') {
+    // support) is missing, or the opener returns false or throws, the KPI report window shows the shared
+    // "unavailable" message as plain text instead, so the hub is never a dead click. These five ids never
+    // reach the legacy generators below; every other id (including prototype keys) keeps the legacy path.
+    if (Object.prototype.hasOwnProperty.call(PF_KPI_LENS, kpiId)) {
         let opened = false;
-        try {
-            opened = window.openProfitForensicz({ lens: PF_KPI_LENS[kpiId], trigger: el }) !== false;
-        } catch (pfErr) {
-            if (typeof window.sysLog === 'function') window.sysLog('[KPI] PROFIT FORENSICZ failed to open: ' + pfErr.message, true);
+        if (typeof window.openProfitForensicz === 'function') {
+            try {
+                opened = window.openProfitForensicz({ lens: PF_KPI_LENS[kpiId], trigger: el }) !== false;
+            } catch (pfErr) {
+                if (typeof window.sysLog === 'function') window.sysLog('[KPI] PROFIT FORENSICZ failed to open: ' + pfErr.message, true);
+            }
         }
         if (opened) return;
+        pfUnavailableInKpiWindow();
+        return;
     }
 
     const title = el.querySelector('span') ? el.querySelector('span').innerText : 'KPI Report';
@@ -64,8 +107,6 @@ window.openKPIReport = function(el) {
                 case 'statStockzMaxYield': html = window.generateReport_statStockzMaxYield(); break;
                 case 'statStockzRawCount': html = window.generateReport_statStockzRawCount(); break;
 
-                case 'statRevenuezGross': html = window.generateReport_statRevenuezGross(); break;
-                case 'statRevenuezNet': html = window.generateReport_statRevenuezNet(); break;
                 case 'statRevenuezRaw': html = window.generateReport_statRevenuezRaw(); break;
                 case 'statRevenuezBuilt': html = window.generateReport_statRevenuezBuilt(); break;
 
@@ -423,50 +464,6 @@ window.generateReport_statRevenuezBuilt = function() {
     if(builtItems.length===0) html += `<tr><td colspan="4">No Built Products on shelf.</td></tr>`;
     builtItems.sort((a,b)=>b.val - a.val).forEach(r => { 
         html += `<tr><td><strong>📦 ${r.name}</strong></td><td class="text-right">${r.qty}</td><td class="text-right">$${r.cogs.toFixed(2)}</td><td class="text-right" style="font-weight:bold; color:var(--text-highlight);">$${r.val.toFixed(2)}</td></tr>`; 
-    });
-    html += `</tbody></table>`;
-    return html;
-};
-
-window.generateReport_statRevenuezGross = function() {
-    let pArray = window.processedSalesDB || window.salesDB;
-    if (typeof pArray === 'undefined') return `<p>System not loaded.</p>`;
-    let capturedSales = [];
-    pArray.forEach(s => {
-        let lineCaptured = s.engineGrossCaptured !== undefined ? parseFloat(s.engineGrossCaptured) : (parseFloat(s.total) || 0);
-        if (lineCaptured !== 0) {
-            capturedSales.push({ date: s.sale_date, order: s.order_id, sku: s.storefront_sku, qty: s.qty_sold, captured: lineCaptured });
-        }
-    });
-    let total = capturedSales.reduce((sum, item) => sum + item.captured, 0);
-    let html = `<p>Total All-Time Captured (Gross): <strong style="color:var(--text-main); font-size:16px;">$${total.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</strong></p>
-    <table><thead><tr><th>Date</th><th>Order ID</th><th>Storefront SKU</th><th>Qty Sold</th><th>Captured Value</th></tr></thead><tbody>`;
-    if(capturedSales.length===0) html += `<tr><td colspan="5">No sales found.</td></tr>`;
-    capturedSales.sort((a,b)=> new Date(b.date || 0) - new Date(a.date || 0)).forEach(r => { 
-        html += `<tr><td>${r.date || ''}</td><td style="font-family:monospace;">${r.order || ''}</td><td>${r.sku || ''}</td><td class="text-right">${r.qty || 1}</td><td class="text-right" style="font-weight:bold;">$${r.captured.toFixed(2)}</td></tr>`; 
-    });
-    html += `</tbody></table>`;
-    return html;
-};
-
-window.generateReport_statRevenuezNet = function() {
-    let pArray = window.processedSalesDB || window.salesDB;
-    if (typeof pArray === 'undefined') return `<p>System not loaded.</p>`;
-    let netSales = [];
-    pArray.forEach(s => {
-        let lineCaptured = s.engineGrossCaptured !== undefined ? parseFloat(s.engineGrossCaptured) : (parseFloat(s.total) || 0);
-        let lineNet = parseFloat(s.net) || 0;
-        if (lineCaptured !== 0 || lineNet !== 0) {
-            netSales.push({ date: s.sale_date, order: s.order_id, sku: s.storefront_sku, recipe: s.internal_recipe_name, qty: s.qty_sold, captured: lineCaptured, net: lineNet });
-        }
-    });
-    let total = netSales.reduce((sum, item) => sum + item.net, 0);
-    let html = `<p>Total Estimated Profit (Net): <strong style="color:var(--text-main); font-size:16px;">$${total.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</strong></p>
-    <table><thead><tr><th>Date</th><th>Order ID</th><th>Storefront SKU</th><th>Internal Recipe</th><th>Qty</th><th>Captured</th><th>Net Profit</th></tr></thead><tbody>`;
-    if(netSales.length===0) html += `<tr><td colspan="7">No sales found.</td></tr>`;
-    netSales.sort((a,b)=> new Date(b.date || 0) - new Date(a.date || 0)).forEach(r => { 
-        let netColor = r.net < 0 ? '#ef4444' : '#10b981';
-        html += `<tr><td>${r.date || ''}</td><td style="font-family:monospace;">${r.order || ''}</td><td>${r.sku || ''}</td><td>${r.recipe || 'Unlinked'}</td><td class="text-right">${r.qty || 1}</td><td class="text-right">$${r.captured.toFixed(2)}</td><td class="text-right" style="font-weight:bold; color:${netColor};">$${r.net.toFixed(2)}</td></tr>`; 
     });
     html += `</tbody></table>`;
     return html;

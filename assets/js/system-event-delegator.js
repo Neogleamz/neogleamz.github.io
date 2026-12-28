@@ -131,6 +131,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_openKPIReport':
                     if (typeof window.openKPIReport === 'function') window.openKPIReport(el);
                     break;
+                case 'click_openProfitForensicz':
+                    if (typeof window.click_openProfitForensicz === 'function') window.click_openProfitForensicz(el);
+                    break;
                 case 'click_closeKPIReport': {
                     const kpiModal = document.getElementById('kpiReportModal');
                     if (kpiModal) kpiModal.style.display = 'none';
@@ -611,9 +614,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_showSalezPane_commandz':
                     showSalezPane('commandz');
                     break;
-                case 'click_openActualNetModal':
-                    if (typeof openActualNetModal === 'function') openActualNetModal();
-                    break;
                 case 'click_labelzAddProductName':
                     if (typeof window.click_labelzAddProductName === 'function') window.click_labelzAddProductName();
                     break;
@@ -622,9 +622,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'click_labelzAddBarcodeContext':
                     if (typeof window.click_labelzAddBarcodeContext === 'function') window.click_labelzAddBarcodeContext();
-                    break;
-                case 'click_closeActualNetModal':
-                    if (typeof closeActualNetModal === 'function') closeActualNetModal();
                     break;
                 case 'click_runMathSimulator':
                     if (typeof initMathSimulator === 'function') initMathSimulator();
@@ -2038,9 +2035,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'input_filterSOPAuditLog':
                     filterSOPAuditLog();
-                    break;
-                case 'input_actualNetSearch':
-                    if (typeof renderActualNetList === 'function') renderActualNetList();
                     break;
                 case 'input_renderSkaters':
                     if (typeof window.renderSkaters === 'function') window.renderSkaters();

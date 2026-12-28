@@ -17,6 +17,8 @@ const DELEGATOR_SRC = read('assets/js/system-event-delegator.js');
 const PF_BLOCK = INDEX_HTML.slice(INDEX_HTML.indexOf('<!-- PF:BEGIN -->'), INDEX_HTML.indexOf('<!-- PF:END -->') + '<!-- PF:END -->'.length);
 // The REAL STATZ hub label-cost row (B4f), taken from index.html so the markup itself is under test.
 const HUB_LABEL_ROW = (INDEX_HTML.match(/<div class="kpi-row" id="statStatzLabelRow"[^>]*>[\s\S]*?<\/div>/) || [''])[0];
+// The REAL ORDERZ ACTUAL NET button (B3.1), taken from index.html; null until it is repointed to PROFIT FORENSICZ.
+const ACTUAL_NET_BTN = (INDEX_HTML.match(/<button[^>]*data-pf-lens="net"[^>]*>ACTUAL NET<\/button>/) || [null])[0];
 
 const LIVE_COST = { A: 20.00, B: 10.00, C: 25.00 };
 const FAULT_ORDER_ID = '#FX-RES'; // the one order given a simulated engine fault (see beforeAll)
@@ -1394,17 +1396,6 @@ describe('openKPIReport routing and printKPIReport head fix', () => {
         expect(document.getElementById('kpiReportModal').style.display).toBe('flex');
     });
 
-    test('if the dialog cannot open (returns false) the hub falls back to the legacy report, never a dead click', () => {
-        openSpy.mockReturnValue(false);
-        window.generateReport_statRevenuezGross = () => '<p>legacy gross</p>';
-        const el = row('statRevenuezGross');
-        window.openKPIReport(el);
-        expect(document.getElementById('kpiReportModal').style.display).toBe('flex');
-        jest.advanceTimersByTime(60);
-        expect(document.getElementById('kpiReportContent').textContent).toContain('legacy gross');
-        el.remove();
-    });
-
     test('printKPIReport keeps the <head>/<style>, sets the title as a property, sanitizes the body, and handles a blocked pop-up', () => {
         document.getElementById('kpiReportTitle').textContent = 'Gross <b>Report</b>';
         document.getElementById('kpiReportContent').innerHTML = '<table><tbody><tr><td>ok</td></tr></tbody></table><img src=x onerror=alert(1)>';
@@ -1426,6 +1417,175 @@ describe('openKPIReport routing and printKPIReport head fix', () => {
         expect(window.showToast).toHaveBeenCalled();
         window.open = realOpen;
         delete window.showToast;
+    });
+});
+
+// ---------- B3.1: ORDERZ ACTUAL NET opens PROFIT FORENSICZ; legacy popup and Gross/Net generators retired ----------
+describe('B3.1 ACTUAL NET repoint and retired legacy popup', () => {
+    const PF_UNAVAILABLE = 'PROFIT FORENSICZ is unavailable in this browser. Use Chrome 120 or newer.';
+    const KPI_SRC = read('assets/js/kpi-reports-module.js');
+    const PF_IDS = ['statRevenuezGross', 'statRevenuezNet', 'statRevenuezROI', 'statRevenuezYield', 'statRevenuezCogs'];
+    let REAL_OPEN;
+    let openSpy;
+    let host;
+
+    beforeAll(() => {
+        if (!document.getElementById('kpiReportModal')) {
+            document.body.insertAdjacentHTML('beforeend', '<div id="kpiReportModal" style="display:none"><span id="kpiReportTitle"></span><div id="kpiReportContent"></div></div>');
+        }
+        require('../assets/js/kpi-reports-module.js');
+        REAL_OPEN = window.openProfitForensicz;
+    });
+    beforeEach(() => {
+        jest.useFakeTimers();
+        openSpy = jest.spyOn(window, 'openProfitForensicz');
+        window.showToast = jest.fn();
+        window.sysLog.mockClear();
+        document.getElementById('kpiReportModal').style.display = 'none';
+        document.getElementById('kpiReportTitle').textContent = '';
+        document.getElementById('kpiReportContent').textContent = '';
+        window.salesDB = rawRows(GLOBAL_IDS);
+        window.__renderSalesTableForTest();
+    });
+    afterEach(() => {
+        openSpy.mockRestore();
+        window.openProfitForensicz = REAL_OPEN;
+        delete window.showToast;
+        const d = document.getElementById('profitForensiczModal');
+        if (d.hasAttribute('open')) d.close();
+        if (host) { host.remove(); host = null; }
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+    });
+    /** Mounts the REAL ACTUAL NET button markup from index.html so the live delegator handles its click. */
+    const mountActualNet = () => {
+        expect(ACTUAL_NET_BTN).not.toBeNull();
+        host = document.createElement('div');
+        host.innerHTML = ACTUAL_NET_BTN;
+        document.body.appendChild(host);
+        return host.querySelector('button');
+    };
+    const kpiRow = (kpiId, labelText) => {
+        const el = document.createElement('div');
+        el.setAttribute('data-kpi-id', kpiId);
+        const span = document.createElement('span');
+        span.textContent = labelText || 'Label';
+        el.appendChild(span);
+        document.body.appendChild(el);
+        return el;
+    };
+
+    test('ORDERZ ACTUAL NET carries the click_openProfitForensicz token and the delegator resolves it', () => {
+        expect(ACTUAL_NET_BTN).not.toBeNull();
+        expect(ACTUAL_NET_BTN).toContain('data-click="click_openProfitForensicz"');
+        expect(ACTUAL_NET_BTN).toContain('aria-haspopup="dialog"');
+        expect(DELEGATOR_SRC).toContain("case 'click_openProfitForensicz':");
+        expect(typeof window.click_openProfitForensicz).toBe('function');
+    });
+
+    test('clicking ACTUAL NET opens PROFIT FORENSICZ on the net lens with exactly { lens, trigger }', () => {
+        const btn = mountActualNet();
+        btn.click();
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        expect(openSpy).toHaveBeenCalledWith({ lens: 'net', trigger: btn });
+        expect(Object.keys(openSpy.mock.calls[0][0]).sort()).toEqual(['lens', 'trigger']);
+        expect(document.getElementById('profitForensiczModal').hasAttribute('open')).toBe(true);
+        expect(window.showToast).not.toHaveBeenCalled();
+    });
+
+    test.each(['bogus', '', '__proto__', 'constructor', 'GROSS'])('an unknown data-pf-lens (%p) falls back to the net lens without throwing', (bad) => {
+        const btn = mountActualNet();
+        btn.setAttribute('data-pf-lens', bad);
+        expect(() => window.click_openProfitForensicz(btn)).not.toThrow();
+        expect(openSpy).toHaveBeenLastCalledWith({ lens: 'net', trigger: btn });
+    });
+
+    test('a valid data-pf-lens is passed through and a stray data-pf-focus is not passed', () => {
+        const btn = mountActualNet();
+        btn.setAttribute('data-pf-lens', 'roc');
+        btn.setAttribute('data-pf-focus', 'charges');
+        btn.click();
+        expect(openSpy).toHaveBeenCalledWith({ lens: 'roc', trigger: btn });
+        expect(openSpy.mock.calls[0][0]).not.toHaveProperty('focus');
+    });
+
+    test.each([
+        ['the opener is missing', () => { delete window.openProfitForensicz; }],
+        ['the dialog cannot open (returns false)', () => { openSpy.mockReturnValue(false); }],
+        ['the opener throws', () => { openSpy.mockImplementation(() => { throw new Error('x'); }); }]
+    ])('when %s, ACTUAL NET shows the unavailable toast once and does not throw', (_label, arrange) => {
+        const btn = mountActualNet();
+        arrange();
+        btn.click();
+        expect(window.showToast).toHaveBeenCalledTimes(1);
+        expect(window.showToast).toHaveBeenCalledWith(PF_UNAVAILABLE, 'error');
+        window.showToast.mockClear();
+        expect(() => window.click_openProfitForensicz(btn)).not.toThrow();
+        expect(window.showToast).toHaveBeenCalledWith(PF_UNAVAILABLE, 'error');
+    });
+
+    test('a throwing opener is logged through sysLog, and a missing showToast still does not throw', () => {
+        const btn = mountActualNet();
+        openSpy.mockImplementation(() => { throw new Error('x'); });
+        btn.click();
+        expect(window.sysLog).toHaveBeenCalledWith(expect.stringContaining('PROFIT FORENSICZ failed to open: x'), true);
+        delete window.showToast;
+        expect(() => window.click_openProfitForensicz(btn)).not.toThrow();
+    });
+
+    test.each([['returns false'], ['is missing']])('when the opener %s, the five STATZ profit rows show the unavailable message at once via text', (mode) => {
+        PF_IDS.forEach((kpiId) => {
+            if (mode === 'returns false') openSpy.mockReturnValue(false);
+            else delete window.openProfitForensicz;
+            const modal = document.getElementById('kpiReportModal');
+            const titleEl = document.getElementById('kpiReportTitle');
+            const contentEl = document.getElementById('kpiReportContent');
+            modal.style.display = 'none';
+            titleEl.textContent = '';
+            contentEl.textContent = '';
+            const el = kpiRow(kpiId);
+            window.openKPIReport(el);
+            // Synchronous: before any timer runs.
+            expect(contentEl.textContent).toBe(PF_UNAVAILABLE);
+            expect(titleEl.textContent).toBe('PROFIT FORENSICZ');
+            expect(modal.style.display).toBe('flex');
+            jest.advanceTimersByTime(60);
+            expect(contentEl.textContent).toBe(PF_UNAVAILABLE);
+            expect(contentEl.textContent).not.toMatch(/under construction|Generating report/);
+            el.remove();
+            window.openProfitForensicz = openSpy;
+        });
+    });
+
+    test('the fallback never parses the row label as markup', () => {
+        openSpy.mockReturnValue(false);
+        delete window.__pwn;
+        const el = kpiRow('statRevenuezNet', '<img src=x onerror=window.__pwn=1>');
+        window.openKPIReport(el);
+        jest.advanceTimersByTime(60);
+        const contentEl = document.getElementById('kpiReportContent');
+        expect(contentEl.querySelector('img')).toBeNull();
+        expect(contentEl.children.length).toBe(0);
+        expect(document.getElementById('kpiReportTitle').querySelector('img')).toBeNull();
+        expect(window.__pwn).toBeUndefined();
+        el.remove();
+    });
+
+    test('index.html no longer carries the retired Actual Net popup markup or its tokens', () => {
+        ['actual-net-modal', 'actualNetSearch', 'actualNetContainer', 'click_openActualNetModal', 'click_closeActualNetModal', 'input_actualNetSearch', 'click_actualNetSort_']
+            .forEach((s) => expect(INDEX_HTML).not.toContain(s));
+    });
+
+    test('the delegator no longer has the retired popup open/close/search cases', () => {
+        ["case 'click_openActualNetModal':", "case 'click_closeActualNetModal':", "case 'input_actualNetSearch':"]
+            .forEach((s) => expect(DELEGATOR_SRC).not.toContain(s));
+    });
+
+    test('the Gross/Net legacy report generators are retired while Raw/Built remain', () => {
+        expect(KPI_SRC).not.toContain('generateReport_statRevenuezGross');
+        expect(KPI_SRC).not.toContain('generateReport_statRevenuezNet');
+        expect(KPI_SRC).toContain('window.generateReport_statRevenuezRaw = function');
+        expect(KPI_SRC).toContain('window.generateReport_statRevenuezBuilt = function');
     });
 });
 
