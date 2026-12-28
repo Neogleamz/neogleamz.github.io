@@ -19,6 +19,7 @@ This document acts as the permanent, living task tracker integrated directly wit
 
 ### 🟠 P1 High Priority (Active Epics)
 *Clean sweep — all P1 tasks completed and archived (2026-12-28; PROFIT FORENSICZ Phase 2 shipped v1.7.3).* ✅
+*2026-12-28 (later): PROFIT FORENSICZ Phase 3 un-parked and active below; Batch 1 of 5 released v1.7.4.*
 
 ### Target: `main`
 **Epic: PROFIT FORENSICZ Phase 3 (roadmap batch B9) (branch `feat/profit-forensicz-phase-3`)**
