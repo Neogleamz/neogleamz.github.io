@@ -54,7 +54,10 @@ Per task: one **map** (`subagent_type: explore-mapper`) and one **planner** (`su
 - Run the kit's plan-side assists in the main session (read-only MCP only). Customer data stays in chat, never in files.
 - **Scope explosion:** if the real scope is far bigger than the ledger says, the combined plan gets a short **Roadmap** (rough future batches). Every Roadmap phase is also written into the plan's `## Follow-ups` so nothing lives only in chat.
 - Copy the map's incidental findings and the plan's Out-of-scope findings into the batch **Follow-ups list** (handled in step 7).
-- **Naming-audit traps** (`node scripts/nomenclature-audit.js --warn`, 2026-12-28): a new code name that contains an old pane name (for example "Bridge" or "Salez") is flagged as a legacy term, so pick another word (the dialog's bridge code says "walk"). Deleting markup while JS still looks up its ids, or deleting delegator cases while JS strings still emit their tokens, raises ghost-id or dead-emitter findings. The planner removes markup, lookups, emitters and cases in the same batch, or records a follow-up token for the batch that finishes the removal.
+- **Naming-audit traps** (`node scripts/nomenclature-audit.js --warn`, 2026-12-28):
+  - A new code name that contains an old pane name (for example "Bridge" or "Salez") is flagged as a legacy term. Pick another word; the PROFIT FORENSICZ code uses "walk" for its bridge.
+  - If a batch deletes markup but JS still looks up its element ids, the audit reports ghost DOM ids. If it deletes delegator cases but JS strings still emit those tokens, it reports orphan delegator tokens.
+  - So the planner removes markup, lookups, emitters and cases in the same batch, or records a follow-up token for the batch that finishes the removal.
 
 ## 4. Owner stop — the only approval
 Present the combined plan, then **stop**. End with exactly these parts:
