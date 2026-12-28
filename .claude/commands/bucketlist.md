@@ -54,6 +54,7 @@ Per task: one **map** (`subagent_type: explore-mapper`) and one **planner** (`su
 - Run the kit's plan-side assists in the main session (read-only MCP only). Customer data stays in chat, never in files.
 - **Scope explosion:** if the real scope is far bigger than the ledger says, the combined plan gets a short **Roadmap** (rough future batches). Every Roadmap phase is also written into the plan's `## Follow-ups` so nothing lives only in chat.
 - Copy the map's incidental findings and the plan's Out-of-scope findings into the batch **Follow-ups list** (handled in step 7).
+- **Check that a planned trigger is reachable:** before planning behaviour around a user action (for example "when the owner edits a shipping cell"), confirm the screen actually offers that action. Otherwise the plan's step stays untestable and the testing guide has nothing to give the owner (2026-12-28: header removal on money-cell edits was built, but ORDERZ only lets the recipe cell be edited).
 - **Naming-audit traps** (`node scripts/nomenclature-audit.js --warn`, 2026-12-28):
   - A new code name that contains an old pane name (for example "Bridge" or "Salez") is flagged as a legacy term. Pick another word; the PROFIT FORENSICZ code uses "walk" for its bridge.
   - If a batch deletes markup but JS still looks up its element ids, the audit reports ghost DOM ids. If it deletes delegator cases but JS strings still emit those tokens, it reports orphan delegator tokens.
