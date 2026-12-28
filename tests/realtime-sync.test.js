@@ -556,6 +556,124 @@ describe('channel lifecycle (mock client)', () => {
         window.neoLedgerRefresh = { inFlight: false, touched: new Map() };
     });
 
+    // ------------------------------------------------------------ Phase 3 Batch 2: line events mark order headers stale
+    describe('sales_ledger line events mark the order header stale', () => {
+        const hdrRow = (id) => ({ order_id: id, shipping_collected: 5, tax_collected: 1, refunded_amount: 0, refunded_tax: null });
+        // Loads usable headers for the given orders; the token is taken after any earlier mark, so the apply clears them.
+        const loadHeaders = (ids) => {
+            const token = window.beginSalesOrderHeaderLoad();
+            window.applySalesOrderHeadersResult({ data: ids.map(hdrRow), error: null }, token);
+        };
+        const usable = (id) => window.getUsableSalesOrderHeader(id);
+
+        beforeAll(() => { require('../assets/js/neogleamz-engine.js'); });
+
+        test('INSERT of a line marks its order stale; other orders keep their header', async () => {
+            await boot();
+            loadHeaders(['#X', '#Y']);
+            expect(usable('#X')).not.toBeNull();
+            latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'INSERT', new: { id: 'l1', order_id: '#X' }, old: {} });
+            expect(usable('#X')).toBeNull();
+            expect(usable('#Y')).not.toBeNull();
+            await settle(60);
+            expect(window.renderSalesTable).toHaveBeenCalledTimes(1);
+        });
+
+        test('UPDATE marks the new order id and, when the cached row had a different one, the old id too', async () => {
+            await boot();
+            window.salesDB = [{ id: 'l1', order_id: '#OLD' }, { id: 'l2', order_id: '#KEEP' }];
+            loadHeaders(['#OLD', '#NEW', '#KEEP']);
+            latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'UPDATE', new: { id: 'l1', order_id: '#NEW' }, old: { id: 'l1' } });
+            expect(usable('#OLD')).toBeNull();
+            expect(usable('#NEW')).toBeNull();
+            expect(usable('#KEEP')).not.toBeNull();
+            expect(window.salesDB[0].order_id).toBe('#NEW');
+        });
+
+        test('UPDATE with an unchanged order id marks just that order', async () => {
+            await boot();
+            window.salesDB = [{ id: 'l1', order_id: '#A' }];
+            loadHeaders(['#A', '#B']);
+            latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'UPDATE', new: { id: 'l1', order_id: '#A', shipping: 9 }, old: { id: 'l1' } });
+            expect(usable('#A')).toBeNull();
+            expect(usable('#B')).not.toBeNull();
+        });
+
+        test('DELETE resolves the order id from the cached row before the splice (the event carries only the id)', async () => {
+            await boot();
+            window.salesDB = [{ id: 'l1', order_id: '#GONE' }, { id: 'l2', order_id: '#STAY' }];
+            loadHeaders(['#GONE', '#STAY']);
+            latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'DELETE', new: {}, old: { id: 'l1' } });
+            expect(window.salesDB.map(r => r.id)).toEqual(['l2']);
+            expect(usable('#GONE')).toBeNull();
+            expect(usable('#STAY')).not.toBeNull();
+        });
+
+        test('DELETE of an id that is not cached marks every header stale and still reloads', async () => {
+            await boot();
+            window.salesDB = [{ id: 'l2', order_id: '#STAY' }];
+            loadHeaders(['#GONE', '#STAY']);
+            latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'DELETE', new: {}, old: { id: 'ghost' } });
+            expect(usable('#GONE')).toBeNull();
+            expect(usable('#STAY')).toBeNull();
+            await settle(200);
+            expect(window.loadData).toHaveBeenCalledWith(true);
+        });
+
+        test('a missing stale-mark function never breaks the handler', async () => {
+            await boot();
+            const saved = window.markSalesOrderHeaderStale;
+            const savedAll = window.markAllSalesOrderHeadersStale;
+            window.markSalesOrderHeaderStale = undefined;
+            window.markAllSalesOrderHeadersStale = undefined;
+            window.salesDB = [];
+            expect(() => latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'INSERT', new: { id: 'l9', order_id: '#Z' }, old: {} })).not.toThrow();
+            expect(() => latest().handlers[0].cb({ table: 'sales_ledger', eventType: 'DELETE', new: {}, old: { id: 'ghost' } })).not.toThrow();
+            expect(window.salesDB.map(r => r.id)).toEqual(['l9']);
+            window.markSalesOrderHeaderStale = saved;
+            window.markAllSalesOrderHeadersStale = savedAll;
+        });
+    });
+
+    describe('catch-up repaint condition', () => {
+        const REPAINT_LIST = ['renderSalesTable', 'fetchUnfulfilledOrders', 'renderSimulatorOrder', 'renderCeoTerminal',
+            'renderUnifiedBuilderTable', 'renderLtvWhalesTable', 'renderVelocityzFGI', 'renderAnalyticsDashboard', 'updateHubStats'];
+
+        test('the shared sales repaint list is unchanged', async () => {
+            await boot();
+            expect(Array.from(N.SALES_REPAINT_FNS)).toEqual(REPAINT_LIST);
+        });
+
+        test('a catch-up where only the headers changed repaints the sales views', async () => {
+            await boot();
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: true, headersChanged: true });
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            expect(window.refreshSalesLedger).toHaveBeenCalledTimes(1);
+            expect(window.renderSalesTable).toHaveBeenCalledTimes(1);
+            expect(window.updateHubStats).toHaveBeenCalledTimes(1);
+        });
+
+        test('a catch-up where nothing changed does not repaint', async () => {
+            await boot();
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: true, changed: false });
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            expect(window.refreshSalesLedger).toHaveBeenCalledTimes(1);
+            expect(window.renderSalesTable).not.toHaveBeenCalled();
+        });
+
+        test('a changed ledger still repaints and keeps its log line', async () => {
+            await boot();
+            window.refreshSalesLedger = jest.fn().mockResolvedValue({ ok: true, changed: true, added: 2, removed: 1 });
+            latest().statusCb('SUBSCRIBED');
+            await settle(2000);
+            expect(window.renderSalesTable).toHaveBeenCalledTimes(1);
+            const logged = logSpy.mock.calls.map(c => c.join(' ')).join('\n');
+            expect(logged).toContain('sales ledger changed (+2 / -1)');
+        });
+    });
+
     test('catch-up failure: error label, salesDB untouched, follow-up scheduled', async () => {
         await boot();
         window.salesDB = [{ id: 'keep', order_id: '#1' }];

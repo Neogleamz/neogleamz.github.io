@@ -35,8 +35,8 @@ beforeAll(() => {
     // Closes n/N) stay covered now that the real engine closes every fixture. Wrapping the window function
     // reaches both processRows() below and the real renderSalesTable(). Every other order is untouched.
     const realEngine = window.runForensicAccounting;
-    window.runForensicAccounting = function (rows) {
-        const out = realEngine(rows);
+    window.runForensicAccounting = function (rows, opts) {
+        const out = opts === undefined ? realEngine(rows) : realEngine(rows, opts); // the live pass may pass { header }
         if (out.length && out[0].order_id === FAULT_ORDER_ID) out[0].net += 100; // simulated engine fault
         return out;
     };
@@ -329,6 +329,30 @@ describe('Hub parity: real renderSalesTable totals equal the journal', () => {
         expect(document.getElementById('statStatzRoi').innerText).toBe(lens.roc.value);
         expect(hubNum('statStatzAvgProf')).toBeCloseTo(parseFloat(lens.unit.value.replace(/[^0-9.-]/g, '')), 2);
         expect(hubNum('statStatzRawExp')).toBeCloseTo(parseFloat(lens.cogs.value.replace(/[^0-9.-]/g, '')), 2);
+    });
+
+    test('order headers equal to the lines (Phase 3 Batch 2) leave every journal cent unchanged', () => {
+        const raw = rawRows(GLOBAL_IDS);
+        const run = () => {
+            window.salesDB = raw.map((r) => ({ ...r }));
+            window.__renderSalesTableForTest();
+            const j = PF.buildProfitJournal(window.processedSalesDB);
+            return { summary: j.summary.cents, orders: j.orders.map((o) => [o.orderId, o.cents]) };
+        };
+        try {
+            window.applySalesOrderHeadersResult({ data: null, error: new Error('reset') }, window.beginSalesOrderHeaderLoad());
+            const linesOnly = run();
+            const loaded = window.applySalesOrderHeadersResult({ data: window.buildSalesOrderHeaderPayloads(raw), error: null }, window.beginSalesOrderHeaderLoad());
+            expect(loaded.status).toBe('ok');
+            const spy = jest.spyOn(window, 'runForensicAccounting');
+            const withHeaders = run();
+            const headerCalls = spy.mock.calls.filter((c) => c.length === 2 && c[1] && c[1].header);
+            spy.mockRestore();
+            expect(headerCalls.length).toBeGreaterThan(0); // the header path was really taken
+            expect(withHeaders).toEqual(linesOnly);
+        } finally {
+            window.applySalesOrderHeadersResult({ data: null, error: new Error('reset') }, window.beginSalesOrderHeaderLoad());
+        }
     });
 });
 

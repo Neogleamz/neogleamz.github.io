@@ -514,7 +514,9 @@
         try {
             setSysProgress(10, 'working');
             if (!silentUpdate) setBootProgress(35, "Syncing Secure Ledgers", "Querying full landed costs, recipes, and storefront mappings...");
-            const [lR, pR, cR, wR, sR, saleR, aliasR, socR, lblzR, rateR] = await Promise.all([ 
+            // Header load token: taken before the fetch starts so a line event that arrives meanwhile keeps its stale mark.
+            const hdrToken = typeof window.beginSalesOrderHeaderLoad === 'function' ? window.beginSalesOrderHeaderLoad() : null;
+            const [lR, pR, cR, wR, sR, saleR, aliasR, socR, lblzR, rateR, hdrR] = await Promise.all([ 
                 supabaseClient.from('full_landed_costs').select('*').order('created_at', { ascending: false }), 
                 supabaseClient.from('product_recipes').select('*'), 
                 supabaseClient.from('inventory_consumption').select('*'), 
@@ -525,11 +527,18 @@
                 supabaseClient.from('socialz_audience').select('*'),
                 supabaseClient.from('label_designs').select('*'),
                 // Soft-fail (never in the throw list below): a missing or unreadable rate table must not stop the app opening.
-                (async () => { try { return await supabaseClient.from('channel_fee_rates').select('*').order('effective_from', { ascending: false }); } catch (rateErr) { return { data: null, error: rateErr }; } })()
+                (async () => { try { return await supabaseClient.from('channel_fee_rates').select('*').order('effective_from', { ascending: false }); } catch (rateErr) { return { data: null, error: rateErr }; } })(),
+                // Soft-fail like the rate query: a missing or unreadable header table must not stop the app opening.
+                (async () => { try { if (typeof window.fetchAllSalesOrderHeaders !== 'function') return { data: null, error: new Error('header loader unavailable') }; return await window.fetchAllSalesOrderHeaders(supabaseClient); } catch (hdrErr) { return { data: null, error: hdrErr }; } })()
             ]);
             // Fee rates: sets window.channelFeeRatesDB / window.channelFeeRatesStatus; the engine falls back to its built-in rates.
             if (typeof window.applyChannelFeeRatesResult === 'function') window.applyChannelFeeRatesResult(rateR);
             if (rateR && rateR.error) { console.warn('Channel fee rates unavailable, built-in rates in use.'); sysLog('Fee rate table unavailable, built-in rates in use.'); }
+            // Order headers (sales_orders): applied before salesDB is set; the engine uses the ledger lines when status is not 'ok'. Never in the throw list.
+            if (typeof window.applySalesOrderHeadersResult === 'function') {
+                const hdrApplied = window.applySalesOrderHeadersResult(hdrR, hdrToken);
+                if (hdrApplied && hdrApplied.status === 'error') { console.warn('Order headers unavailable, ledger lines in use.'); sysLog('Order header table unavailable, ledger lines in use.'); }
+            }
             
             if (!silentUpdate) setBootProgress(50, "Parsing Ledger Payloads", "Validating schema integrity and mapping landed costs...");
             if (lR.error) throw new Error(lR.error.message); if (pR.error) throw new Error(pR.error.message); 
