@@ -222,4 +222,32 @@ describe('executeExport Guardrail', () => {
         expect(ignoredBlock).not.toContain("'sales_orders'");
         expect('Sales_Orders'.length).toBeLessThanOrEqual(31);
     });
+
+    test('source pin: phone_links (short-lived phone pairing links) is on the skip list, not the backup list', () => {
+        // Regression: the table shipped 2026-12-26 on neither list, so the export guard stopped every XLSX backup.
+        const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+        const appBlock = src.slice(src.indexOf('const APP_TABLES = ['), src.indexOf('const IGNORED_TABLES'));
+        const ignoredStart = src.indexOf('const IGNORED_TABLES = [');
+        const ignoredBlock = src.slice(ignoredStart, src.indexOf('];', ignoredStart));
+
+        expect(ignoredBlock).toContain("'phone_links'");
+        expect(appBlock).not.toContain("'phone_links'");
+    });
+
+    test('the export runs (no guard stop) when the database also has phone_links', async () => {
+        const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+        const appBlock = src.slice(src.indexOf('const APP_TABLES = ['), src.indexOf('const IGNORED_TABLES'));
+        const listed = [...appBlock.matchAll(/tableName:\s*'([^']+)'/g)].map(m => m[1]);
+        mockSupabaseClient.rpc.mockResolvedValue(tableList(...listed, 'phone_links'));
+        mockSupabaseClient.from.mockReturnValue({
+            select: jest.fn().mockResolvedValue({ data: [], error: null })
+        });
+
+        await window.executeExport();
+
+        expect(window.sysLog).not.toHaveBeenCalledWith(expect.stringContaining('FATAL EXPORT ERROR'), true);
+        expect(mockSupabaseClient.from).not.toHaveBeenCalledWith('phone_links');
+        expect(window.XLSX.writeFile).toHaveBeenCalled();
+        expect(msgEl.textContent).toBe('Backup downloaded.');
+    });
 });

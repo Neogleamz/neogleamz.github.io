@@ -1497,7 +1497,10 @@ const APP_TABLES = [
 const IGNORED_TABLES = [
     'registered_groups', 'shared_scenes', 'sk8lytz_app_settings', 'parsed_session_stats', 'crew_members', 'crew_memberships', 'user_profiles', 'crew_sessions', 'push_tokens', 'crews', 'admin_audit_logs', 'user_saved_presets', 'daemon_status', 'registered_devices', 'custom_builder_presets', 'led_diagnostics', 'sk8lytz_picks', 'remote_debug_logs', 'skate_sessions', 'product_catalog', 'telemetry_errors', 'spatial_ref_sys', 'telemetry_snapshots', 'discovered_devices_telemetry', 'skate_spots', 'hardware_blacklist', 'feature_flags', 'user_lifetime_stats', 'device_group_members', 'production_wos', 'team_members', 'task_dependencies', 'task_templates', 'template_subtasks', 'shopify_webhook_logs',
     // SK8Lytz phone app tables: the Hub never reads or writes them; listed here only so the export guard skips them.
-    'crash_telemetry', 'spot_sessions'
+    'crash_telemetry', 'spot_sessions',
+    // Fix 2026-12-28: website table of short-lived phone pairing links (each expires within 5 hours); never worth restoring.
+    // It shipped on neither list, so the export guard stopped every XLSX backup.
+    'phone_links'
 ];
 
 // Backup list (NEXUZ -> BRAINZ). Filled when the BRAINZ pane opens and after FULL SQL BACKUP.
