@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.3] - 2026-12-28
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-2` : **PROFIT FORENSICZ Phase 2** — Done (5 batches; pass 1 merged earlier in `48a0e5c`). In the PROFIT FORENSICZ dialog: search filters (`net:`, `fees:`, `type:`, `ch:`, `state:`, `month:` and more; bad pieces are shown and skipped), This/Last quarter and custom date ranges, GROUP BY Month/Product/Channel/Type/State with drill-in, and 4 more Red Flagz. REVENUEZ → ORDERZ **ACTUAL NET** now opens PROFIT FORENSICZ on Net Profit; the old Actual Net popup and the legacy Gross/Net KPI reports were retired. REVENUEZ → STATZ now shows a **Profit Bridge** card (the same 8 lines as the dialog, each clickable) and **monthly Gross vs Net bars** (click a month to open it), in a three-card row that fits one screen at 1080p and up; the pane card reads "Net Profit". The GROUP BY footer says "All groups (before drill-in)" while drilled in, a drilled group pushed into "All other" is cleared with a note, and the search warning says Copy summary still works. No profit numbers changed. Merged in `c851ded`.
+
 ## [1.7.2] - 2026-12-27
 
 ### ✨ Features & Bug Fixes
