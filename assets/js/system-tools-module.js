@@ -1481,6 +1481,7 @@ const APP_TABLES = [
     { tableName: 'raw_parcel_items', sheetName: 'Raw_Parcel_Items', conflictKey: 'parcel_no, di_item_id' },
     { tableName: 'raw_parcel_summary', sheetName: 'Raw_Parcel_Summary', conflictKey: 'parcel_no' },
     { tableName: 'sales_ledger', sheetName: 'Sales_Ledger', conflictKey: 'id' },
+    { tableName: 'sales_orders', sheetName: 'Sales_Orders', conflictKey: 'order_id' },
     { tableName: 'socialz_audience', sheetName: 'Socialz_Users', conflictKey: 'name' },
     { tableName: 'sop_archives', sheetName: 'SOP_Archives', conflictKey: 'id' },
     { tableName: 'storefront_aliases', sheetName: 'Storefront_Aliases', conflictKey: 'storefront_sku' },

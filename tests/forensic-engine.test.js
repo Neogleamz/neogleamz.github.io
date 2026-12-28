@@ -1212,3 +1212,319 @@ describe('Batch 2 seeded property test (fee sources, payouts, refunded tax)', ()
         expect(accepted).toBeGreaterThan(10);
     });
 });
+
+// ---------- PROFIT FORENSICZ Phase 3 Batch 1: order header helpers (plan feat-profit-forensicz-phase-3-pass1.md Step 1a) ----------
+// The header helpers are the single JavaScript statement of the order-header rule: each money value is the
+// largest value across the order's lines (0 minimum), exactly what runForensicAccounting harvests today.
+const HDR_COLUMNS = ['order_id', 'sale_date', 'source', 'shipping_collected', 'tax_collected', 'order_total',
+    'outstanding_balance', 'refunded_amount', 'refunded_tax', 'ship_province', 'ship_country', 'written_by', 'updated_at'];
+
+const HDR_FX = {
+    'single line': () => [
+        line({ order_id: '#H1', line_item_id: '1', actual_sale_price: 50, shipping: 5.5, taxes: 3.25, total: 58.75, sale_date: '2026-03-01', shipping_province: 'Ohio', shipping_country: 'United States' })
+    ],
+    'two lines, shipping 0 | 6.72 (refund on the second line)': () => [
+        line({ order_id: '#H2', line_item_id: '1', actual_sale_price: 60, shipping: 0, taxes: 0, total: 0, refunded_amount: 0 }),
+        line({ order_id: '#H2', line_item_id: '2', transaction_type: 'Refund', actual_sale_price: 50, shipping: 6.72, taxes: 9.82, total: 121.53, refunded_amount: 28.6 })
+    ],
+    'shipping on the second line only': () => [
+        line({ order_id: '#H3', line_item_id: '1', actual_sale_price: 80, shipping: 0, total: 95.08 }),
+        line({ order_id: '#H3', line_item_id: '2', actual_sale_price: 20, shipping: 10.09, taxes: 1.5, total: 0 })
+    ],
+    'identical refund on both lines': () => [
+        line({ order_id: '#H4', line_item_id: '1', actual_sale_price: 50, total: 100, refunded_amount: 90.37, taxes: 4 }),
+        line({ order_id: '#H4', line_item_id: '2', actual_sale_price: 50, total: 100, refunded_amount: 90.37, taxes: 4 })
+    ],
+    'all-returned order with zero shipping': () => [
+        line({ order_id: '#H5', line_item_id: '1', transaction_type: 'Refunded - Restocked', actual_sale_price: 40, total: 40, refunded_amount: 40 }),
+        line({ order_id: '#H5', line_item_id: '2', transaction_type: 'Refunded - Restocked', actual_sale_price: 30, total: 0, refunded_amount: 0 })
+    ],
+    'a line with a NaN / text value': () => [
+        line({ order_id: '#H6', line_item_id: '1', actual_sale_price: 30, shipping: 'abc', taxes: NaN, refunded_amount: 'n/a', total: 34.1, refunded_tax: 'x' }),
+        line({ order_id: '#H6', line_item_id: '2', actual_sale_price: 10, shipping: 4.1, taxes: 2.2, refunded_amount: 5, total: 0 })
+    ],
+    'refunded tax present on one line only': () => [
+        line({ order_id: '#H7', line_item_id: '1', actual_sale_price: 60, shipping: 6, taxes: 5, total: 71, refunded_amount: 0, refunded_tax: null }),
+        line({ order_id: '#H7', line_item_id: '2', actual_sale_price: 20, total: 0, refunded_amount: 20, refunded_tax: 1.23 })
+    ],
+    'negative values are ignored (0 minimum)': () => [
+        line({ order_id: '#H8', line_item_id: '1', actual_sale_price: 25, shipping: -3, taxes: -1, refunded_amount: -2, total: -5, 'Outstanding Balance': -4, refunded_tax: -1 })
+    ]
+};
+
+describe('Phase 3 order header: deriveOrderHeaderFromRows', () => {
+    test('empty or missing input returns null', () => {
+        expect(window.deriveOrderHeaderFromRows([])).toBeNull();
+        expect(window.deriveOrderHeaderFromRows(null)).toBeNull();
+        expect(window.deriveOrderHeaderFromRows(undefined)).toBeNull();
+    });
+
+    test('returns whole cents for every money field, largest value across lines', () => {
+        const h = window.deriveOrderHeaderFromRows(HDR_FX['two lines, shipping 0 | 6.72 (refund on the second line)']());
+        expect(h).toEqual({
+            orderId: '#H2', shippingCents: 672, taxCents: 982, refundedAmountCents: 2860, refundedTaxCents: null,
+            orderTotalCents: 12153, outstandingBalanceCents: 0,
+            saleDate: null, source: 'web', shipProvince: null, shipCountry: null
+        });
+    });
+
+    test('single line: text fields and money copied', () => {
+        const h = window.deriveOrderHeaderFromRows(HDR_FX['single line']());
+        expect(h).toMatchObject({ orderId: '#H1', shippingCents: 550, taxCents: 325, orderTotalCents: 5875, saleDate: '2026-03-01', source: 'web', shipProvince: 'Ohio', shipCountry: 'United States' });
+    });
+
+    test('NaN / text values are ignored; refunded tax unknown stays null', () => {
+        const h = window.deriveOrderHeaderFromRows(HDR_FX['a line with a NaN / text value']());
+        expect(h).toMatchObject({ shippingCents: 410, taxCents: 220, refundedAmountCents: 500, orderTotalCents: 3410, refundedTaxCents: null });
+        Object.values(h).forEach(v => { if (typeof v === 'number') expect(Number.isFinite(v)).toBe(true); });
+    });
+
+    test('refunded tax: largest finite value >= 0, else null', () => {
+        expect(window.deriveOrderHeaderFromRows(HDR_FX['refunded tax present on one line only']()).refundedTaxCents).toBe(123);
+        expect(window.deriveOrderHeaderFromRows([line({ order_id: '#Z', refunded_tax: 0 })]).refundedTaxCents).toBe(0);
+        expect(window.deriveOrderHeaderFromRows([line({ order_id: '#Z', refunded_tax: '2.50' }), line({ order_id: '#Z', refunded_tax: 1 })]).refundedTaxCents).toBe(250);
+    });
+
+    test('negative values never go below 0', () => {
+        const h = window.deriveOrderHeaderFromRows(HDR_FX['negative values are ignored (0 minimum)']());
+        expect(h).toMatchObject({ shippingCents: 0, taxCents: 0, refundedAmountCents: 0, orderTotalCents: 0, outstandingBalanceCents: 0, refundedTaxCents: null });
+    });
+
+    test('outstanding balance is the largest across lines', () => {
+        const h = window.deriveOrderHeaderFromRows([
+            line({ order_id: '#OB', line_item_id: '1', 'Outstanding Balance': 12.345 }),
+            line({ order_id: '#OB', line_item_id: '2', 'Outstanding Balance': 7 })
+        ]);
+        expect(h.outstandingBalanceCents).toBe(1235);
+    });
+
+    test('text comes from the first non-empty line in (line_item_id, id) order', () => {
+        const rows = [
+            line({ order_id: '#T', line_item_id: null, Source: 'ebay', shipping_province: 'Texas', shipping_country: 'US', sale_date: '2026-01-09' }),
+            line({ order_id: '#T', line_item_id: '10', Source: 'etsy', shipping_province: 'Ohio', shipping_country: 'United States', sale_date: '2026-01-02' }),
+            line({ order_id: '#T', line_item_id: '9', Source: '', shipping_province: '  ', shipping_country: null, sale_date: null })
+        ];
+        const h = window.deriveOrderHeaderFromRows(rows);
+        expect(h).toMatchObject({ source: 'etsy', shipProvince: 'Ohio', shipCountry: 'United States', saleDate: '2026-01-02' });
+    });
+
+    test('input order cannot change the result (every fixture, reversed and rotated)', () => {
+        Object.values(HDR_FX).forEach(fx => {
+            const rows = fx();
+            const base = window.deriveOrderHeaderFromRows(rows);
+            const rev = window.deriveOrderHeaderFromRows([...rows].reverse());
+            const rot = window.deriveOrderHeaderFromRows([...rows.slice(1), rows[0]]);
+            expect(rev).toEqual(base);
+            expect(rot).toEqual(base);
+        });
+    });
+
+    test('does not change its input rows', () => {
+        const rows = HDR_FX['two lines, shipping 0 | 6.72 (refund on the second line)']();
+        const snap = JSON.parse(JSON.stringify(rows));
+        window.deriveOrderHeaderFromRows(rows);
+        expect(JSON.parse(JSON.stringify(rows))).toEqual(snap);
+    });
+});
+
+describe('Phase 3 order header: parity with runForensicAccounting', () => {
+    const VOID = new Set(['Cancelled', 'IGNORE', 'Partial Refund']);
+    const DONOR = new Set(['Pre-Ship Exchange', 'Post-Ship Exchange', 'Scrapped Exchange']);
+    const allFixtures = () => ({ ...HDR_FX, ...Object.fromEntries(Object.entries(B1_FX).map(([k, f]) => [`B1 ${k}`, f])) });
+
+    test('carrier shipping, tax, refund, refunded tax and order total equal the header cents', () => {
+        let checked = 0;
+        Object.entries(allFixtures()).forEach(([name, fx]) => {
+            const rows = fx();
+            const h = window.deriveOrderHeaderFromRows(rows);
+            const out = run(rows);
+            const carrier = out.find(r => r.engineParts.isCarrier);
+            // rawOrderTotal (largest line total) is on every row, carrier or not.
+            out.forEach(r => expect([name, cents(window.quantizeEngineMoney(r.rawOrderTotal))]).toEqual([name, h.orderTotalCents]));
+            if (!carrier) return;
+            const ep = carrier.engineParts;
+            if (!VOID.has(carrier.transaction_type || 'Standard')) {
+                expect([name, cents(ep.shipCollected)]).toEqual([name, h.shippingCents]);
+                expect([name, cents(ep.taxCollected)]).toEqual([name, h.taxCents]);
+            }
+            // The concession is the refund minus credit / voided money, never above the header refund.
+            expect(cents(ep.concession)).toBeLessThanOrEqual(h.refundedAmountCents);
+            const plain = rows.every(r => !VOID.has(r.transaction_type || 'Standard') && !DONOR.has(r.transaction_type || 'Standard'));
+            if (plain) expect([name, cents(ep.concession)]).toEqual([name, h.refundedAmountCents]);
+            if (ep.taxRefundBasis === 'Exact') {
+                expect(cents(ep.taxRefunded)).toBe(Math.min(h.refundedTaxCents, cents(ep.concession), cents(ep.taxCollected)));
+            }
+            if (ep.taxRefundBasis === 'Estimated') expect(h.refundedTaxCents).toBeNull();
+            checked += 1;
+        });
+        expect(checked).toBeGreaterThan(20);
+    });
+
+    test('refunded tax present on one line only is used exactly by the engine and the header', () => {
+        const rows = HDR_FX['refunded tax present on one line only']();
+        const carrier = run(rows).find(r => r.engineParts.isCarrier);
+        expect(carrier.engineParts.taxRefundBasis).toBe('Exact');
+        expect(cents(carrier.engineParts.taxRefunded)).toBe(window.deriveOrderHeaderFromRows(rows).refundedTaxCents);
+    });
+});
+
+describe('Phase 3 order header: buildSalesOrderHeaderPayloads', () => {
+    const NOW = '2026-12-28T12:00:00.000Z';
+
+    test('groups lines by order_id: one payload per order, exact columns, csv_import', () => {
+        const rows = [
+            ...HDR_FX['two lines, shipping 0 | 6.72 (refund on the second line)'](),
+            ...HDR_FX['refunded tax present on one line only']()
+        ];
+        const out = window.buildSalesOrderHeaderPayloads(rows, NOW);
+        expect(out).toHaveLength(2);
+        const byId = Object.fromEntries(out.map(p => [p.order_id, p]));
+        expect(byId['#H2']).toEqual({
+            order_id: '#H2', sale_date: null, source: 'web',
+            shipping_collected: 6.72, tax_collected: 9.82, order_total: 121.53, outstanding_balance: 0,
+            refunded_amount: 28.6, ship_province: null, ship_country: null,
+            written_by: 'csv_import', updated_at: NOW
+        });
+        expect(byId['#H7'].refunded_tax).toBe(1.23);
+        expect(Object.keys(byId['#H7']).sort()).toEqual([...HDR_COLUMNS].sort());
+    });
+
+    test('unknown refunded tax leaves the key out', () => {
+        const [p] = window.buildSalesOrderHeaderPayloads(HDR_FX['single line'](), NOW);
+        expect(Object.prototype.hasOwnProperty.call(p, 'refunded_tax')).toBe(false);
+    });
+
+    test('never an id, never a hash column, never a key outside the table columns', () => {
+        const rows = HDR_FX['single line']().map(r => ({ ...r, customer_email_hash: 'h', shipping_name_hash: 'n', engineParts: { v: 1 } }));
+        const out = window.buildSalesOrderHeaderPayloads(rows, NOW);
+        out.forEach(p => {
+            expect(p).not.toHaveProperty('id');
+            Object.keys(p).forEach(k => {
+                expect(HDR_COLUMNS).toContain(k);
+                expect(k).not.toMatch(/hash/);
+            });
+        });
+    });
+
+    test('text fields are cut to 64 characters; a bad date becomes null', () => {
+        const long = 'P'.repeat(80);
+        const [p] = window.buildSalesOrderHeaderPayloads([line({ order_id: '#L', Source: long, shipping_province: long, shipping_country: long, sale_date: 'not a date' })], NOW);
+        expect(p.source).toHaveLength(64);
+        expect(p.ship_province).toHaveLength(64);
+        expect(p.ship_country).toHaveLength(64);
+        expect(p.sale_date).toBeNull();
+    });
+
+    test('a timestamp-shaped sale date keeps its date part', () => {
+        const [p] = window.buildSalesOrderHeaderPayloads([line({ order_id: '#D', sale_date: '2026-05-04T10:00:00Z' })], NOW);
+        expect(p.sale_date).toBe('2026-05-04');
+    });
+
+    test('updated_at defaults to an ISO timestamp', () => {
+        const [p] = window.buildSalesOrderHeaderPayloads(HDR_FX['single line']());
+        expect(typeof p.updated_at).toBe('string');
+        expect(new Date(p.updated_at).toISOString()).toBe(p.updated_at);
+    });
+
+    test('rows without an order id, or an order id over 64 characters, are skipped; empty input gives []', () => {
+        expect(window.buildSalesOrderHeaderPayloads([line({ order_id: '' }), line({ order_id: null }), line({ order_id: 'x'.repeat(65) })], NOW)).toEqual([]);
+        expect(window.buildSalesOrderHeaderPayloads([], NOW)).toEqual([]);
+        expect(window.buildSalesOrderHeaderPayloads(null, NOW)).toEqual([]);
+    });
+
+    test('an order with a money value above the 10,000,000 limit is skipped (the lines stay the source)', () => {
+        const out = window.buildSalesOrderHeaderPayloads([line({ order_id: '#BIG', total: 20000000 }), ...HDR_FX['single line']()], NOW);
+        expect(out.map(p => p.order_id)).toEqual(['#H1']);
+    });
+
+    test('money values are dollars at 2 decimals equal to the derived cents', () => {
+        Object.values(HDR_FX).forEach(fx => {
+            const rows = fx();
+            const h = window.deriveOrderHeaderFromRows(rows);
+            const [p] = window.buildSalesOrderHeaderPayloads(rows, NOW);
+            expect(cents(p.shipping_collected)).toBe(h.shippingCents);
+            expect(cents(p.tax_collected)).toBe(h.taxCents);
+            expect(cents(p.refunded_amount)).toBe(h.refundedAmountCents);
+            expect(cents(p.order_total)).toBe(h.orderTotalCents);
+            expect(cents(p.outstanding_balance)).toBe(h.outstandingBalanceCents);
+        });
+    });
+});
+
+describe('Phase 3 order header: commitSalesOrderHeaders', () => {
+    const NOW = '2026-12-28T12:00:00.000Z';
+    const payloads = (n) => Array.from({ length: n }, (_v, i) => ({
+        order_id: `#C${i}`, sale_date: null, source: 'web', shipping_collected: 0, tax_collected: 0, order_total: 0,
+        outstanding_balance: 0, refunded_amount: 0, ship_province: null, ship_country: null, written_by: 'csv_import', updated_at: NOW
+    }));
+    const mockClient = (results) => {
+        const calls = [];
+        const tables = [];
+        let i = 0;
+        const client = {
+            from: jest.fn((table) => {
+                tables.push(table);
+                return {
+                    upsert: jest.fn(async (chunk, opts) => {
+                        calls.push({ chunk, opts });
+                        const r = results[i++];
+                        if (r instanceof Error) throw r;
+                        return r || { data: null, error: null };
+                    }),
+                    delete: jest.fn(() => { throw new Error('delete must never be called'); }),
+                    insert: jest.fn(() => { throw new Error('insert must never be called'); }),
+                    update: jest.fn(() => { throw new Error('update must never be called'); })
+                };
+            })
+        };
+        return { client, calls, tables };
+    };
+
+    test('chunks of 200, insert-if-absent on order_id, only sales_orders', async () => {
+        const { client, calls, tables } = mockClient([]);
+        const res = await window.commitSalesOrderHeaders(client, payloads(450));
+        expect(res).toEqual({ ok: true, written: 450 });
+        expect(calls.map(c => c.chunk.length)).toEqual([200, 200, 50]);
+        calls.forEach(c => expect(c.opts).toEqual({ onConflict: 'order_id', ignoreDuplicates: true }));
+        expect(new Set(tables)).toEqual(new Set(['sales_orders']));
+    });
+
+    test('an empty list never calls the client', async () => {
+        const { client } = mockClient([]);
+        expect(await window.commitSalesOrderHeaders(client, [])).toEqual({ ok: true, written: 0 });
+        expect(await window.commitSalesOrderHeaders(client, null)).toEqual({ ok: true, written: 0 });
+        expect(client.from).not.toHaveBeenCalled();
+    });
+
+    test('an error object resolves { ok: false, error } and stops; never throws', async () => {
+        const err = { message: 'permission denied', code: '42501' };
+        const { client, calls } = mockClient([{ data: null, error: null }, { data: null, error: err }]);
+        const res = await window.commitSalesOrderHeaders(client, payloads(450));
+        expect(res).toEqual({ ok: false, written: 200, error: err });
+        expect(calls).toHaveLength(2);
+    });
+
+    test('a thrown client error resolves { ok: false } and does not throw', async () => {
+        const boom = new Error('network down');
+        const { client } = mockClient([boom]);
+        const res = await window.commitSalesOrderHeaders(client, payloads(3));
+        expect(res.ok).toBe(false);
+        expect(res.written).toBe(0);
+        expect(res.error).toBe(boom);
+    });
+
+    test('a missing client resolves { ok: false } without throwing', async () => {
+        const res = await window.commitSalesOrderHeaders(null, payloads(1));
+        expect(res.ok).toBe(false);
+        expect(res.written).toBe(0);
+    });
+
+    test('a payload key outside the table columns is refused before any write', async () => {
+        const { client } = mockClient([]);
+        const bad = payloads(2);
+        bad[1].id = 'abc';
+        const res = await window.commitSalesOrderHeaders(client, bad);
+        expect(res.ok).toBe(false);
+        expect(client.from).not.toHaveBeenCalled();
+    });
+});

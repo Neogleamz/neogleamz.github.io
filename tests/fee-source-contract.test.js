@@ -200,6 +200,11 @@ describe('static guard: writer lock in sales-module.js and analytics-module.js',
 
 describe('static guard: no client file writes fee_source or refunded_tax', () => {
     const jsFiles = fs.readdirSync(path.join(ROOT, 'assets/js')).filter(f => f.endsWith('.js'));
+    // The one allowed line: the sales_orders header payload (PROFIT FORENSICZ Phase 3) copies the
+    // refunded tax already stored on the ledger lines into the order header. It never writes sales_ledger.
+    const HEADER_COPY = {
+        'neogleamz-engine.js': ['if (h.refundedTaxCents !== null) payload.refunded_tax = h.refundedTaxCents / 100;']
+    };
     test.each(jsFiles)('assets/js/%s', (f) => {
         const src = stripComments(read(`assets/js/${f}`));
         const writes = [];
@@ -208,7 +213,17 @@ describe('static guard: no client file writes fee_source or refunded_tax', () =>
             const asgRe = new RegExp(`(?:\\.${k}|\\[\\s*['"]${k}['"]\\s*\\])\\s*=(?!=)`, 'g');
             [...src.matchAll(keyRe), ...src.matchAll(asgRe)].forEach(m => writes.push(lineOf(src, m.index).trim()));
         });
-        expect(writes).toEqual([]);
+        expect(writes).toEqual(HEADER_COPY[f] || []);
+    });
+
+    test('the header-copy exemption sits inside buildSalesOrderHeaderPayloads only', () => {
+        const src = stripComments(read('assets/js/neogleamz-engine.js'));
+        const start = src.indexOf('window.buildSalesOrderHeaderPayloads');
+        const end = src.indexOf('window.commitSalesOrderHeaders', start);
+        const at = src.indexOf(HEADER_COPY['neogleamz-engine.js'][0]);
+        expect(start).toBeGreaterThan(-1);
+        expect(at).toBeGreaterThan(start);
+        expect(at).toBeLessThan(end);
     });
 });
 

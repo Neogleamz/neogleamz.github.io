@@ -211,4 +211,15 @@ describe('executeExport Guardrail', () => {
         expect(ignoredBlock).not.toContain("'channel_fee_rates'");
         expect('Channel_Fee_Rates'.length).toBeLessThanOrEqual(31);
     });
+
+    test('source pin: sales_orders (website order-header table) is on the backup list and not on the skip list', () => {
+        const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+        const appBlock = src.slice(src.indexOf('const APP_TABLES = ['), src.indexOf('const IGNORED_TABLES'));
+        const ignoredStart = src.indexOf('const IGNORED_TABLES = [');
+        const ignoredBlock = src.slice(ignoredStart, src.indexOf('];', ignoredStart));
+
+        expect(appBlock).toMatch(/tableName:\s*'sales_orders',\s*sheetName:\s*'Sales_Orders',\s*conflictKey:\s*'order_id'/);
+        expect(ignoredBlock).not.toContain("'sales_orders'");
+        expect('Sales_Orders'.length).toBeLessThanOrEqual(31);
+    });
 });

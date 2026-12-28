@@ -785,6 +785,28 @@ async function executeSalesSync(isTestMode = false) {
                             salesDB.unshift(s);
                         }
                     });
+
+                    // Order header (sales_orders, PROFIT FORENSICZ Phase 3): insert-if-absent for the orders this
+                    // import touched, derived from every cached line of each order. Non-fatal: the ledger insert
+                    // already succeeded and the lines stay the source until a header exists. An existing webhook
+                    // or backfill header is never overwritten. Adds no key to the ledger payload rows.
+                    let headerWriteOk = false;
+                    let headerCount = 0;
+                    try {
+                        const affectedOrderIds = new Set(cleanPayload.map(sp => String(sp.order_id)));
+                        const hdr = window.buildSalesOrderHeaderPayloads(salesDB.filter(r => affectedOrderIds.has(String(r.order_id))));
+                        headerCount = hdr.length;
+                        const hdrRes = await window.commitSalesOrderHeaders(supabaseClient, hdr);
+                        headerWriteOk = !!(hdrRes && hdrRes.ok);
+                    } catch {
+                        // headerWriteOk stays false: one fixed warning below, never the error text.
+                    }
+                    if (!headerWriteOk) {
+                        const hdrMsg = `Order header write skipped for ${headerCount} order(s); the ledger lines are used instead.`;
+                        syncTrace(hdrMsg, true);
+                        sysLog(hdrMsg, true);
+                    }
+
                     let count = rowsToCache.length || cleanPayload.length;
                     pendingSalesRows = [];
                     let elUnmapped = document.getElementById('unmappedSkusList');

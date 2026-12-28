@@ -440,6 +440,85 @@ function rowRefundedAmountFor(orderTotal: number, isReturned: any, isFirstActive
 }
 // --- REFUNDED AMOUNT DECISION (END) ---
 
+// --- ORDER HEADER DECISION (BEGIN) ---
+// tests/webhook-order-header.test.js extracts and evaluates this exact block, so keep it
+// self-contained: no outer variables, no async code, and only `: string` / `: number` / `: any`
+// annotations, with no return types or generics.
+// Plan: docs/plans/feat-profit-forensicz-phase-3-pass1.md (Step 4).
+//
+// Builds the public.sales_orders row (one per order) from values the handler already has. The header
+// mirrors what the order's ledger lines carry, so header and lines agree:
+// - Shipping, tax, order total and outstanding balance sit on the first active line only. When the
+//   order has no active line (every line returned or cancelled) the lines carry 0 for all four, and so
+//   does the header (mirrors the lines; Batch 2 compares header and lines).
+// - The refunded amount is the order's total refund (the lines carry it on returned rows and the
+//   first active row).
+// - Refunded tax is written only when it is known and the order has a refund (the lines store it only
+//   on refund-carrying rows). Otherwise the key is left out, so a stored value is never blanked.
+// Money is whole cents, finite, at least 0 (anything else is 0), rounded half up like the engine.
+// Text is kept as given and cut to 64 characters. A header that would break the table's limits
+// (order id empty or over 64 characters, money over 10,000,000.00) is not built: null is returned.
+
+const ORDER_HEADER_TEXT_MAX = 64;
+const ORDER_HEADER_MAX_CENTS = 1000000000;
+
+/** A money value in whole cents (half up); 0 when it is not a finite number above 0. */
+function orderHeaderCents(value: any) {
+    const n = typeof value === 'number' ? value : ((typeof value === 'string' && value.trim() !== '') ? Number(value) : NaN);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.round(n * 100 + 1e-7);
+}
+
+/** Text trimmed and cut to 64 characters (code points), the same rule as the backfill and the CSV upload; null when missing or blank. */
+function orderHeaderText(value: any) {
+    if (value === null || value === undefined) return null;
+    const s = String(value).trim();
+    if (s === '') return null;
+    return Array.from(s).slice(0, ORDER_HEADER_TEXT_MAX).join('');
+}
+
+/** The sales_orders upsert payload for one order, or null when no valid header can be built. */
+function buildOrderHeaderPayload(input: any) {
+    if (!input || typeof input !== 'object') return null;
+    const orderId = (input.orderId === null || input.orderId === undefined) ? '' : String(input.orderId);
+    const orderIdLength = Array.from(orderId).length;
+    if (orderIdLength < 1 || orderIdLength > ORDER_HEADER_TEXT_MAX) return null;
+
+    const active = input.hasActiveLine === true;
+    const shippingCents = active ? orderHeaderCents(input.shipping) : 0;
+    const taxCents = active ? orderHeaderCents(input.tax) : 0;
+    const totalCents = active ? orderHeaderCents(input.orderTotal) : 0;
+    const balanceCents = active ? orderHeaderCents(input.outstandingBalance) : 0;
+    const refundedCents = orderHeaderCents(input.refundedAmount);
+
+    const rt = input.refundedTax;
+    const refundedTaxKnown = refundedCents > 0 && typeof rt === 'number' && Number.isFinite(rt) && rt >= 0;
+    const refundedTaxCents = refundedTaxKnown ? Math.round(rt * 100 + 1e-7) : 0;
+
+    const allCents = [shippingCents, taxCents, totalCents, balanceCents, refundedCents, refundedTaxCents];
+    if (allCents.some((c: number) => c > ORDER_HEADER_MAX_CENTS)) return null;
+
+    const saleDate = (typeof input.saleDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.saleDate)) ? input.saleDate : null;
+
+    const payload: any = {
+        order_id: orderId,
+        sale_date: saleDate,
+        source: orderHeaderText(input.source),
+        shipping_collected: shippingCents / 100,
+        tax_collected: taxCents / 100,
+        order_total: totalCents / 100,
+        outstanding_balance: balanceCents / 100,
+        refunded_amount: refundedCents / 100,
+        ship_province: orderHeaderText(input.shipProvince),
+        ship_country: orderHeaderText(input.shipCountry),
+        written_by: 'webhook',
+        updated_at: new Date().toISOString()
+    };
+    if (refundedTaxKnown) payload.refunded_tax = refundedTaxCents / 100;
+    return payload;
+}
+// --- ORDER HEADER DECISION (END) ---
+
 serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req.headers.get('origin'));
   if (req.method === 'OPTIONS') {
@@ -1241,6 +1320,50 @@ serve(async (req: Request) => {
         await Promise.all(aliasUpsertPromises).catch(err => {
             console.error("Failed to auto-sync storefront aliases in background:", err);
         });
+    }
+
+    // Order header (ORDER HEADER DECISION block): one sales_orders row per order, written after the
+    // ledger lines and mirroring them. Non-fatal by design: on any failure the order's header row is
+    // removed (best effort) so readers use the lines, and the order is still answered 200 and logged
+    // as processed. Only a reference code and the database error code are logged, never the payload.
+    if (ledgerRows.length > 0) {
+        const headerHasActiveLine = ledgerRows.some((r: any) => r.isFirstRow);
+        // The order's refund as this delivery's lines carry it (every row that carries it holds the same total).
+        const headerRefundedAmount = ledgerRows.reduce((m: number, r: any) => Math.max(m, Number(r.refunded_amount) || 0), 0);
+        let headerFailure = '';
+        try {
+            const headerPayload = buildOrderHeaderPayload({
+                orderId: orderIdStr,
+                saleDate: dateStr,
+                source: order.source_name || 'API Event',
+                shipping: ship,
+                tax: tax,
+                orderTotal: tot,
+                outstandingBalance: balance,
+                refundedAmount: headerRefundedAmount,
+                refundedTax: orderRefundedTax,
+                hasActiveLine: headerHasActiveLine,
+                shipProvince: order.shipping_address ? order.shipping_address.province : null,
+                shipCountry: order.shipping_address ? order.shipping_address.country : null
+            });
+            if (!headerPayload) {
+                headerFailure = 'invalid';
+            } else {
+                const { error: headerErr } = await supabase.from('sales_orders').upsert(headerPayload, { onConflict: 'order_id' });
+                if (headerErr) headerFailure = String(headerErr.code || 'unknown').slice(0, 16);
+            }
+        } catch (_headerEx) {
+            headerFailure = 'exception';
+        }
+        if (headerFailure) {
+            const headerRef = buildErrorRef();
+            console.error(`[shopify-webhook] ${headerRef} order header write failed (${headerFailure}); header removed, lines stay the source`);
+            try {
+                await supabase.from('sales_orders').delete().eq('order_id', orderIdStr);
+            } catch (_deleteEx) {
+                // Best effort only: the order itself is already stored.
+            }
+        }
     }
 
     // NOTE: Inventory updates via API edge function would require reading current qty and adding to it,
