@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.5] - 2026-12-28
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-3` (progress — pass 2 in `c55f23e`) : **PROFIT FORENSICZ Phase 3** — The profit engine now takes each order's shipping, tax, refund and refunded tax from the per-order header table added in v1.7.4 (REVENUEZ → ORDERZ, STATZ and PROFIT FORENSICZ), instead of guessing from the largest value across the order's lines; the lines stay the fallback whenever a header is missing or out of date, and fully ignored orders still count zero. Proven before release: a replay of every order with the old and new engine moved 0 orders, and the STATZ and PROFIT FORENSICZ numbers are identical (Net Profit ,008.00). A background check compares every header with its lines and logs one count line. No database change and no webhook change. The task stays open for Batches 3 to 5 (tax by state, period comparison, saved views).
+
 ## [1.7.4] - 2026-12-28
 
 ### ✨ Features & Bug Fixes
