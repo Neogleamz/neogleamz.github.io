@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.4] - 2026-12-28
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-3` (progress — pass 1 in `d12189e`) : **PROFIT FORENSICZ Phase 3** — New admin-only database table that keeps one row per order for shipping, tax, refunds and totals (filled for all 84 existing orders, checked to the cent against the sales ledger). The Shopify order webhook (now v60) and the CSV sales import keep it up to date. Nothing reads it yet, so no profit number changes; the next batch switches the profit math to it. Fix: NEXUZ → BRAINZ → **EXPORT BACKUP (XLSX)** works again — it had been stopping since 2026-12-26 on the short-lived phone link table, which is now skipped, and the backup now includes a Sales_Orders sheet. The task stays open for Batches 2 to 5 (header-based profit math, tax by state, period comparison, saved views).
+
 ## [1.7.3] - 2026-12-28
 
 ### ✨ Features & Bug Fixes
