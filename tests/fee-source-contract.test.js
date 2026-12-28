@@ -257,6 +257,54 @@ describe('static guard: loadData soft-fails the rate query', () => {
     });
 });
 
+describe('static guard: loadData soft-fails the order header query', () => {
+    const core = read('assets/js/system-app-core.js');
+    const start = core.indexOf('async function loadData(');
+    const body = start === -1 ? '' : core.slice(start, start + 20000);
+
+    test('the header query sits on a line with a rejection handler', () => {
+        expect(start).toBeGreaterThan(-1);
+        const q = body.indexOf('fetchAllSalesOrderHeaders(');
+        expect(q).toBeGreaterThan(-1);
+        expect(lineOf(body, q)).toMatch(/\bcatch\b|\.then\(/);
+    });
+
+    test('applySalesOrderHeadersResult runs before salesDB is set, and no throw line mentions the header result', () => {
+        const m = body.match(/applySalesOrderHeadersResult\(\s*([A-Za-z_$][\w$]*)\s*,/);
+        expect(m).not.toBeNull();
+        const callIdx = body.indexOf(m[0]);
+        const salesIdx = body.search(/\bsalesDB\s*=(?!=)/);
+        expect(salesIdx).toBeGreaterThan(-1);
+        expect(callIdx).toBeLessThan(salesIdx);
+        const v = m[1].replace(/\$/g, '\\$');
+        body.split('\n').filter(l => /\bthrow\b/.test(l))
+            .forEach(l => expect(l).not.toMatch(new RegExp(`\\b${v}\\b`)));
+    });
+
+    test('the failure log is fixed text', () => {
+        expect(body).toContain('Order header table unavailable, ledger lines in use.');
+    });
+
+    test('the header load token is taken before the Promise.all', () => {
+        const t = body.indexOf('beginSalesOrderHeaderLoad(');
+        const all = body.indexOf('Promise.all');
+        expect(t).toBeGreaterThan(-1);
+        expect(all).toBeGreaterThan(-1);
+        expect(t).toBeLessThan(all);
+    });
+
+    test('the header-copy allow-list is unchanged: one refunded_tax write in all client code', () => {
+        const allowed = 'if (h.refundedTaxCents !== null) payload.refunded_tax = h.refundedTaxCents / 100;';
+        const hits = [];
+        fs.readdirSync(path.join(ROOT, 'assets/js')).filter(f => f.endsWith('.js')).forEach(f => {
+            stripComments(read('assets/js/' + f)).split('\n').forEach(l => {
+                if (/refunded_tax\s*[:=](?!=)/.test(l)) hits.push(f + ': ' + l.trim());
+            });
+        });
+        expect(hits).toEqual(['neogleamz-engine.js: ' + allowed]);
+    });
+});
+
 describe('static guard: the new engine code', () => {
     const fns = ['getEngineStripeFee', 'normalizeFeeChannel', 'applyChannelFeeRatesResult', 'isRealFeeSource', 'feePersistFields', 'runForensicAccounting'];
     test.each(fns)('%s: no var, no inline handler, no banned ternary, no HTML sink, no payout read', (name) => {

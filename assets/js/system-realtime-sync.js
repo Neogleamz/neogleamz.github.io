@@ -977,6 +977,24 @@
             if (newRecord && newRecord.recipe_item_uuid && window.uuidToNameMap && window.uuidToNameMap[newRecord.recipe_item_uuid]) {
                 newRecord.internal_recipe_name = window.uuidToNameMap[newRecord.recipe_item_uuid].replace('RECIPE:::', '');
             }
+            // A line change makes the stored order header untrustworthy for that order: use the lines until a header
+            // load that began after this event. The order id is resolved from the cached row BEFORE any mutation
+            // (a DELETE event carries only the line id). Never throws.
+            try {
+                const markStale = (id) => {
+                    if (typeof window.markSalesOrderHeaderStale === 'function') window.markSalesOrderHeaderStale(id);
+                };
+                const lineId = eventType === 'DELETE' ? (oldRecord || {}).id : (newRecord || {}).id;
+                const cachedRow = salesDB.find(r => String(r.id) === String(lineId));
+                if (eventType === 'DELETE' && !cachedRow) {
+                    if (typeof window.markAllSalesOrderHeadersStale === 'function') window.markAllSalesOrderHeadersStale();
+                } else {
+                    if (cachedRow) markStale(cachedRow.order_id);
+                    if (eventType !== 'DELETE' && newRecord) markStale(newRecord.order_id);
+                }
+            } catch (_staleErr) {
+                console.warn('[Realtime Sync] Order header stale mark failed.');
+            }
             if (eventType === 'INSERT') {
                 if (!salesDB.some(r => String(r.id) === String(newRecord.id))) salesDB.push(newRecord);
             } else if (eventType === 'UPDATE') {
@@ -1522,8 +1540,12 @@
         state.catchUpAttempt = 0;
         clearCatchUpRetry();
         state.lastSyncAt = Date.now();
-        if (res.changed) {
-            console.log(`[Realtime Sync] Catch-up (${reasonList.join(', ')}): sales ledger changed (+${res.added || 0} / -${res.removed || 0}), repainting.`);
+        if (res.changed || res.headersChanged) {
+            if (res.changed) {
+                console.log(`[Realtime Sync] Catch-up (${reasonList.join(', ')}): sales ledger changed (+${res.added || 0} / -${res.removed || 0}), repainting.`);
+            } else {
+                console.log(`[Realtime Sync] Catch-up (${reasonList.join(', ')}): order headers changed, repainting.`);
+            }
             repaintSalesViews();
         }
 

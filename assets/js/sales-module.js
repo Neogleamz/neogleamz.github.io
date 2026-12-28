@@ -792,6 +792,29 @@ async function executeSalesSync(isTestMode = false) {
                     // or backfill header is never overwritten. Adds no key to the ledger payload rows.
                     let headerWriteOk = false;
                     let headerCount = 0;
+                    // An order that already has a header would keep it (insert-if-absent) although this import
+                    // added lines to it: remove those headers first (best effort, they are then rebuilt from every
+                    // cached line below). When the header load did not succeed this session it is unknown which
+                    // orders have one, so every affected order is cleared. A failure never stops the import.
+                    const affectedHeaderIds = [...new Set(cleanPayload.map(sp => sp.order_id).filter(v => v !== null && v !== undefined).map(v => String(v)))];
+                    if (typeof window.invalidateSalesOrderHeaders === 'function') {
+                        const headerMapKnown = (window.salesOrderHeadersStatus === 'ok' || window.salesOrderHeadersStatus === 'empty') && window.salesOrderHeadersDB instanceof Map;
+                        const staleHeaderIds = headerMapKnown ? affectedHeaderIds.filter(id => window.salesOrderHeadersDB.has(id)) : affectedHeaderIds;
+                        if (staleHeaderIds.length > 0) {
+                            let headerRemoveOk = false;
+                            try {
+                                const invRes = await window.invalidateSalesOrderHeaders(supabaseClient, staleHeaderIds);
+                                headerRemoveOk = !!(invRes && invRes.ok);
+                            } catch {
+                                // headerRemoveOk stays false: one fixed warning below, never the error text.
+                            }
+                            if (!headerRemoveOk) {
+                                const invMsg = `Order header removal skipped for ${staleHeaderIds.length} order(s); the ledger lines are used for them until the headers are rebuilt.`;
+                                syncTrace(invMsg, true);
+                                sysLog(invMsg, true);
+                            }
+                        }
+                    }
                     try {
                         const affectedOrderIds = new Set(cleanPayload.map(sp => String(sp.order_id)));
                         const hdr = window.buildSalesOrderHeaderPayloads(salesDB.filter(r => affectedOrderIds.has(String(r.order_id))));
@@ -853,6 +876,28 @@ function orderzEsc(v) {
     return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/** Sales-table cells whose edit makes the stored order header (sales_orders) older than the ledger lines. */
+const SALES_ORDER_HEADER_EDIT_COLS = new Set(['shipping', 'taxes', 'Outstanding Balance', 'order_id']);
+let lastSalesOrderHeaderDriftSignature = null;
+/**
+ * Runs the order header drift check once per live pass and writes one fixed log line (integer counts only,
+ * never an order id or other database text) when the report differs from the last pass. Never throws: a
+ * failing check is skipped so the table still renders.
+ * @param {Object<string, Array>} orderGroups - Ledger lines grouped by order id (the live pass's groups).
+ */
+function logSalesOrderHeaderDrift(orderGroups) {
+    if (typeof window.computeSalesOrderHeaderDrift !== 'function') return;
+    try {
+        const report = window.computeSalesOrderHeaderDrift(orderGroups);
+        if (!report || report.signature === lastSalesOrderHeaderDriftSignature) return;
+        lastSalesOrderHeaderDriftSignature = report.signature;
+        const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+        sysLog(`Order header check: ${n(report.withHeader)} of ${n(report.orders)} orders have a header; ${n(report.drift)} differ from the ledger lines, ${n(report.stale)} stale, ${n(report.missing)} missing.`);
+    } catch {
+        console.warn('[Sales] order header drift check skipped.');
+    }
+}
+
 function renderSalesTable() {
     try {
     let wrap = document.getElementById('salesTableWrap');
@@ -870,10 +915,17 @@ function renderSalesTable() {
     salesDB.forEach(x => { if(!orderGroups[x.order_id]) orderGroups[x.order_id] = []; orderGroups[x.order_id].push(x); });
     
     let a = [];
+    // Live pass only (PROFIT FORENSICZ Phase 3): an order with a usable header (loaded, valid, not stale) passes
+    // it to the engine; any other order runs on its ledger lines. Every other engine caller stays on lines.
+    const usableHeaderFor = typeof window.getUsableSalesOrderHeader === 'function' ? window.getUsableSalesOrderHeader : null;
     Object.keys(orderGroups).forEach(oid => {
-        let forensicLines = window.runForensicAccounting(orderGroups[oid]);
+        const header = usableHeaderFor ? usableHeaderFor(oid) : null;
+        let forensicLines = header
+            ? window.runForensicAccounting(orderGroups[oid], { header })
+            : window.runForensicAccounting(orderGroups[oid]);
         a.push(...forensicLines);
     });
+    logSalesOrderHeaderDrift(orderGroups);
 
     let totals = { gross: 0, captured: 0, cogs: 0, shipping: 0, stripe: 0, net: 0, count: a.length, discounts: 0, units: 0, burdenUnits: 0, burdenPct: 0,
         taxCollected: 0, taxRefunded: 0, grossExTax: 0, refunds: 0, unitsKept: 0, cogsSnapshot: 0, cogsFallback: 0 };
@@ -1130,6 +1182,7 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
         if(!row) return;
         
         let oldQty = row.qty_sold; let oldRec = row.internal_recipe_name;
+        const orderIdBeforeEdit = row.order_id;
 
         let payloadCol = col === 'internal_recipe_name' ? 'recipe_item_uuid' : col;
         let payloadVal = col === 'internal_recipe_name' ? window.uuidMap['RECIPE:::' + dbVal] : dbVal;
@@ -1191,6 +1244,24 @@ async function updateSaleCell(cell, orderId, sku, col, isNum, id) {
 
         Object.keys(payload).forEach(k => { row[k] = payload[k]; });
         row[col] = dbVal; 
+
+        // Order header (sales_orders, PROFIT FORENSICZ Phase 3): an edit to an order-level money cell or to the
+        // order id makes the stored header older than the lines. Mark it stale and remove the header row (best
+        // effort) so a reload cannot bring the older numbers back over this edit; the lines are used until a
+        // header is rebuilt. Runs only after the line update succeeded; a failure never fails the save.
+        if (SALES_ORDER_HEADER_EDIT_COLS.has(col) && typeof window.invalidateSalesOrderHeaders === 'function') {
+            const headerIds = [orderIdBeforeEdit, orderId];
+            if (col === 'order_id') headerIds.push(dbVal);
+            let headerRemoved = false;
+            try {
+                const ids = [...new Set(headerIds.filter(v => v !== null && v !== undefined).map(v => String(v)))];
+                const res = await window.invalidateSalesOrderHeaders(supabaseClient, ids);
+                headerRemoved = !!(res && res.ok);
+            } catch {
+                // headerRemoved stays false: one fixed warning below, never the error text.
+            }
+            if (!headerRemoved) sysLog('Order header removal skipped after the cell edit; the ledger lines are used for this order until the header is rebuilt.', true);
+        }
 
         if(col === 'qty_sold' || col === 'internal_recipe_name') {
             let invUps = [];

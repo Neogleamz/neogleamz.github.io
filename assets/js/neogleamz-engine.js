@@ -729,10 +729,17 @@ window.quantizeEngineMoney = function(x) {
  *   `refunded_tax`, the largest finite value >= 0 across rows, capped at the concession and the order tax),
  *   'Estimated' (pro-rata, unchanged) or 'None' (no concession or no tax). Carrier row only; other rows
  *   get 'None' / ''.
+ *
+ * Order header (PROFIT FORENSICZ Phase 3 Batch 2, ADR DR-15): `opts.header` = { shipping, tax, refunded,
+ * refundedTax } in dollars (refundedTax null = unknown). When it passes window.isUsableSalesOrderHeader and the
+ * order has a carrier, it replaces the line maxima for shipping, tax, refunded amount and (when known) refunded
+ * tax; the carrier row's net gets the shipping difference. Anything else is ignored whole and the lines are
+ * used. No argument = the ledger lines only (the result is identical to before). No key is added to any row.
  * @param {Array} rows - Group of rows sharing the same Order ID.
+ * @param {{header?: ?{shipping: number, tax: number, refunded: number, refundedTax: ?number}}} [opts]
  * @returns {Array} Processed rows with forensic net profit and inherited attributes.
  */
-window.runForensicAccounting = function(rows) {
+window.runForensicAccounting = function(rows, opts) {
     if (!rows || rows.length === 0) return [];
 
     const q2 = window.quantizeEngineMoney;
@@ -853,6 +860,25 @@ window.runForensicAccounting = function(rows) {
             replacementOwnMoney += t;
         }
     });
+
+    // ORDER HEADER (Phase 3 Batch 2): a usable header replaces the order-level money harvested above, only
+    // when the order has a carrier (an all-IGNORE order keeps 0). Everything below (fee base and cap, exchange
+    // credit, concession and the voided-refund subtraction, refunded-tax estimate, Gross, engineParts) reads
+    // these variables, so the whole order uses one source. A value equal to the line maximum in whole cents
+    // keeps the line value (nothing moves). Refunded tax null = unknown: the lines' value stays.
+    const lineMaxShipping = totalShipping;
+    let headerApplied = false;
+    const header = (opts !== null && typeof opts === 'object') ? opts.header : undefined;
+    if (carrierIdx !== -1 && header !== undefined && header !== null && window.isUsableSalesOrderHeader(header)) {
+        const centsOf = (x) => Math.round(q2(x) * 100);
+        if (centsOf(header.shipping) !== centsOf(totalShipping)) totalShipping = header.shipping;
+        if (centsOf(header.tax) !== centsOf(totalTaxes)) totalTaxes = header.tax;
+        if (centsOf(header.refunded) !== centsOf(orderRefundTotal)) orderRefundTotal = header.refunded;
+        if (header.refundedTax !== null && (storedRefundedTax < 0 || centsOf(header.refundedTax) !== centsOf(storedRefundedTax))) {
+            storedRefundedTax = header.refundedTax;
+        }
+        headerApplied = true;
+    }
 
     carrierOrder.forEach(i => {
         const r = rows[i];
@@ -1086,6 +1112,10 @@ window.runForensicAccounting = function(rows) {
     // A voided carrier (tier 4 only) keeps shipping/tax out of both net and Gross, as before.
     const carrierChargesMemo = hasCarrier && !VOID_TYPES.has(typeOf(processed[carrierIdx]));
     const orderShipCollected = carrierChargesMemo ? totalShipping : 0;
+    // Header shipping minus the line maximum, in whole cents (0 unless a header replaced the shipping).
+    const orderShipHeaderDelta = (headerApplied && carrierChargesMemo)
+        ? (Math.round(q2(totalShipping) * 100) - Math.round(q2(lineMaxShipping) * 100)) / 100
+        : 0;
     const orderTaxCollected = carrierChargesMemo ? totalTaxes : 0;
     // Refunded tax: the exact stored value when one exists (capped at the concession and the order tax),
     // else the pro-rata estimate (owner default Q-H): concession x order tax / order charges.
@@ -1129,6 +1159,11 @@ window.runForensicAccounting = function(rows) {
             if (isCarrier && orderCredit > 0) {
                 r.net += orderCredit;
             }
+        }
+        // Per-line net adds each line's own shipping copy; a header whose shipping differs from the line
+        // maximum reaches net through the carrier row only (exactly 0 whenever they agree in whole cents).
+        if (isCarrier && orderShipHeaderDelta !== 0) {
+            r.net += orderShipHeaderDelta;
         }
 
         // engineGrossCaptured = customer charges after the refund concession, INCLUDING tax (fee base unchanged).
@@ -2157,8 +2192,8 @@ window.fetchAllSalesLedgerRows = async function(client) {
 // ==========================================
 // ORDER HEADER (sales_orders): one row per order (PROFIT FORENSICZ Phase 3, plan
 // docs/plans/feat-profit-forensicz-phase-3-pass1.md). Pure helpers plus one injected-client writer.
-// Nothing reads sales_orders yet; runForensicAccounting is unchanged and these helpers never add a key
-// to the rows it returns.
+// These helpers never add a key to the rows runForensicAccounting returns. The read path (Batch 2) is the
+// next block.
 // ==========================================
 (function () {
     const HEADER_TEXT_MAX = 64;
@@ -2326,6 +2361,332 @@ window.fetchAllSalesLedgerRows = async function(client) {
 })();
 
 // ==========================================
+// ORDER HEADER READ PATH (PROFIT FORENSICZ Phase 3 Batch 2, plan docs/plans/feat-profit-forensicz-phase-3-pass2.md)
+// In-memory header store, soft-fail loader, session stale marks, best-effort removal after a local money
+// edit, ledger diff and drift check. The live engine pass passes one order's usable header to
+// runForensicAccounting(rows, { header }); every other caller stays on the ledger lines. Nothing here adds a
+// key to an engine row, and header values are numbers only (never rendered).
+// ==========================================
+(function () {
+    const HEADER_MONEY_MAX = 10000000; // the table's CHECK limit, in dollars
+    const HEADER_ID_MAX = 64;
+    const HEADER_DELETE_CHUNK = 200;
+    const HEADER_SELECT = 'id, order_id, shipping_collected, tax_collected, refunded_amount, refunded_tax, written_by, updated_at';
+    const HEADER_SELECT_COLUMNS = HEADER_SELECT.split(',').map(c => c.trim());
+    const DRIFT_ID_CAP = 20;
+
+    // Stale marks: every mark takes the next sequence number; a load clears only marks taken before it began.
+    let staleSeq = 0;
+    const staleMarks = new Map();
+    let allStaleSeq = 0;
+    let lastHeaderFingerprint = null;
+    let lastDriftReport = null;
+
+    window.salesOrderHeadersDB = new Map();
+    window.salesOrderHeadersStatus = 'unloaded';
+
+    const currentMap = () => (window.salesOrderHeadersDB instanceof Map ? window.salesOrderHeadersDB : new Map());
+    const isOrderIdText = (id) => typeof id === 'string' && id.trim() !== '' && id.length <= HEADER_ID_MAX;
+    const toCents = (dollars) => Math.round(window.quantizeEngineMoney(dollars) * 100);
+    const inRange = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= HEADER_MONEY_MAX;
+    const isMarkedStale = (orderId) => allStaleSeq > 0 || staleMarks.has(orderId);
+
+    /**
+     * True when `h` is a usable order header for runForensicAccounting: a plain object whose shipping, tax and
+     * refunded are finite numbers from 0 to 10,000,000 and whose refundedTax is null (unknown) or such a
+     * number. Strings, NaN, Infinity, negatives, a missing field, null, undefined and arrays are refused.
+     * @param {*} h - Candidate header { shipping, tax, refunded, refundedTax } in dollars.
+     * @returns {boolean}
+     */
+    window.isUsableSalesOrderHeader = function (h) {
+        if (h === null || typeof h !== 'object' || Array.isArray(h)) return false;
+        if (!inRange(h.shipping) || !inRange(h.tax) || !inRange(h.refunded)) return false;
+        return h.refundedTax === null || inRange(h.refundedTax);
+    };
+
+    /**
+     * Turns one sales_orders row into the normalized header, or null when anything is unusable (the row is
+     * then dropped whole). Numeric strings are accepted (numeric columns may arrive as text); refunded tax
+     * NULL or absent means unknown.
+     * @param {*} row - Raw sales_orders row.
+     * @returns {?{orderId: string, shipping: number, tax: number, refunded: number, refundedTax: ?number}}
+     */
+    const normalizeHeaderRow = (row) => {
+        if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+        if (!isOrderIdText(row.order_id)) return null;
+        const rawRefundedTax = row.refunded_tax;
+        const header = {
+            orderId: row.order_id,
+            shipping: engineStrictNumber(row.shipping_collected),
+            tax: engineStrictNumber(row.tax_collected),
+            refunded: engineStrictNumber(row.refunded_amount),
+            refundedTax: (rawRefundedTax === null || rawRefundedTax === undefined) ? null : engineStrictNumber(rawRefundedTax)
+        };
+        return window.isUsableSalesOrderHeader(header) ? Object.freeze(header) : null;
+    };
+
+    /**
+     * Reads every sales_orders header with keyset pages of 1000 on order_id (stops only on an empty page, so a
+     * server row cap cannot truncate the load). Selects only the eight read columns. Never throws.
+     * @param {Object} [client] - Supabase client (defaults to the global supabaseClient).
+     * @returns {Promise<{data: (Array|null), error: *}>} Any page error gives { data: null, error }.
+     */
+    window.fetchAllSalesOrderHeaders = async function (client) {
+        try {
+            const db = client || (typeof supabaseClient !== 'undefined' ? supabaseClient : null);
+            if (!db || typeof db.from !== 'function') return { data: null, error: new Error('Supabase client unavailable') };
+            return await window.fetchAllRowsByKeyset((afterKey, pageSize) => {
+                let q = db.from('sales_orders').select(HEADER_SELECT);
+                if (afterKey !== null) q = q.gt('order_id', afterKey);
+                return q.order('order_id', { ascending: true }).limit(pageSize);
+            }, { pageSize: 1000, maxPages: 100, key: 'order_id' });
+        } catch (e) {
+            return { data: null, error: e };
+        }
+    };
+
+    /**
+     * Starts a header load: returns the current stale-mark sequence number. Call it BEFORE the fetch starts
+     * and pass the token to applySalesOrderHeadersResult, so a line event that arrives during the fetch keeps
+     * its stale mark.
+     * @returns {number} Load token.
+     */
+    window.beginSalesOrderHeaderLoad = function () {
+        return staleSeq;
+    };
+
+    /**
+     * Stores the result of the soft-fail header query. Never throws. An error or a non-array result sets
+     * status 'error' and CLEARS the map (a stale map is worse than none: the lines are used); zero usable rows
+     * sets 'empty'; otherwise 'ok', with every unusable row dropped whole and counted. Clears only the stale
+     * marks taken at or before `token`.
+     * @param {{data:*, error:*}} result - Query result from fetchAllSalesOrderHeaders.
+     * @param {number} token - From beginSalesOrderHeaderLoad (a non-number clears no stale mark).
+     * @returns {{status: ('ok'|'empty'|'error'), count: number, dropped: number, changed: boolean}}
+     *   changed = the loaded rows differ from the previous map (fingerprint of the read columns).
+     */
+    window.applySalesOrderHeadersResult = function (result, token) {
+        const next = new Map();
+        const kept = [];
+        let status = 'error';
+        let dropped = 0;
+        try {
+            if (result && typeof result === 'object' && !result.error && Array.isArray(result.data)) {
+                result.data.forEach(row => {
+                    const header = normalizeHeaderRow(row);
+                    if (header === null) {
+                        dropped += 1;
+                        return;
+                    }
+                    next.set(header.orderId, header);
+                    kept.push(Object.fromEntries(HEADER_SELECT_COLUMNS.map(c => [c, row[c] === undefined ? null : row[c]])));
+                });
+                status = next.size > 0 ? 'ok' : 'empty';
+            }
+        } catch (_e) {
+            next.clear();
+            kept.length = 0;
+            status = 'error';
+        }
+        if (status === 'error') {
+            next.clear();
+            kept.length = 0;
+            dropped = 0;
+        }
+        const emptyFingerprint = window.computeLedgerFingerprint([]);
+        const fingerprint = window.computeLedgerFingerprint(kept);
+        const changed = fingerprint !== (lastHeaderFingerprint === null ? emptyFingerprint : lastHeaderFingerprint);
+        lastHeaderFingerprint = fingerprint;
+        if (typeof token === 'number' && Number.isFinite(token)) {
+            staleMarks.forEach((seq, orderId) => { if (seq <= token) staleMarks.delete(orderId); });
+            if (allStaleSeq <= token) allStaleSeq = 0;
+        }
+        window.salesOrderHeadersDB = next;
+        window.salesOrderHeadersStatus = status;
+        return { status, count: next.size, dropped, changed };
+    };
+
+    /**
+     * The usable header of one order, or null when headers are not loaded ('ok'), the order has none, it is
+     * marked stale (or all headers are), or it is unusable.
+     * @param {string} orderId
+     * @returns {?{orderId: string, shipping: number, tax: number, refunded: number, refundedTax: ?number}}
+     */
+    window.getUsableSalesOrderHeader = function (orderId) {
+        if (window.salesOrderHeadersStatus !== 'ok' || typeof orderId !== 'string') return null;
+        if (isMarkedStale(orderId)) return null;
+        const header = currentMap().get(orderId);
+        return (header && window.isUsableSalesOrderHeader(header)) ? header : null;
+    };
+
+    /**
+     * Marks one order's header stale for this session (in memory only): the lines are used for it until a
+     * header load that began after this mark. Non-string or empty ids are ignored. Never throws.
+     * @param {string} orderId
+     */
+    window.markSalesOrderHeaderStale = function (orderId) {
+        if (typeof orderId !== 'string' || orderId === '') return;
+        staleSeq += 1;
+        staleMarks.set(orderId, staleSeq);
+    };
+
+    /**
+     * Marks every header stale for this session (in memory only), for example when a line event cannot be
+     * tied to an order. Never throws.
+     */
+    window.markAllSalesOrderHeadersStale = function () {
+        staleSeq += 1;
+        allStaleSeq = staleSeq;
+    };
+
+    /**
+     * Keeps headers truthful after a local money edit: marks the orders stale at once, then best-effort removes
+     * their sales_orders rows (`delete().in('order_id', chunk)`, chunks of 200) and drops them from the map on
+     * success. Touches only sales_orders. Never throws; a failure returns ok:false and keeps the stale marks.
+     * @param {Object} client - Supabase client (injected).
+     * @param {Array<string>} orderIds
+     * @returns {Promise<{ok: boolean, deleted: number, error?: *}>} deleted = ids sent in successful chunks.
+     */
+    window.invalidateSalesOrderHeaders = async function (client, orderIds) {
+        const ids = Array.isArray(orderIds) ? [...new Set(orderIds.filter(isOrderIdText))] : [];
+        ids.forEach(id => window.markSalesOrderHeaderStale(id));
+        if (ids.length === 0) return { ok: true, deleted: 0 };
+        if (!client || typeof client.from !== 'function') return { ok: false, deleted: 0, error: new Error('Supabase client unavailable') };
+        let deleted = 0;
+        for (let i = 0; i < ids.length; i += HEADER_DELETE_CHUNK) {
+            const chunk = ids.slice(i, i + HEADER_DELETE_CHUNK);
+            let res;
+            try {
+                res = await client.from('sales_orders').delete().in('order_id', chunk);
+            } catch (e) {
+                return { ok: false, deleted, error: e };
+            }
+            if (res && res.error) return { ok: false, deleted, error: res.error };
+            const map = currentMap();
+            chunk.forEach(id => map.delete(id));
+            deleted += chunk.length;
+        }
+        return { ok: true, deleted };
+    };
+
+    /** Order-independent signature of one ledger row (every field, keys sorted). */
+    const rowSignature = (row) => {
+        if (row === null || typeof row !== 'object') return String(row);
+        return Object.keys(row).sort().map(k => {
+            let v;
+            try { v = JSON.stringify(row[k]); } catch (_e) { v = String(row[k]); }
+            return k + '=' + (v === undefined ? 'undefined' : v);
+        }).join('\u0002');
+    };
+    const rowKey = (row) => {
+        const id = (row && typeof row === 'object') ? row.id : undefined;
+        return (id === null || id === undefined) ? '\u0000' + rowSignature(row) : 'id:' + String(id);
+    };
+    const orderIdOf = (row) => {
+        const v = (row && typeof row === 'object') ? row.order_id : undefined;
+        return (v === null || v === undefined) ? '' : String(v);
+    };
+
+    /**
+     * Order ids of the lines added, removed or changed between two ledger snapshots (compared by id and a
+     * per-row signature; a line that moves to another order flags both orders). Pure; input order does not
+     * matter.
+     * @param {Array<Object>} currentRows - The cached ledger.
+     * @param {Array<Object>} fetchedRows - The new snapshot.
+     * @returns {string[]} Sorted unique order ids (non-empty).
+     */
+    window.diffLedgerOrderIds = function (currentRows, fetchedRows) {
+        const index = (rows) => {
+            const m = new Map();
+            (Array.isArray(rows) ? rows : []).forEach(r => m.set(rowKey(r), r));
+            return m;
+        };
+        const before = index(currentRows);
+        const after = index(fetchedRows);
+        const out = new Set();
+        before.forEach((row, key) => {
+            const other = after.get(key);
+            if (other === undefined) {
+                out.add(orderIdOf(row));
+            } else if (rowSignature(other) !== rowSignature(row)) {
+                out.add(orderIdOf(row));
+                out.add(orderIdOf(other));
+            }
+        });
+        after.forEach((row, key) => { if (!before.has(key)) out.add(orderIdOf(row)); });
+        out.delete('');
+        return [...out].sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+    };
+
+    /**
+     * Compares each loaded, non-stale header with its order's line maxima (deriveOrderHeaderFromRows: the
+     * header's own definition, never the engine output, so an all-IGNORE order does not flag) in whole cents
+     * for shipping, tax, refunded amount and refunded tax. A NULL header refunded tax against known lines
+     * counts as `fallsBack` (the engine keeps the lines' value), not drift. Stores the report for
+     * getSalesOrderHeaderDrift; changes nothing else.
+     * @param {Object<string, Array>|Map<string, Array>} orderGroups - Ledger lines grouped by order id.
+     * @returns {{status: string, orders: number, withHeader: number, missing: number, stale: number,
+     *   drift: number, fallsBack: number, driftOrderIds: string[], signature: string}}
+     *   driftOrderIds holds the first 20 (sorted); signature changes whenever any count or listed id changes.
+     */
+    window.computeSalesOrderHeaderDrift = function (orderGroups) {
+        const entries = orderGroups instanceof Map
+            ? [...orderGroups.entries()]
+            : ((orderGroups && typeof orderGroups === 'object') ? Object.entries(orderGroups) : []);
+        const map = currentMap();
+        const status = typeof window.salesOrderHeadersStatus === 'string' ? window.salesOrderHeadersStatus : 'unloaded';
+        let orders = 0;
+        let withHeader = 0;
+        let missing = 0;
+        let stale = 0;
+        let fallsBack = 0;
+        const driftIds = [];
+        entries.forEach(([orderId, lines]) => {
+            orders += 1;
+            const header = map.get(String(orderId));
+            if (!header) {
+                missing += 1;
+                return;
+            }
+            withHeader += 1;
+            if (isMarkedStale(String(orderId))) {
+                stale += 1;
+                return;
+            }
+            const derived = window.deriveOrderHeaderFromRows(lines);
+            if (!derived) return;
+            let differs = toCents(header.shipping) !== derived.shippingCents
+                || toCents(header.tax) !== derived.taxCents
+                || toCents(header.refunded) !== derived.refundedAmountCents;
+            if (header.refundedTax === null) {
+                if (derived.refundedTaxCents !== null) fallsBack += 1;
+            } else if (derived.refundedTaxCents === null || toCents(header.refundedTax) !== derived.refundedTaxCents) {
+                differs = true;
+            }
+            if (differs) driftIds.push(String(orderId));
+        });
+        driftIds.sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+        const driftOrderIds = driftIds.slice(0, DRIFT_ID_CAP);
+        const signature = [status, orders, withHeader, missing, stale, driftIds.length, fallsBack, driftOrderIds.join('\u0001')].join('|');
+        lastDriftReport = { status, orders, withHeader, missing, stale, drift: driftIds.length, fallsBack, driftOrderIds, signature };
+        return { ...lastDriftReport, driftOrderIds: [...driftOrderIds] };
+    };
+
+    /**
+     * The last drift report from computeSalesOrderHeaderDrift (a copy), or an all-zero report before the first.
+     * @returns {{status: string, orders: number, withHeader: number, missing: number, stale: number,
+     *   drift: number, fallsBack: number, driftOrderIds: string[], signature: string}}
+     */
+    window.getSalesOrderHeaderDrift = function () {
+        if (lastDriftReport === null) {
+            const status = typeof window.salesOrderHeadersStatus === 'string' ? window.salesOrderHeadersStatus : 'unloaded';
+            return { status, orders: 0, withHeader: 0, missing: 0, stale: 0, drift: 0, fallsBack: 0, driftOrderIds: [], signature: '' };
+        }
+        return { ...lastDriftReport, driftOrderIds: [...lastDriftReport.driftOrderIds] };
+    };
+})();
+
+// ==========================================
 // SALES LEDGER CATCH-UP REFRESH (sales-only, no repaint)
 // ==========================================
 // Used by system-realtime-sync.js after a reconnect / wake / online / login / ORDERZ open, because Realtime
@@ -2417,8 +2778,12 @@ let ledgerRefreshPromise = null;
 /**
  * Re-reads sales_ledger and replaces the in-memory `salesDB` IN PLACE (same array reference) when it changed.
  * Coalesces concurrent calls into one in-flight promise. Never rejects.
+ * The order headers (sales_orders) are re-read in parallel (soft-fail) and applied on both ok paths that
+ * compare the ledger (changed and unchanged); orders whose lines changed are marked stale for this session.
+ * A skipped, superseded, failed or refused ledger refresh does no header work.
  * @param {{reason?: string}} [opts]
- * @returns {Promise<Object>} {skipped} | {ok:false, error, refused?} | {ok:true, changed:false} | {ok:true, changed:true, added, removed}
+ * @returns {Promise<Object>} {skipped} | {ok:false, error, refused?} | {ok:true, changed:false} | {ok:true, changed:true, added, removed};
+ *   the ok results also carry `headersChanged: true` when the header map changed (the key is absent otherwise).
  */
 window.refreshSalesLedger = function(opts = {}) {
     if (ledgerRefreshPromise) return ledgerRefreshPromise;
@@ -2430,16 +2795,37 @@ window.refreshSalesLedger = function(opts = {}) {
         tracker.inFlight = true;
         tracker.touched = new Map();
         try {
-            let res;
-            try {
-                res = await window.fetchAllSalesLedgerRows(typeof supabaseClient !== 'undefined' ? supabaseClient : undefined);
-            } catch (e) {
-                res = { data: null, error: e };
-            }
+            // Order headers are read in parallel with the ledger (soft-fail: a header failure never fails the
+            // refresh, it only means the ledger lines are used). The token is taken before either fetch starts.
+            const hdrToken = window.beginSalesOrderHeaderLoad();
+            const client = typeof supabaseClient !== 'undefined' ? supabaseClient : undefined;
+            const [res, hdrRes] = await Promise.all([
+                (async () => {
+                    try {
+                        return await window.fetchAllSalesLedgerRows(client);
+                    } catch (e) {
+                        return { data: null, error: e };
+                    }
+                })(),
+                (async () => {
+                    try {
+                        return await window.fetchAllSalesOrderHeaders(client);
+                    } catch (e) {
+                        return { data: null, error: e };
+                    }
+                })()
+            ]);
+            /** Applies the header result; adds headersChanged: true to the result only when the header map changed. */
+            const withHeaders = (out) => {
+                const hdr = window.applySalesOrderHeadersResult(hdrRes, hdrToken);
+                if (hdr.status === 'error' && hdr.changed) console.warn('[Engine] Order header table unavailable during the ledger refresh, ledger lines in use.');
+                if (hdr.changed) out.headersChanged = true;
+                return out;
+            };
             if (!res || res.error || !Array.isArray(res.data)) {
                 return { ok: false, error: (res && res.error) || new Error('Sales ledger refresh returned no data') };
             }
-            // loadData reassigned salesDB while we were fetching: it already holds a newer snapshot.
+            // loadData reassigned salesDB while we were fetching: it already holds a newer snapshot (and newer headers).
             if (getLiveSalesDB() !== current) return { ok: true, changed: false, skipped: 'superseded' };
 
             const rows = res.data;
@@ -2451,8 +2837,12 @@ window.refreshSalesLedger = function(opts = {}) {
             }
             if (!plan.changed) {
                 if (opts && opts.reason) console.log(`[Engine] Sales ledger refresh (${opts.reason}): no change.`);
-                return { ok: true, changed: false, added: 0, removed: 0 };
+                return withHeaders({ ok: true, changed: false, added: 0, removed: 0 });
             }
+
+            // Orders whose lines were added, removed or changed, computed BEFORE the in-place replace; their
+            // headers are marked stale after the header apply, so the lines are used for them until the next load.
+            const changedOrderIds = window.diffLedgerOrderIds(current, rows);
 
             // Replace in place so every holder of the array reference stays valid.
             current.length = 0;
@@ -2474,7 +2864,9 @@ window.refreshSalesLedger = function(opts = {}) {
 
             window.neoLedgerLoadedAt = Date.now();
             window.neoLedgerFingerprint = plan.fingerprint;
-            return { ok: true, changed: true, added: plan.added, removed: plan.removed };
+            const out = withHeaders({ ok: true, changed: true, added: plan.added, removed: plan.removed });
+            changedOrderIds.forEach(id => window.markSalesOrderHeaderStale(id));
+            return out;
         } finally {
             tracker.inFlight = false;
             tracker.touched = new Map();

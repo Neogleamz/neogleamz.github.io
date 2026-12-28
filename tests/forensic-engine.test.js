@@ -1528,3 +1528,538 @@ describe('Phase 3 order header: commitSalesOrderHeaders', () => {
         expect(client.from).not.toHaveBeenCalled();
     });
 });
+
+// ---------- PROFIT FORENSICZ Phase 3 Batch 2: the engine reads the order header (plan feat-profit-forensicz-phase-3-pass2.md) ----------
+// Only the live pass passes a header (opts.header = { shipping, tax, refunded, refundedTax } in dollars;
+// refundedTax null = unknown). A header is used only when it is usable and the order has a carrier; when it
+// agrees with the line maxima in whole cents nothing moves. Expected values below are computed by hand.
+describe('Phase 3 Batch 2: engine reads the order header', () => {
+    const normHeader = (rows) => {
+        const h = window.deriveOrderHeaderFromRows(rows);
+        return {
+            shipping: h.shippingCents / 100,
+            tax: h.taxCents / 100,
+            refunded: h.refundedAmountCents / 100,
+            refundedTax: h.refundedTaxCents === null ? null : h.refundedTaxCents / 100
+        };
+    };
+    const runH = (rows, header) => window.runForensicAccounting(rows.map(r => ({ ...r })), { header });
+    const PART_NUMS = ['cogsLine', 'productSales', 'discount', 'shipCollected', 'taxCollected', 'taxRefunded', 'exchangeCredit', 'concession', 'postageInNet', 'carrierTier'];
+    /** Per-row whole-cent view of every money output the plan pins. */
+    const centView = (out) => out.map(r => ({
+        net: cents(r.net), fee: cents(r.fee), cogs: cents(r.cogs), actShipCost: cents(r.actShipCost),
+        engineGrossCaptured: cents(r.engineGrossCaptured),
+        applied_order_refund: r.applied_order_refund === undefined ? 'absent' : cents(r.applied_order_refund),
+        parts: Object.fromEntries(PART_NUMS.map(k => [k, cents(r.engineParts[k])])),
+        keys: Object.keys(r).sort().join(',')
+    }));
+    const hdrRow = (orderId, over) => ({
+        id: `hdr-${orderId}`, order_id: orderId, shipping_collected: 6.72, tax_collected: 1.5, refunded_amount: 0,
+        refunded_tax: null, written_by: 'backfill', updated_at: '2026-12-28T00:00:00Z', ...over
+    });
+    const loadHeaders = (rows) => window.applySalesOrderHeadersResult({ data: rows, error: null }, window.beginSalesOrderHeaderLoad());
+
+    beforeEach(() => {
+        // Fresh header store for every test: an empty load clears the map and every stale mark.
+        loadHeaders([]);
+    });
+
+    test('1. header-on equals header-off over every fixture (given and reversed order, no new key)', () => {
+        const all = { ...FX, ...HDR_FX, ...Object.fromEntries(Object.entries(B1_FX).map(([k, f]) => [`B1 ${k}`, f])) };
+        let checked = 0;
+        Object.entries(all).forEach(([name, fx]) => {
+            const rows = fx();
+            const header = normHeader(rows);
+            [rows, [...rows].reverse()].forEach(input => {
+                const off = run(input);
+                const on = runH(input, header);
+                expect([name, centView(on)]).toEqual([name, centView(off)]);
+                expect([name, on]).toEqual([name, off]);
+            });
+            checked += 1;
+        });
+        expect(checked).toBeGreaterThan(60);
+    });
+
+    test('2. IGNORE-only order with a non-zero header stays 0', () => {
+        const rows = FX['FX-6']();
+        const header = { shipping: 6.72, tax: 7.15, refunded: 90.37, refundedTax: 7.15 };
+        const off = run(rows);
+        const on = runH(rows, header);
+        expect(on).toEqual(off);
+        expect(on[0].net).toBe(0);
+        expect(on[0].engineParts).toMatchObject({ shipCollected: 0, taxCollected: 0, concession: 0, taxRefunded: 0, isCarrier: false });
+        expect(on[0].applied_order_refund).toBeUndefined();
+    });
+
+    test('3. an order that mixes a voided line and a revenue line keeps the voided-refund subtraction', () => {
+        const rows = B1_FX['FX-D19a-6']();
+        const header = normHeader(rows);
+        expect(header.refunded).toBe(50); // the voided line's value
+        const off = run(rows);
+        const on = runH(rows, header);
+        const conc = (out) => out.find(r => r.engineParts.isCarrier).engineParts.concession;
+        expect(conc(off)).toBe(0);
+        expect(conc(on)).toBe(0);
+        expect(on).toEqual(off);
+    });
+
+    test('4. unusable headers fall back to lines (ignored whole)', () => {
+        const rows = FX['FX-7']();
+        const off = run(rows);
+        // Every other field disagrees with the lines, so a partly-used header would move a number.
+        const good = { shipping: 20, tax: 10, refunded: 50, refundedTax: 1 };
+        const missingTax = { ...good };
+        delete missingTax.tax;
+        const missingRt = { ...good };
+        delete missingRt.refundedTax;
+        const bad = [
+            { ...good, shipping: -1 },
+            { ...good, tax: NaN },
+            { ...good, refunded: '30' },
+            { ...good, shipping: 10000000.01 },
+            { ...good, tax: Infinity },
+            { ...good, refundedTax: -1 },
+            { ...good, refundedTax: '1' },
+            missingTax,
+            missingRt,
+            null,
+            undefined,
+            [20, 10, 50, 1],
+            'header'
+        ];
+        bad.forEach((h, i) => {
+            expect([i, window.isUsableSalesOrderHeader(h)]).toEqual([i, false]);
+            expect([i, runH(rows, h)]).toEqual([i, off]);
+        });
+        // A bad options argument is ignored too.
+        [null, 'x', 5, {}, { header: null }].forEach(o => {
+            expect(window.runForensicAccounting(rows.map(r => ({ ...r })), o)).toEqual(off);
+        });
+        expect(window.isUsableSalesOrderHeader(good)).toBe(true);
+        expect(window.isUsableSalesOrderHeader({ ...good, shipping: 10000000, refundedTax: null })).toBe(true);
+        expect(runH(rows, good)).not.toEqual(off); // the same header, valid, is read
+    });
+
+    test('5. NULL refunded tax falls back to lines; a known 0 is a known zero', () => {
+        // Lines carry a stored refunded tax of 2.50 (FT-1 shape): NULL in the header keeps it.
+        const rowsKnown = B2_FX['FT-1']();
+        const offK = run(rowsKnown);
+        const onK = runH(rowsKnown, { shipping: 8, tax: 6, refunded: 30, refundedTax: null });
+        const carrier = (out) => out.find(r => r.engineParts.isCarrier).engineParts;
+        expect(carrier(onK)).toMatchObject({ taxRefundBasis: 'Exact', taxRefunded: 2.5 });
+        expect(onK).toEqual(offK);
+        // Lines unknown (FT-4 shape): header-off is the estimate 30 x 6 / 114 -> 1.58; header 0 is exact 0.
+        const rowsUnknown = B2_FX['FT-4-null']();
+        expect(carrier(run(rowsUnknown))).toMatchObject({ taxRefundBasis: 'Estimated', taxRefunded: 1.58 });
+        const onZero = runH(rowsUnknown, { shipping: 8, tax: 6, refunded: 30, refundedTax: 0 });
+        expect(carrier(onZero)).toMatchObject({ taxRefundBasis: 'Exact', taxRefunded: 0 });
+    });
+
+    test('6. a disagreeing header wins (the deliberate world)', () => {
+        // Carrier: price 100, discount 10, shipping 8, tax 5, total 103, COGS 20, label 6.50, stored REAL fee 2.75.
+        // Second line: price 20, COGS 5. Header: shipping +5.00, tax +1.00, refund +10.00 against the lines.
+        const rows = [
+            line({ order_id: '#W', line_item_id: '1', actual_sale_price: 100, discount_amount: 10, shipping: 8, taxes: 5, total: 103, cogs_at_sale: 20, actual_shipping_cost: 6.50, fee_source: REAL, transaction_fees: 2.75 }),
+            line({ order_id: '#W', line_item_id: '2', actual_sale_price: 20, total: 0, cogs_at_sale: 5 })
+        ];
+        const off = run(rows);
+        // Header-off by hand: carrier net 90 + 8 - 2.75 - 6.50 - 20 = 68.75; gross 90 + 8 + 5 = 103; second line net 20 - 5 = 15.
+        expect(cents(off[0].net)).toBe(6875);
+        expect(cents(off[0].engineGrossCaptured)).toBe(10300);
+        expect(off[0].applied_order_refund).toBeUndefined();
+
+        // Known refunded tax 0.50 in the header (lines unknown): Exact min(0.50, 10, 6) = 0.50.
+        const on = runH(rows, { shipping: 13, tax: 6, refunded: 10, refundedTax: 0.5 });
+        const c = on[0];
+        expect(c.engineParts).toMatchObject({ isCarrier: true, shipCollected: 13, taxCollected: 6, concession: 10, taxRefunded: 0.5, taxRefundBasis: 'Exact' });
+        expect(c.applied_order_refund).toBe(10);
+        expect(cents(c.fee)).toBe(275); // stored real fee: cap 15% of (90 + 20 + 13 + 6) = 19.35, accepted
+        // Gross shifts by exactly +5.00 + 1.00 - 10.00: 103 - 4 = 99.
+        expect(cents(c.engineGrossCaptured)).toBe(10300 + 500 + 100 - 1000);
+        // Carrier net shifts by the shipping difference minus the concession's non-tax share: 68.75 + 5 - (10 - 0.50) = 64.25.
+        expect(cents(c.net)).toBe(6875 + 500 - (1000 - 50));
+        // The non-carrier line is unchanged.
+        expect(centView([on[1]])).toEqual(centView([off[1]]));
+        expect(cents(on[1].net)).toBe(1500);
+        // No new key: the only extra key is the existing concession key, present on any refunded order.
+        expect(Object.keys(c).filter(k => k !== 'applied_order_refund').sort()).toEqual(Object.keys(off[0]).sort());
+        const refundedByLines = run(rows.map((r, i) => (i === 0 ? { ...r, refunded_amount: 10 } : r)));
+        expect(Object.keys(c).sort()).toEqual(Object.keys(refundedByLines[0]).sort());
+
+        // Unknown refunded tax in the header and on the lines: pro-rata estimate 10 x 6 / 129 = 0.4651 -> 0.47.
+        const onEst = runH(rows, { shipping: 13, tax: 6, refunded: 10, refundedTax: null });
+        expect(onEst[0].engineParts).toMatchObject({ taxRefunded: 0.47, taxRefundBasis: 'Estimated' });
+        expect(cents(onEst[0].net)).toBe(6875 + 500 - (1000 - 47));
+    });
+
+    test('7. the header applies only with a carrier', () => {
+        // All IGNORE (no carrier): case 2. Tier-4 voided carrier: shipping and tax stay out, as today.
+        const rows = [line({ order_id: '#V', transaction_type: 'Cancelled', actual_sale_price: 50, shipping: 5, taxes: 2, total: 0, refunded_amount: 50, cogs_at_sale: 10 })];
+        const off = run(rows);
+        const on = runH(rows, { shipping: 9, tax: 3, refunded: 50, refundedTax: null });
+        [off, on].forEach(out => {
+            expect(out[0].engineParts).toMatchObject({ isCarrier: true, carrierTier: 4, shipCollected: 0, taxCollected: 0 });
+        });
+        const ignoreOnly = FX['FX-6']();
+        expect(runH(ignoreOnly, { shipping: 9, tax: 3, refunded: 50, refundedTax: null })).toEqual(run(ignoreOnly));
+    });
+
+    test('8. shipping on a non-carrier line: a matching header moves no line net', () => {
+        const rows = HDR_FX['two lines, shipping 0 | 6.72 (refund on the second line)']();
+        const off = run(rows);
+        const on = runH(rows, normHeader(rows));
+        expect(on.map(r => cents(r.net))).toEqual(off.map(r => cents(r.net)));
+        expect(on).toEqual(off);
+    });
+
+    test('9. stale marks', () => {
+        loadHeaders([hdrRow('#1'), hdrRow('#2')]);
+        expect(window.getUsableSalesOrderHeader('#1')).toMatchObject({ shipping: 6.72, tax: 1.5, refunded: 0, refundedTax: null });
+        expect(window.isUsableSalesOrderHeader(window.getUsableSalesOrderHeader('#1'))).toBe(true);
+        window.markSalesOrderHeaderStale('#1');
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull();
+        expect(window.getUsableSalesOrderHeader('#2')).not.toBeNull();
+        expect(() => {
+            window.markSalesOrderHeaderStale(42);
+            window.markSalesOrderHeaderStale(null);
+            window.markSalesOrderHeaderStale(undefined);
+            window.markSalesOrderHeaderStale({ id: '#2' });
+        }).not.toThrow();
+        expect(window.getUsableSalesOrderHeader('#2')).not.toBeNull();
+        window.markAllSalesOrderHeadersStale();
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull();
+        expect(window.getUsableSalesOrderHeader('#2')).toBeNull();
+        expect(window.getUsableSalesOrderHeader(42)).toBeNull();
+    });
+
+    test('10. a load racing a line event keeps the mark', () => {
+        loadHeaders([hdrRow('#X'), hdrRow('#Y')]);
+        window.markSalesOrderHeaderStale('#Y'); // marked BEFORE the load starts: cleared by the apply
+        const token = window.beginSalesOrderHeaderLoad();
+        window.markSalesOrderHeaderStale('#X'); // a line event arrives DURING the fetch: kept
+        window.applySalesOrderHeadersResult({ data: [hdrRow('#X'), hdrRow('#Y')], error: null }, token);
+        expect(window.getUsableSalesOrderHeader('#X')).toBeNull();
+        expect(window.getUsableSalesOrderHeader('#Y')).not.toBeNull();
+        // Same for the all-stale mark.
+        const t2 = window.beginSalesOrderHeaderLoad();
+        window.markAllSalesOrderHeadersStale();
+        window.applySalesOrderHeadersResult({ data: [hdrRow('#Y')], error: null }, t2);
+        expect(window.getUsableSalesOrderHeader('#Y')).toBeNull();
+        loadHeaders([hdrRow('#Y')]);
+        expect(window.getUsableSalesOrderHeader('#Y')).not.toBeNull();
+    });
+
+    test('11. apply semantics: error, empty, invalid rows dropped whole, changed flag', () => {
+        const first = loadHeaders([hdrRow('#1'), hdrRow('#2')]);
+        expect(first).toMatchObject({ status: 'ok', count: 2, dropped: 0, changed: true });
+        expect(window.salesOrderHeadersStatus).toBe('ok');
+
+        const err = window.applySalesOrderHeadersResult({ data: null, error: { message: 'denied' } }, window.beginSalesOrderHeaderLoad());
+        expect(err).toMatchObject({ status: 'error', count: 0, changed: true });
+        expect(window.salesOrderHeadersStatus).toBe('error');
+        expect(window.salesOrderHeadersDB.size).toBe(0);
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull();
+        [undefined, null, 'x', { data: 'rows', error: null }].forEach(bad => {
+            expect(window.applySalesOrderHeadersResult(bad, window.beginSalesOrderHeaderLoad()).status).toBe('error');
+        });
+
+        expect(loadHeaders([])).toMatchObject({ status: 'empty', count: 0 });
+        expect(window.salesOrderHeadersStatus).toBe('empty');
+
+        const mixed = loadHeaders([
+            hdrRow('#1'),
+            hdrRow('#2', { shipping_collected: -1 }),
+            hdrRow('#3', { tax_collected: 'abc' }),
+            hdrRow('#4', { refunded_tax: -2 }),
+            hdrRow('#5', { refunded_amount: 10000000.01 }),
+            hdrRow(42),
+            hdrRow(''),
+            null,
+            hdrRow('#6', { shipping_collected: '4.10', refunded_tax: '0.00' })
+        ]);
+        expect(mixed).toMatchObject({ status: 'ok', count: 2, dropped: 7 });
+        expect(window.getUsableSalesOrderHeader('#2')).toBeNull();
+        expect(window.getUsableSalesOrderHeader('#6')).toMatchObject({ shipping: 4.1, refundedTax: 0 });
+
+        const a = loadHeaders([hdrRow('#1'), hdrRow('#2')]);
+        expect(a.changed).toBe(true);
+        expect(loadHeaders([hdrRow('#2'), hdrRow('#1')]).changed).toBe(false); // row order does not matter
+        expect(loadHeaders([hdrRow('#1'), hdrRow('#2', { tax_collected: 1.51 })]).changed).toBe(true);
+    });
+
+    test('12. paging past 1000 rows: every header once, only the 8 columns, only sales_orders', async () => {
+        const makeClient = (total, cap, failOnPage) => {
+            const all = Array.from({ length: total }, (_v, i) => hdrRow(`#${String(i + 1).padStart(5, '0')}`, { id: `h${i}` }));
+            const tables = [];
+            const selects = [];
+            let pages = 0;
+            const client = {
+                from: jest.fn((table) => {
+                    tables.push(table);
+                    const st = { after: null, limit: Infinity };
+                    const q = {
+                        select: (cols) => { selects.push(cols); return q; },
+                        gt: (col, key) => { expect(col).toBe('order_id'); st.after = key; return q; },
+                        order: (col, o) => { expect(col).toBe('order_id'); expect(o).toEqual({ ascending: true }); return q; },
+                        limit: (n) => {
+                            pages += 1;
+                            if (failOnPage && pages === failOnPage) return Promise.resolve({ data: null, error: { message: 'page failed' } });
+                            const rows = all.filter(r => st.after === null || r.order_id > st.after).slice(0, Math.min(n, cap));
+                            return Promise.resolve({ data: rows, error: null });
+                        }
+                    };
+                    return q;
+                })
+            };
+            return { client, tables, selects };
+        };
+        for (const cap of [1000, 600]) {
+            const { client, tables, selects } = makeClient(2500, cap);
+            const res = await window.fetchAllSalesOrderHeaders(client);
+            expect(res.error).toBeNull();
+            expect(res.data).toHaveLength(2500);
+            expect(new Set(res.data.map(r => r.order_id)).size).toBe(2500);
+            expect(new Set(tables)).toEqual(new Set(['sales_orders']));
+            selects.forEach(s => {
+                expect(s.split(',').map(c => c.trim()).sort()).toEqual(
+                    ['id', 'order_id', 'shipping_collected', 'tax_collected', 'refunded_amount', 'refunded_tax', 'written_by', 'updated_at'].sort());
+            });
+        }
+        const failing = makeClient(2500, 1000, 2);
+        const bad = await window.fetchAllSalesOrderHeaders(failing.client);
+        expect(bad.data).toBeNull();
+        expect(bad.error).toBeTruthy();
+        const throwing = { from: () => { throw new Error('network down'); } };
+        await expect(window.fetchAllSalesOrderHeaders(throwing)).resolves.toMatchObject({ data: null });
+        await expect(window.fetchAllSalesOrderHeaders(null)).resolves.toMatchObject({ data: null });
+    });
+
+    test('13. invalidate marks stale first, deletes only sales_orders rows in chunks of 200, never throws', async () => {
+        const makeClient = (results) => {
+            const tables = [];
+            const calls = [];
+            let i = 0;
+            let staleAtCall = null;
+            const client = {
+                from: jest.fn((table) => {
+                    tables.push(table);
+                    return {
+                        delete: () => ({
+                            in: async (col, ids) => {
+                                if (staleAtCall === null) staleAtCall = window.getUsableSalesOrderHeader('#1') === null;
+                                calls.push({ col, ids });
+                                const r = results[i++];
+                                if (r instanceof Error) throw r;
+                                return r || { data: null, error: null };
+                            }
+                        }),
+                        upsert: () => { throw new Error('upsert must never be called'); },
+                        insert: () => { throw new Error('insert must never be called'); },
+                        update: () => { throw new Error('update must never be called'); },
+                        select: () => { throw new Error('select must never be called'); }
+                    };
+                })
+            };
+            return { client, tables, calls, staleFirst: () => staleAtCall };
+        };
+
+        loadHeaders([hdrRow('#1'), hdrRow('#2')]);
+        const ok = makeClient([]);
+        await expect(window.invalidateSalesOrderHeaders(ok.client, ['#1'])).resolves.toMatchObject({ ok: true, deleted: 1 });
+        expect(ok.calls).toEqual([{ col: 'order_id', ids: ['#1'] }]);
+        expect(ok.staleFirst()).toBe(true);
+        expect(new Set(ok.tables)).toEqual(new Set(['sales_orders']));
+        expect(window.salesOrderHeadersDB.has('#1')).toBe(false);
+        expect(window.getUsableSalesOrderHeader('#2')).not.toBeNull();
+
+        const many = makeClient([]);
+        const ids = Array.from({ length: 450 }, (_v, i) => `#M${i}`);
+        await expect(window.invalidateSalesOrderHeaders(many.client, ids)).resolves.toMatchObject({ ok: true, deleted: 450 });
+        expect(many.calls.map(c => c.ids.length)).toEqual([200, 200, 50]);
+
+        loadHeaders([hdrRow('#1'), hdrRow('#2')]);
+        const failing = makeClient([{ data: null, error: { message: 'denied' } }]);
+        const res = await window.invalidateSalesOrderHeaders(failing.client, ['#1']);
+        expect(res.ok).toBe(false);
+        expect(window.salesOrderHeadersDB.has('#1')).toBe(true); // kept in the map ...
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull(); // ... but marked stale
+
+        loadHeaders([hdrRow('#1')]);
+        const throwing = makeClient([new Error('network down')]);
+        await expect(window.invalidateSalesOrderHeaders(throwing.client, ['#1'])).resolves.toMatchObject({ ok: false });
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull();
+        await expect(window.invalidateSalesOrderHeaders({ from: () => { throw new Error('x'); } }, ['#1'])).resolves.toMatchObject({ ok: false });
+        await expect(window.invalidateSalesOrderHeaders(null, ['#1'])).resolves.toMatchObject({ ok: false });
+        await expect(window.invalidateSalesOrderHeaders(ok.client, [])).resolves.toMatchObject({ ok: true, deleted: 0 });
+    });
+
+    test('14. diffLedgerOrderIds: added, removed and changed lines; order independent', () => {
+        const a = line({ order_id: '#A', line_item_id: '1', total: 10 });
+        const b = line({ order_id: '#B', line_item_id: '1', total: 20 });
+        const c = line({ order_id: '#C', line_item_id: '1', total: 30 });
+        const d = line({ order_id: '#D', line_item_id: '1', total: 40 });
+        const current = [a, b, c];
+        expect(window.diffLedgerOrderIds(current, current.map(r => ({ ...r })))).toEqual([]);
+        expect(window.diffLedgerOrderIds(current, [c, a, b].map(r => ({ ...r })))).toEqual([]);
+        const fetched = [{ ...a }, { ...b, shipping: 7 }, { ...d }]; // b changed, c removed, d added
+        expect([...window.diffLedgerOrderIds(current, fetched)].sort()).toEqual(['#B', '#C', '#D']);
+        expect([...window.diffLedgerOrderIds([...current].reverse(), [...fetched].reverse())].sort()).toEqual(['#B', '#C', '#D']);
+        // A line that moves to another order flags both orders.
+        expect([...window.diffLedgerOrderIds([a], [{ ...a, order_id: '#Z' }])].sort()).toEqual(['#A', '#Z']);
+        expect(window.diffLedgerOrderIds(null, undefined)).toEqual([]);
+    });
+
+    test('15. the drift check compares the header with the line maxima', () => {
+        const ignoreRows = [line({ order_id: '#I', transaction_type: 'IGNORE', actual_sale_price: 50, shipping: 6.72, taxes: 7.15, total: 55, refunded_amount: 90.37, refunded_tax: 7.15 })];
+        const stdRows = [line({ order_id: '#S', actual_sale_price: 50, shipping: 5, taxes: 2, total: 57 })];
+        const rtRows = [line({ order_id: '#R', actual_sale_price: 50, shipping: 5, taxes: 2, total: 57, refunded_amount: 10, refunded_tax: 0.5 })];
+        const groups = { '#I': ignoreRows, '#S': stdRows, '#R': rtRows, '#N': [line({ order_id: '#N', total: 9 })] };
+        loadHeaders([
+            // The all-IGNORE order: the engine reports 0, the header equals the line maxima -> not drift.
+            hdrRow('#I', { shipping_collected: 6.72, tax_collected: 7.15, refunded_amount: 90.37, refunded_tax: 7.15 }),
+            hdrRow('#S', { shipping_collected: 5.01, tax_collected: 2 }), // 1 cent off -> drift
+            hdrRow('#R', { shipping_collected: 5, tax_collected: 2, refunded_amount: 10, refunded_tax: null }) // NULL vs known -> falls back
+        ]);
+        const rep = window.computeSalesOrderHeaderDrift(groups);
+        expect(rep).toMatchObject({ status: 'ok', orders: 4, withHeader: 3, missing: 1, stale: 0, drift: 1, fallsBack: 1, driftOrderIds: ['#S'] });
+        expect(typeof rep.signature).toBe('string');
+        expect(window.getSalesOrderHeaderDrift()).toEqual(rep);
+        // The same input gives the same signature; a stale mark changes it.
+        expect(window.computeSalesOrderHeaderDrift(groups).signature).toBe(rep.signature);
+        window.markSalesOrderHeaderStale('#S');
+        const rep2 = window.computeSalesOrderHeaderDrift(groups);
+        expect(rep2).toMatchObject({ stale: 1, drift: 0 });
+        expect(rep2.signature).not.toBe(rep.signature);
+        // driftOrderIds is capped at 20.
+        const many = {};
+        const rows = [];
+        for (let i = 0; i < 30; i++) {
+            const id = `#D${String(i).padStart(2, '0')}`;
+            many[id] = [line({ order_id: id, shipping: 1 })];
+            rows.push(hdrRow(id, { shipping_collected: 2 }));
+        }
+        loadHeaders(rows);
+        const rep3 = window.computeSalesOrderHeaderDrift(many);
+        expect(rep3.drift).toBe(30);
+        expect(rep3.driftOrderIds).toHaveLength(20);
+        // A Map of groups is accepted too.
+        expect(window.computeSalesOrderHeaderDrift(new Map(Object.entries(many))).drift).toBe(30);
+    });
+
+    test('16. the four synthetic worlds: only the deliberately disagreeing order moves', () => {
+        const worldFx = { ...FX, ...HDR_FX };
+        const orders = Object.fromEntries(Object.entries(worldFx).map(([k, f]) => [k, f()]));
+        const names = Object.keys(orders);
+        /** Runs every order with the header the world gives it (null = no header) and returns the moved names. */
+        const movedIn = (headerFor) => names.filter(name => {
+            const rows = orders[name];
+            const header = headerFor(name, rows);
+            const out = header === null ? run(rows) : runH(rows, header);
+            return JSON.stringify(centView(out)) !== JSON.stringify(centView(run(rows)));
+        });
+        expect(movedIn(() => null)).toEqual([]); // (a) no headers
+        expect(movedIn((_n, rows) => normHeader(rows))).toEqual([]); // (b) headers derived from lines
+        expect(movedIn((n, rows) => (names.indexOf(n) % 2 === 0 ? normHeader(rows) : null))).toEqual([]); // (c) half
+        // (d) one carrier order (FX-1) gets +5.00 shipping, +1.00 tax, +10.00 refund against its lines.
+        const moved = movedIn((n, rows) => {
+            const h = normHeader(rows);
+            return n === 'FX-1' ? { ...h, shipping: h.shipping + 5, tax: h.tax + 1, refunded: h.refunded + 10 } : h;
+        });
+        expect(moved).toEqual(['FX-1']);
+    });
+
+    test('17. static: no var, no HTML sink, no payout token, no refunded tax key write', () => {
+        const engine = window.runForensicAccounting.toString();
+        expect(engine).not.toMatch(/\bvar\s/);
+        expect(engine).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write/);
+        expect(engine).not.toMatch(/dbActualPayout|actual_payout|exactPayoutTotal/);
+        ['isUsableSalesOrderHeader', 'fetchAllSalesOrderHeaders', 'beginSalesOrderHeaderLoad', 'applySalesOrderHeadersResult',
+            'getUsableSalesOrderHeader', 'markSalesOrderHeaderStale', 'markAllSalesOrderHeadersStale', 'invalidateSalesOrderHeaders',
+            'diffLedgerOrderIds', 'computeSalesOrderHeaderDrift', 'getSalesOrderHeaderDrift', 'refreshSalesLedger'].forEach(name => {
+            expect([name, typeof window[name]]).toEqual([name, 'function']);
+            const src = window[name].toString();
+            expect([name, /\bvar\s/.test(src)]).toEqual([name, false]);
+            expect([name, /innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(src)]).toEqual([name, false]);
+            expect([name, /refunded_tax['"]?\s*:(?!:)/.test(src)]).toEqual([name, false]);
+            expect([name, /\.refunded_tax\s*=(?!=)/.test(src)]).toEqual([name, false]);
+        });
+    });
+});
+
+describe('Phase 3 Batch 2: the ledger refresh reads the order header', () => {
+    const hdrRow = (orderId, over) => ({
+        id: `hdr-${orderId}`, order_id: orderId, shipping_collected: 5, tax_collected: 1, refunded_amount: 0,
+        refunded_tax: null, written_by: 'backfill', updated_at: '2026-12-28T00:00:00Z', ...over
+    });
+    let saved;
+    beforeEach(() => {
+        saved = { ledger: window.fetchAllSalesLedgerRows, headers: window.fetchAllSalesOrderHeaders, salesDB: window.salesDB, at: window.neoLedgerLoadedAt, fp: window.neoLedgerFingerprint };
+        window.applySalesOrderHeadersResult({ data: [], error: null }, window.beginSalesOrderHeaderLoad());
+    });
+    afterEach(() => {
+        window.fetchAllSalesLedgerRows = saved.ledger;
+        window.fetchAllSalesOrderHeaders = saved.headers;
+        window.salesDB = saved.salesDB;
+        window.neoLedgerLoadedAt = saved.at;
+        window.neoLedgerFingerprint = saved.fp;
+    });
+    const seed = (rows) => {
+        window.salesDB = rows;
+        window.neoLedgerLoadedAt = 1;
+        window.neoLedgerFingerprint = window.computeLedgerFingerprint(rows);
+    };
+
+    test('unchanged ledger: headers applied, headersChanged only when they changed', async () => {
+        const rows = [line({ order_id: '#1', total: 10 }), line({ order_id: '#2', total: 20 })];
+        seed(rows);
+        window.fetchAllSalesLedgerRows = jest.fn().mockResolvedValue({ data: rows.map(r => ({ ...r })), error: null });
+        window.fetchAllSalesOrderHeaders = jest.fn().mockResolvedValue({ data: [hdrRow('#1'), hdrRow('#2')], error: null });
+        const res = await window.refreshSalesLedger({});
+        expect(res).toEqual({ ok: true, changed: false, added: 0, removed: 0, headersChanged: true });
+        expect(window.getUsableSalesOrderHeader('#1')).not.toBeNull();
+        const again = await window.refreshSalesLedger({});
+        expect(again).toEqual({ ok: true, changed: false, added: 0, removed: 0 });
+    });
+
+    test('changed ledger: the changed orders are marked stale after the apply; others keep their header', async () => {
+        const rows = [line({ order_id: '#1', total: 10 }), line({ order_id: '#2', total: 20 })];
+        seed(rows);
+        const fetched = [{ ...rows[0] }, { ...rows[1], shipping: 4 }, line({ order_id: '#3', total: 5 })];
+        window.fetchAllSalesLedgerRows = jest.fn().mockResolvedValue({ data: fetched, error: null });
+        window.fetchAllSalesOrderHeaders = jest.fn().mockResolvedValue({ data: [hdrRow('#1'), hdrRow('#2'), hdrRow('#3')], error: null });
+        const res = await window.refreshSalesLedger({});
+        expect(res).toMatchObject({ ok: true, changed: true, added: 1, removed: 0, headersChanged: true });
+        expect(window.getUsableSalesOrderHeader('#1')).not.toBeNull();
+        expect(window.getUsableSalesOrderHeader('#2')).toBeNull();
+        expect(window.getUsableSalesOrderHeader('#3')).toBeNull();
+    });
+
+    test('a header error clears the map (lines used) and never fails the ledger refresh', async () => {
+        const rows = [line({ order_id: '#1', total: 10 })];
+        seed(rows);
+        window.applySalesOrderHeadersResult({ data: [hdrRow('#1')], error: null }, window.beginSalesOrderHeaderLoad());
+        window.fetchAllSalesLedgerRows = jest.fn().mockResolvedValue({ data: rows.map(r => ({ ...r })), error: null });
+        window.fetchAllSalesOrderHeaders = jest.fn().mockRejectedValue(new Error('boom'));
+        const res = await window.refreshSalesLedger({});
+        expect(res).toEqual({ ok: true, changed: false, added: 0, removed: 0, headersChanged: true });
+        expect(window.salesOrderHeadersStatus).toBe('error');
+        expect(window.getUsableSalesOrderHeader('#1')).toBeNull();
+    });
+
+    test('a refused or failed ledger fetch, and a skipped refresh, do no header work', async () => {
+        const rows = [line({ order_id: '#1', total: 10 })];
+        seed(rows);
+        window.applySalesOrderHeadersResult({ data: [hdrRow('#1')], error: null }, window.beginSalesOrderHeaderLoad());
+        window.fetchAllSalesOrderHeaders = jest.fn().mockResolvedValue({ data: [], error: null });
+        window.fetchAllSalesLedgerRows = jest.fn().mockResolvedValue({ data: [], error: null });
+        expect((await window.refreshSalesLedger({})).refused).toBe('empty-fetch');
+        window.fetchAllSalesLedgerRows = jest.fn().mockResolvedValue({ data: null, error: new Error('x') });
+        expect((await window.refreshSalesLedger({})).ok).toBe(false);
+        expect(window.salesOrderHeadersStatus).toBe('ok');
+        expect(window.getUsableSalesOrderHeader('#1')).not.toBeNull();
+        window.neoLedgerLoadedAt = undefined;
+        expect(await window.refreshSalesLedger({})).toEqual({ skipped: 'not-loaded' });
+        expect(window.salesOrderHeadersStatus).toBe('ok');
+    });
+});
