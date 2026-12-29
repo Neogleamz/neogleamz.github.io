@@ -7,7 +7,7 @@
          GitHub Pages has no custom header support, so CSP violation reporting
          is not available without migrating to a host with header control. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:4000 https://qefmeivpjyaukbwadgaz.supabase.co https://*.supabase.co wss://*.supabase.co https://corsproxy.io; img-src 'self' data: https: blob:; child-src 'self' blob:; frame-src 'self' blob: https:; worker-src 'self' blob:; media-src 'self' https://assets.mixkit.co; object-src 'none'; base-uri 'self'; form-action 'self';">
-    <script src="assets/js/system-version.js?v=v.2026.12.28.0349"></script>
+    <script src="assets/js/system-version.js?v=v.2026.12.28.2027"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Neogleamz Command Center</title>
     <link rel="icon" type="image/png" href="https://neogleamz.com/cdn/shop/files/zlogomark.png?v=1748841111">
@@ -19,9 +19,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js" integrity="sha384-rneZSW/1QE+3/U5/u+/7eRNi/tRc+SzS+yXy36fltr1tDN9EHaVo1Bwz2Z8o8DA4" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
-    <script src="assets/js/system-event-delegator.js?v=v.2026.12.28.0349"></script>
+    <script src="assets/js/system-event-delegator.js?v=v.2026.12.28.2027"></script>
 
-    <script src="assets/js/system-theme-boot.js?v=v.2026.12.28.0349"></script>
+    <script src="assets/js/system-theme-boot.js?v=v.2026.12.28.2027"></script>
 
     <style>
         :root {
@@ -3806,6 +3806,7 @@
             #profitForensiczModal .pf-ptable thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-panel); color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
             #profitForensiczModal .pf-ptable .pf-num { text-align: right; font-family: var(--pf-font-data); font-variant-numeric: tabular-nums; }
             #profitForensiczModal .pf-ptable tbody th { padding: 2px 4px; min-width: 160px; white-space: normal; }
+            #profitForensiczModal .pf-ptable tbody th[data-pf-tax-state] { padding: 6px 10px; }
             #profitForensiczModal .pf-pbtn { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 48px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-heading); text-align: left; font-size: 13px; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
             #profitForensiczModal .pf-pbtn:hover { background: var(--pf-row-hover); }
             #profitForensiczModal .pf-pbtn[aria-pressed="true"] { border-color: var(--pf-accent); background: var(--pf-row-active); color: var(--pf-accent-ink); }
@@ -4058,7 +4059,7 @@
                                 <li><code>units</code>: whole numbers, for example <code>units:&gt;=2</code> or <code>units:1..3</code>.</li>
                                 <li><code>type</code>: an order type, for example <code>type:gift</code>, <code>type:exchange</code>, <code>type:refunded-restocked</code>, <code>type:other</code>. It finds orders with that type on any line; the Type group uses each order&rsquo;s main line, so the two can differ.</li>
                                 <li><code>ch</code> or <code>channel</code>: <code>web</code> (or <code>shopify</code>), <code>ebay</code>, <code>etsy</code>, <code>tiktok</code>, <code>manual</code>, <code>draft</code>, <code>other</code>.</li>
-                                <li><code>state</code>: ship-to US state by 2-letter code or name with hyphens, for example <code>state:tx</code>, <code>state:new-york</code>, or <code>state:other</code> (outside the US or unknown).</li>
+                                <li><code>state</code>: ship-to US state by 2-letter code or name with hyphens, for example <code>state:tx</code>, <code>state:new-york</code>, or <code>state:unknown</code> (not a US state, or not recorded; <code>state:other</code> also works).</li>
                                 <li><code>flag</code>: a Red Flag key: <code>lost</code>, <code>noreconcile</code>, <code>unknowntype</code>, <code>nolabel</code>, <code>drift</code>, <code>taxcostonly</code>, <code>cogsfallback</code>, <code>feesest</code>.</li>
                                 <li><code>month</code>: <code>month:2026-06</code> or <code>month:2026-01..2026-03</code>. <code>quarter</code> or <code>q</code>: <code>q:2026q2</code>. <code>date</code>: <code>date:2026-03-31</code>, <code>date:&gt;=2026-03-01</code> or <code>date:2026-01-01..2026-03-31</code>. Undated orders never match.</li>
                                 <li><code>sku</code>, <code>recipe</code>, <code>order</code>: text contained in that field, 1 to 40 characters.</li>
@@ -4143,6 +4144,9 @@
                             <h3 class="pf-panel-title">GROUP BY</h3>
                             <p class="pf-panel-sub">Split the current scope into groups to see where money is made or lost. Click a group to scope the whole dialog to it; click it again to go back.</p>
                         </div>
+                        <div class="pf-actions">
+                            <button id="pfTaxOpenBtn" type="button" class="btn-blue" data-pf-ref="tax-open" data-click="click_pfTaxOpen" aria-expanded="false" aria-controls="pfTaxPanel">Tax by state</button>
+                        </div>
                     </div>
                     <div class="pf-groups" role="group" aria-label="Group by">
                         <button type="button" data-click="click_pfGroup" data-pf-group="none" aria-pressed="true">No grouping</button>
@@ -4188,6 +4192,46 @@
                             </tfoot>
                         </table>
                     </div>
+                </section>
+
+                <section id="pfTaxPanel" class="pf-panel pf-tax" data-pf-ref="tax-panel" aria-labelledby="pfTaxTitle" hidden>
+                    <div class="pf-panel-head">
+                        <div>
+                            <h3 id="pfTaxTitle" class="pf-panel-title" tabindex="-1">TAX BY STATE</h3>
+                            <p class="pf-panel-sub">Sales tax collected for each ship-to state in the current scope. It is passed through to the state and never counts as revenue. Unknown means the order&rsquo;s state is not a US state or was not recorded.</p>
+                        </div>
+                        <div class="pf-actions">
+                            <button id="pfTaxCloseBtn" type="button" class="btn-red" data-click="click_pfTaxClose">Close</button>
+                        </div>
+                    </div>
+                    <p class="pf-pmsg" role="status" data-pf-ref="tax-msg"></p>
+                    <div class="pf-actions" data-pf-ref="tax-retry-wrap" hidden>
+                        <button type="button" class="btn-blue" data-pf-ref="tax-retry" data-click="click_pfRetry">Try again</button>
+                    </div>
+                    <div class="pf-pwrap" data-pf-ref="tax-wrap" hidden>
+                        <table class="pf-ptable" data-pf-ref="tax-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">State</th>
+                                    <th scope="col" class="pf-num">Orders</th>
+                                    <th scope="col" class="pf-num">Tax charged</th>
+                                    <th scope="col" class="pf-num">Tax refunded</th>
+                                    <th scope="col" class="pf-num">Net tax (pass-through)</th>
+                                </tr>
+                            </thead>
+                            <tbody data-pf-ref="tax-rows"></tbody>
+                            <tfoot>
+                                <tr>
+                                    <th scope="row">All states</th>
+                                    <td class="pf-num" data-pf-ttotal="orders"></td>
+                                    <td class="pf-num" data-pf-ttotal="charged"></td>
+                                    <td class="pf-num" data-pf-ttotal="refunded"></td>
+                                    <td class="pf-num" data-pf-ttotal="net"></td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                    <p class="pf-pmsg" data-pf-ref="tax-note">Net tax equals the Sales tax (pass-through) figure for the same scope. PENNY BRIDGE, ORDER LEDGER and GROUP BY show that figure with a minus sign because it is deducted from revenue.</p>
                 </section>
 
                 <section class="pf-panel pf-ledger" aria-label="Order Ledger">
@@ -4775,7 +4819,7 @@
     </div>
 
     </body>
-<script src="assets/js/system-app-core.js?v=v.2026.12.28.0349"></script>
+<script src="assets/js/system-app-core.js?v=v.2026.12.28.2027"></script>
     </div>
 </div>
 
@@ -4806,23 +4850,23 @@
         </div>
     </div>
 </div>
-<script src="assets/js/neogleamz-engine.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/pairing-engine.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/kpi-reports-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/system-realtime-sync.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/system-tools-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/bom-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/inventory-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/packerz-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/production-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/sales-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/analytics-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/ceo-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/task-engine.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/print-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/scraper-module.js?v=v.2026.12.28.0349"></script>
-<script src="assets/js/socialz-module.js?v=v.2026.12.28.0349"></script>
+<script src="assets/js/neogleamz-engine.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/pairing-engine.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/kpi-reports-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/profit-forensicz-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/system-realtime-sync.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/system-tools-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/bom-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/inventory-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/packerz-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/production-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/sales-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/analytics-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/ceo-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/task-engine.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/print-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/scraper-module.js?v=v.2026.12.28.2027"></script>
+<script src="assets/js/socialz-module.js?v=v.2026.12.28.2027"></script>
 
 <!-- TIPZ BOARD MODAL -->
 <div id="tipzModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:10000; align-items:center; justify-content:center;">
@@ -5391,7 +5435,7 @@
     </div>
 </div>
 
-<script src="assets/js/tipz-module.js?v=v.2026.12.28.0349"></script>
+<script src="assets/js/tipz-module.js?v=v.2026.12.28.2027"></script>
     <!-- JsBarcode (MIT) — Code128 + other formats, client-side only -->
     <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js" integrity="sha384-Kk5SjBOKprEnGfyBWfD2zROFd1Cu8kwOXxG2GIhYPcoDL2rBJS9P8Ud1ZMy4412a" crossorigin="anonymous"></script>
     <!-- QRCode.js (MIT) — Canvas-based QR generation, client-side only -->
@@ -5403,9 +5447,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bwip-js/3.4.1/bwip-js-min.js" integrity="sha384-jr32hDP/XSI4JoIOOXRJC0ZAmy7CSfupA+IfOKNZCfZYGBH+TdgyfEgtOV0pFewk" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/jspdf@4.2.1/dist/jspdf.umd.min.js" integrity="sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3" crossorigin="anonymous"></script>
     <!-- Fulfillz Subsystems -->
-    <script src="assets/js/barcodz-module.js?v=v.2026.12.28.0349"></script>
-    <script src="assets/js/label-designer.js?v=v.2026.12.28.0349"></script>
-    <script src="assets/js/labelz-module.js?v=v.2026.12.28.0349"></script>
+    <script src="assets/js/barcodz-module.js?v=v.2026.12.28.2027"></script>
+    <script src="assets/js/label-designer.js?v=v.2026.12.28.2027"></script>
+    <script src="assets/js/labelz-module.js?v=v.2026.12.28.2027"></script>
     <!-- Webhooks Manager Modal (Fullscreen Responsive + Standardized Table via applyTableInteractivity) -->
     <div id="webhooksModal" class="modal-overlay" style="display:none; position:fixed; inset:0; width:100vw; height:100dvh; background:var(--bg-main); z-index:10010; justify-content:center; align-items:stretch; overflow:hidden;">
         <div style="width:100%; height:100%; max-width:none; max-height:none; display:flex; flex-direction:column; background:var(--bg-container); padding:clamp(10px, 1.8vw, 20px); box-sizing:border-box; border-radius:0; border:none; gap:clamp(8px, 1.2vh, 12px); overflow:hidden;">
@@ -5945,7 +5989,7 @@
     </div>
 
     <!-- Universal Horizontal Scroll Indicators -->
-    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.28.0349"></script>
+    <script src="assets/js/system-nav-scroll.js?v=v.2026.12.28.2027"></script>
     <!-- Snapshot Manager Modal -->
     <div id="snapshotManagerModal" style="display:none; position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(0,0,0,0.95); z-index:10006; justify-content:center; align-items:center; backdrop-filter: blur(12px);">
         <div style="background:var(--bg-panel); border-radius:0; width:100%; height:100%; display:flex; flex-direction:column; box-shadow:0 0 100px rgba(0,0,0,0.8); overflow:hidden;">
@@ -6052,7 +6096,7 @@
         </div>
     </div>
 
-<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.28.0349"></script>
+<script src="assets/js/editz-dispatch-module.js?v=v.2026.12.28.2027"></script>
 
 <!-- Asynchronous Mobile Remote Shutter Overlay & Hidden Native Input -->
 <style>

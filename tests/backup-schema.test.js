@@ -251,3 +251,85 @@ describe('executeExport Guardrail', () => {
         expect(msgEl.textContent).toBe('Backup downloaded.');
     });
 });
+
+describe('restore drops database-computed (generated) columns before the upsert', () => {
+    let upsert;
+    const stage = async (sheetName, rows) => {
+        window.XLSX = { read: jest.fn(() => ({ SheetNames: [sheetName], Sheets: { [sheetName]: {} } })), utils: { sheet_to_json: jest.fn(() => rows.map(r => ({ ...r }))) } };
+        window.openSandboxModal = jest.fn((d, n, a, t, b, ctx) => { window.__ctx = ctx; });
+        const input = document.getElementById('importBackupFile');
+        Object.defineProperty(input, 'files', { value: [new File([new Uint8Array([1])], 'b.xlsx')], configurable: true });
+        window.handleFileSelect(input, false);
+        await new Promise(r => setTimeout(r, 50));
+        document.querySelectorAll('.restore-chk').forEach(c => { c.checked = true; });
+        await window.executeRestore();
+        await window.__ctx.customCommitFn();
+    };
+
+    beforeEach(() => {
+        document.body.innerHTML = '<input id="importBackupFile"><input id="importBackupFileTest"><div id="restorePreview" style="display:none"></div><div id="restoreCheckboxes"></div><div id="backupProgressTerminal"></div>';
+        window.alert = jest.fn();
+        window.sysLog = jest.fn();
+        window.setMasterStatus = jest.fn();
+        window.setSysProgress = jest.fn();
+        window.setModuleStatus = jest.fn();
+        window.importTrace = jest.fn();
+        window.safeHTML = (h) => h;
+        upsert = jest.fn().mockResolvedValue({ error: null });
+        window.supabaseClient = { from: jest.fn(() => ({ upsert })) };
+        eval(fs.readFileSync(MODULE_PATH, 'utf-8'));
+    });
+
+    test('a Sales_Orders sheet that carries ship_state is upserted without that key; every other key is unchanged', async () => {
+        const rows = [
+            { order_id: 'o1', ship_province: 'Texas', ship_country: 'United States', ship_state: 'TX', written_by: 'backfill' },
+            { order_id: 'o2', ship_province: null, ship_country: null, ship_state: null, written_by: 'webhook' }
+        ];
+        await stage('Sales_Orders', rows);
+        expect(window.supabaseClient.from).toHaveBeenCalledWith('sales_orders');
+        expect(upsert).toHaveBeenCalledTimes(1);
+        const [payload, opts] = upsert.mock.calls[0];
+        expect(payload).toHaveLength(2);
+        payload.forEach(r => expect(Object.prototype.hasOwnProperty.call(r, 'ship_state')).toBe(false));
+        expect(payload[0]).toEqual({ order_id: 'o1', ship_province: 'Texas', ship_country: 'United States', written_by: 'backfill' });
+        expect(payload[1]).toEqual({ order_id: 'o2', ship_province: null, ship_country: null, written_by: 'webhook' });
+        expect(opts).toEqual({ onConflict: 'order_id' });
+    });
+
+    test('an old backup (no ship_state column) is passed through unchanged', async () => {
+        const rows = [{ order_id: 'o1', ship_province: 'Ohio', ship_country: 'United States', written_by: 'backfill' }];
+        await stage('Sales_Orders', rows);
+        expect(upsert.mock.calls[0][0]).toEqual(rows);
+        expect(upsert.mock.calls[0][1]).toEqual({ onConflict: 'order_id' });
+    });
+
+    test('another sheet is untouched even if it has a column of the same name', async () => {
+        const rows = [{ id: 'a', suggestion: 'x', ship_state: 'keep-me' }];
+        await stage('Tipz', rows);
+        expect(upsert.mock.calls[0][0]).toEqual(rows);
+    });
+
+    test('the staged data is never mutated by the strip', async () => {
+        const rows = [{ order_id: 'o1', ship_state: 'TX' }];
+        await stage('Sales_Orders', rows);
+        const staged = window.openSandboxModal.mock.calls[0][0].Sales_Orders;
+        expect(staged[0].ship_state).toBe('TX');
+        expect(upsert.mock.calls[0][0][0]).toEqual({ order_id: 'o1' });
+    });
+});
+
+describe('backup source pins for generated columns', () => {
+    const src = fs.readFileSync(MODULE_PATH, 'utf-8');
+    const appBlock = src.slice(src.indexOf('const APP_TABLES = ['), src.indexOf('const IGNORED_TABLES'));
+
+    test('the sales_orders entry lists ship_state as a generated column, after conflictKey', () => {
+        expect(appBlock).toMatch(/tableName:\s*'sales_orders',\s*sheetName:\s*'Sales_Orders',\s*conflictKey:\s*'order_id',\s*generatedColumns:\s*\['ship_state'\]/);
+    });
+
+    test('the export still selects every column and sales_orders is still not on the skip list', () => {
+        expect(src).toMatch(/async function addSheet\(tableName, sheetName\) \{\s*const \{ data, error \} = await supabaseClient\.from\(tableName\)\.select\('\*'\);/);
+        const ignoredStart = src.indexOf('const IGNORED_TABLES = [');
+        const ignoredBlock = src.slice(ignoredStart, src.indexOf('];', ignoredStart));
+        expect(ignoredBlock).not.toContain("'sales_orders'");
+    });
+});

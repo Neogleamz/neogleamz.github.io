@@ -1481,7 +1481,8 @@ const APP_TABLES = [
     { tableName: 'raw_parcel_items', sheetName: 'Raw_Parcel_Items', conflictKey: 'parcel_no, di_item_id' },
     { tableName: 'raw_parcel_summary', sheetName: 'Raw_Parcel_Summary', conflictKey: 'parcel_no' },
     { tableName: 'sales_ledger', sheetName: 'Sales_Ledger', conflictKey: 'id' },
-    { tableName: 'sales_orders', sheetName: 'Sales_Orders', conflictKey: 'order_id' },
+    // generatedColumns: columns the database computes by itself; a restore must not send them.
+    { tableName: 'sales_orders', sheetName: 'Sales_Orders', conflictKey: 'order_id', generatedColumns: ['ship_state'] },
     { tableName: 'socialz_audience', sheetName: 'Socialz_Users', conflictKey: 'name' },
     { tableName: 'sop_archives', sheetName: 'SOP_Archives', conflictKey: 'id' },
     { tableName: 'storefront_aliases', sheetName: 'Storefront_Aliases', conflictKey: 'storefront_sku' },
@@ -1906,6 +1907,11 @@ async function commitLiveRestore(dataDict) {
             else if (sheetName === 'SOPs') { parsedData = rawData.map(r => ({ ...r, steps: JSON.parse(r.steps || '[]') })); }
             else if (sheetName === 'Pack_Ship_SOPs') { parsedData = rawData.map(r => ({ ...r, instruction_json: typeof r.instruction_json === 'string' && r.instruction_json.startsWith('{') ? JSON.parse(r.instruction_json) : r.instruction_json })); }
             else if (sheetName === 'SOP_Archives') { parsedData = rawData.map(r => ({ ...r, telemetry_json: typeof r.telemetry_json === 'string' && r.telemetry_json.startsWith('[') ? JSON.parse(r.telemetry_json) : r.telemetry_json })); }
+            
+            if (appTbl && Array.isArray(appTbl.generatedColumns) && appTbl.generatedColumns.length > 0) {
+                const skipCols = new Set(appTbl.generatedColumns); // never mutate the staged rows: copy, then drop the database-computed keys
+                parsedData = parsedData.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !skipCols.has(k))));
+            }
             
             if (tableName) {
                 importTrace(`▶ Upserting ${parsedData.length} records into [${tableName}]... (${iterIdx}/${ttlChecks})`, false, termId);

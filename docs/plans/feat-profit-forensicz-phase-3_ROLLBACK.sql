@@ -89,8 +89,17 @@ NOTIFY pgrst, 'reload schema';
 
 -- ---------------------------------------------------------------------------------------------
 -- Section B (Level 2): Batch 3 only. Uncomment to use; run BEFORE section A when both are wanted.
--- Reverses supabase/migrations/<Batch 3 timestamp>_sales_orders_ship_state.sql (not written yet;
--- the names below are the planned ones and are re-checked when Batch 3 is planned).
+-- Reverses supabase/migrations/20261228180000_sales_orders_ship_state.sql (the stored ship-to state
+-- column on sales_orders and the routine us_state_code). The column is dropped before the routine
+-- (the column depends on it); dropping the column also drops its format check.
+-- ORDER: revert the Batch 3 screen code (the PF client) first, then run this section. The money
+-- numbers never read the column, so even the other order only makes the state views say "not loaded".
+-- BACKUPS: an XLSX backup exported while ship_state existed has a ship_state column on its Sales_Orders
+-- sheet. After this section runs, delete that column from the sheet (or untick Sales_Orders) before
+-- restoring; otherwise the restore stops at Sales_Orders and later sheets are not written. Simpler:
+-- keep the restore strip (generatedColumns on the sales_orders backup entry) when reverting the client;
+-- dropping a missing key does nothing, so every backup still restores.
+-- Plan: docs/plans/feat-profit-forensicz-phase-3-pass3.md (Database Changes).
 -- ---------------------------------------------------------------------------------------------
 -- BEGIN;
 -- ALTER TABLE public.sales_orders DROP COLUMN IF EXISTS ship_state;

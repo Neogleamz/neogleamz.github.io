@@ -60,6 +60,21 @@ beforeAll(() => {
     window.Element.prototype.scrollIntoView = function () {};
 });
 
+// Phase 3 Batch 3 (plan docs/plans/feat-profit-forensicz-phase-3-pass3.md): the engine's ship-to state store is shared by
+// the whole file, so every test starts from 'unloaded' (test-only reset seam) with the state-only read stubbed, so no
+// test reaches a mock database client by accident. States are seeded only through the engine's own
+// applySalesOrderShipStatesResult (seedShipStates).
+let realShipStateRead = null;
+beforeEach(() => {
+    if (realShipStateRead === null) realShipStateRead = window.refreshSalesOrderShipStates;
+    window.__resetSalesOrderShipStatesForTest();
+    window.refreshSalesOrderShipStates = jest.fn(async () => ({ ok: true, skipped: 'covered' }));
+});
+/** Seeds the ship-to state store (status 'ok') with [orderId, code] pairs through the real engine apply. */
+function seedShipStates(pairs) {
+    return window.applySalesOrderShipStatesResult({ data: pairs.map((p) => ({ order_id: p[0], ship_state: p[1] })), error: null });
+}
+
 // ---------- fixtures (same inputs as tests/forensic-engine.test.js; expectations are asserted against the journal) ----------
 let idSeq = 0;
 function line(over) {
@@ -615,23 +630,36 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         expect(PF_BLOCK).not.toMatch(/\son(click|change|input|keydown|keyup|load|error)\s*=/i);
         expect(PF_BLOCK).not.toMatch(/javascript:/i);
         const templates = PF_BLOCK.match(/<template[\s\S]*?<\/template>/g) || [];
-        expect(templates).toHaveLength(4); // ledger row, X-Ray line, X-Ray entry, pivot row (Phase 2)
-        // Phase 2 adds no Close button: the dialog Close and Close X-Ray stay the only red buttons.
-        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(2);
+        expect(templates).toHaveLength(4); // ledger row, X-Ray line, X-Ray entry, pivot row (Phase 2); the tax table is built with el()
+        // Phase 3 Batch 3 adds the TAX BY STATE Close: dialog Close, Close X-Ray and that Close are the only red buttons.
+        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(3);
         templates.forEach((t) => {
             const inner = t.replace(/^<template[^>]*>/, '');
             expect(inner).not.toMatch(/\sid\s*=/);
         });
-        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pfClose(Xray)?"[^>]*>[^<]*<\/button>/g) || [];
-        expect(closeButtons).toHaveLength(2);
+        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pf(?:Tax)?Close(?:Xray)?"[^>]*>[^<]*<\/button>/g) || [];
+        expect(closeButtons).toHaveLength(3);
         closeButtons.forEach((b) => { expect(b).toMatch(/>Close( X-Ray)?<\/button>/); expect(b).toMatch(/btn-red/); });
         expect(PF_BLOCK).not.toMatch(/[✕×]|&times;/);
+        // TAX BY STATE: every button sits in a .pf-actions wrapper (48 px rule, never stretched across the card).
+        ['pfTaxOpenBtn', 'pfTaxCloseBtn'].forEach((id) => expect(document.getElementById(id).parentElement.classList.contains('pf-actions')).toBe(true));
+        const retry = document.querySelector('[data-pf-ref="tax-retry"]');
+        expect(retry.parentElement.classList.contains('pf-actions')).toBe(true);
+        expect(retry.parentElement.getAttribute('data-pf-ref')).toBe('tax-retry-wrap');
+        expect(retry.getAttribute('data-click')).toBe('click_pfRetry');
+        ['pfTaxPanel', 'pfTaxTitle', 'pfTaxOpenBtn', 'pfTaxCloseBtn'].forEach((id) => expect(PF_BLOCK.match(new RegExp(`id="${id}"`, 'g'))).toHaveLength(1));
+        expect(document.getElementById('pfTaxTitle').getAttribute('tabindex')).toBe('-1');
+        // The row-header rule is ID-prefixed (the pivot rule has an ID and would win) and the attribute value is fixed.
+        expect(INDEX_HTML).toMatch(/#profitForensiczModal \.pf-ptable tbody th\[data-pf-tax-state\] \{[^}]+\}/);
+        expect(MODULE_SRC).toContain("setAttribute('data-pf-tax-state', 'true')");
+        expect(MODULE_SRC).not.toMatch(/setAttribute\('data-pf-tax-state', (?!'true')/);
     });
     test('every data-click / data-input token in the PF markup and module has a delegator case and a window handler', () => {
         const tokens = new Set([...(PF_BLOCK.match(/data-(?:click|input)="([a-zA-Z_]+)"/g) || []).map((m) => m.split('"')[1])]);
         (MODULE_SRC.match(/'(click_pf[A-Za-z]+)'/g) || []).forEach((m) => tokens.add(m.replace(/'/g, '')));
-        expect(tokens.size).toBeGreaterThanOrEqual(22);
+        expect(tokens.size).toBeGreaterThanOrEqual(24);
         ['click_pfRangeApply', 'click_pfGroup', 'click_pfGroupRow'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 2
+        ['click_pfTaxOpen', 'click_pfTaxClose'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 3 Batch 3
         expect(tokens.has('click_pfSaveLabelCost')).toBe(true); // B4e Label cost box
         expect(tokens.has('click_pfMarkNoLabel')).toBe(true);
         tokens.forEach((t) => {
@@ -639,8 +667,16 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
             expect(typeof window[t]).toBe('function');
         });
         const cases = (DELEGATOR_SRC.match(/case '(?:click|input)_pf[A-Za-z]+':/g) || []);
-        expect(cases).toHaveLength(23); // 22 click + 1 input
-        expect(new Set(cases).size).toBe(23);
+        expect(cases).toHaveLength(25); // 24 click + 1 input
+        expect(new Set(cases).size).toBe(25);
+    });
+    test('Phase 3 Batch 3: the TAX BY STATE code builds nodes only (no innerHTML or other HTML sink)', () => {
+        ['renderTaxPanel', 'taxByState', 'taxPanelView', 'paintTaxUnavailable'].forEach((name) => {
+            const src = moduleFnSrc(name);
+            expect(src.length).toBeGreaterThan(0);
+            expect(src).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|safeHTML/);
+        });
+        expect(moduleFnSrc('renderTaxPanel')).toMatch(/textContent/);
     });
 });
 
@@ -2112,44 +2148,44 @@ describe('Phase 2 B2.1: four new Red Flagz and journal fields', () => {
         expect(giftNoTax.flags).not.toContain('taxcostonly');
     });
 
-    test('state table: codes, names, case, D.C., washington-dc, hostile text, country guard (production stores "United States")', () => {
-        const k = (province, country) => PF.stateKeyOf({ shipping_province: province, shipping_country: country });
-        expect(k('TX', 'United States')).toBe('TX');
-        expect(k('Texas', 'United States')).toBe('TX');
-        expect(k('tExAs', 'UNITED STATES')).toBe('TX');
-        expect(k('New York', 'United States')).toBe('NY');
-        expect(k('  new   york ', 'united states')).toBe('NY');
-        expect(k('D.C.', 'United States')).toBe('DC');
-        expect(k('Washington DC', 'United States')).toBe('DC');
-        expect(k('District of Columbia', 'US')).toBe('DC');
-        expect(k('Puerto Rico', 'USA')).toBe('PR');
-        expect(k('TX', 'U.S.A.')).toBe('TX');
-        expect(k('TX', 'United States of America')).toBe('TX');
-        expect(k('WA', 'Australia')).toBe('other'); // never Western Australia -> Washington
-        expect(k('TX', null)).toBe('other');         // NULL country (9 production orders) -> Other / unknown
-        expect(k('TX', '')).toBe('other');
-        expect(k('Texass', 'United States')).toBe('other');
-        expect(k('<img src=x onerror=alert(1)>', 'United States')).toBe('other');
-        expect(k('__proto__', 'United States')).toBe('other');
-        expect(k('constructor', 'United States')).toBe('other');
-        expect(k(null, 'United States')).toBe('other');
-        expect(PF.stateKeyOf(null)).toBe('other');
+    test('typed state text parser (PF.stateCodeFromText): codes, names, case, spacing, D.C., Washington is WA, aliases; misses are null', () => {
+        const c = PF.stateCodeFromText;
+        expect(c('TX')).toBe('TX');
+        expect(c('Texas')).toBe('TX');
+        expect(c('tExAs')).toBe('TX');
+        expect(c('  new   york ')).toBe('NY');
+        expect(c('D.C.')).toBe('DC');
+        expect(c('Washington DC')).toBe('DC');
+        expect(c('District of Columbia')).toBe('DC');
+        expect(c('Puerto Rico')).toBe('PR');
+        expect(c('Washington')).toBe('WA'); // never DC
+        expect(c('virgin-islands')).toBe('VI');
+        expect(c('U.S. Virgin Islands')).toBe('VI');
+        ['Texass', '__proto__', 'constructor', '<img src=x onerror=alert(1)>', '', null, undefined].forEach((v) => expect(c(v)).toBeNull());
+        expect(c.length).toBe(1); // no country argument: the database owns the country rule
+        expect(PF.stateKeyOf).toBeUndefined(); // the row-based guess is gone
+        expect(({}).polluted).toBeUndefined();
     });
 
-    test('order stateKey reads the carrier row first, else the first row with a province; raw province never stored', () => {
-        const blankCarrier = J([
-            line({ order_id: '#SB', line_item_id: '1', actual_sale_price: 50, shipping: 5, total: 55, shipping_province: '', shipping_country: 'United States' }),
-            line({ order_id: '#SB', line_item_id: '2', actual_sale_price: 10, total: 0, shipping_province: 'Texas', shipping_country: 'United States' })
-        ]).orders[0];
-        expect(blankCarrier.stateKey).toBe('TX');
-        const both = J([
-            line({ order_id: '#ST', line_item_id: '1', actual_sale_price: 50, shipping: 5, total: 55, shipping_province: 'Ohio', shipping_country: 'United States' }),
-            line({ order_id: '#ST', line_item_id: '2', actual_sale_price: 10, total: 0, shipping_province: 'Ohio', shipping_country: 'United States' })
-        ]).orders[0];
-        expect(both.stateKey).toBe('OH');
+    test('order stateKey comes only from the stored ship-to state; province text on the rows is never read or stored', () => {
+        const one = (id, prov) => line({ order_id: id, line_item_id: '1', actual_sale_price: 50, shipping: 5, total: 55, shipping_province: prov, shipping_country: 'United States' });
+        const rows = () => [one('#S1', 'Ohio'), one('#S2', 'Texas'), one('#S3', 'Texas'), one('#S4', 'Texas'), one('#S5', 'Texas')];
+        seedShipStates([['#S1', 'TX'], ['#S3', 'ZZ'], ['#S4', 'tx'], ['#S5', '<img src=x onerror=alert(1)>']]);
+        const j = J(rows());
+        expect(orderOf(j, '#S1').stateKey).toBe('TX');      // whatever the rows say
+        expect(orderOf(j, '#S2').stateKey).toBe('unknown'); // a province but no stored state
+        ['#S3', '#S4', '#S5'].forEach((id) => expect(orderOf(j, id).stateKey).toBe('unknown')); // not an allowlisted code
+        // A store that is not 'ok' gives Unknown for every order.
+        window.__resetSalesOrderShipStatesForTest();
+        expect(J(rows()).orders.every((o) => o.stateKey === 'unknown')).toBe(true);
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        expect(window.salesOrderShipStateStatus).toBe('error');
+        expect(J(rows()).orders.every((o) => o.stateKey === 'unknown')).toBe(true);
+        // Raw province text never reaches the journal.
+        seedShipStates([['#H', 'OH']]);
         const marker = 'ZZPROVINCEMARKERZZ';
         const hostile = J([line({ order_id: '#H', actual_sale_price: 10, total: 10, shipping_province: marker, shipping_country: 'United States' })]);
-        expect(hostile.orders[0].stateKey).toBe('other');
+        expect(hostile.orders[0].stateKey).toBe('OH');
         expect(JSON.stringify(hostile.orders)).not.toContain(marker);
         expect(hostile.orders[0].searchBlob).not.toContain('zzprovince');
     });
@@ -2191,7 +2227,12 @@ describe('Phase 2 B2.1: four new Red Flagz and journal fields', () => {
 
 describe('Phase 2 B2.1: search filter parser and matcher', () => {
     let j;
-    beforeAll(() => { j = J(rawRows(GLOBAL_IDS.concat(['FX-RES']))); });
+    beforeAll(() => {
+        // Phase 3 Batch 3: an 'ok' ship-to state store with no entries, so every fixture order is Unknown.
+        window.__resetSalesOrderShipStatesForTest();
+        seedShipStates([]);
+        j = J(rawRows(GLOBAL_IDS.concat(['FX-RES'])));
+    });
     const P = (q) => PF.parseQuery(PF.normalizeQuery(q));
     const ids = (q) => PF.filterPre(j.orders, 'all', PF.normalizeQuery(q), P2_NOW).map((i) => j.orders[i].orderId).sort();
     const where = (fn) => j.orders.filter(fn).map((o) => o.orderId).sort();
@@ -2200,7 +2241,7 @@ describe('Phase 2 B2.1: search filter parser and matcher', () => {
         ['net:<0', 'money'], ['net:>=10.5', 'money'], ['net:-5..5', 'money'], ['gross:20..100', 'money'], ['charges:>0', 'money'], ['residual:=0', 'money'],
         ['fees:>5', 'money'], ['postage:<=7', 'money'], ['cogs:>=20', 'money'], ['refunds:>0', 'money'], ['tax:>0', 'money'],
         ['units:>=2', 'units'], ['units:1..3', 'units'], ['type:gift', 'type'], ['type:refunded-restocked', 'type'], ['type:other', 'type'],
-        ['ch:ebay', 'ch'], ['channel:ebay', 'ch'], ['ch:shopify', 'ch'], ['state:tx', 'state'], ['state:texas', 'state'], ['state:new-york', 'state'], ['state:other', 'state'],
+        ['ch:ebay', 'ch'], ['channel:ebay', 'ch'], ['ch:shopify', 'ch'], ['state:tx', 'state'], ['state:texas', 'state'], ['state:new-york', 'state'], ['state:other', 'state'], ['state:unknown', 'state'],
         ['flag:drift', 'flag'], ['month:2026-03', 'month'], ['month:2026-01..2026-02', 'month'], ['quarter:2026q1', 'date'], ['q:2026-q1', 'date'],
         ['date:2026-03-15', 'date'], ['date:>=2026-03-01', 'date'], ['date:2026-01-01..2026-02-28', 'date'], ['date:2028-02-29', 'date'],
         ['sku:sku-a', 'text'], ['recipe:c', 'text'], ['order:#fx-1', 'text']
@@ -2257,8 +2298,21 @@ describe('Phase 2 B2.1: search filter parser and matcher', () => {
         expect(ids('flag:nolabel')).toEqual(where((o) => o.flags.includes('nolabel')));
         expect(ids('recipe:c')).toEqual(where((o) => o.lines.some((l) => l.recipe.toLowerCase().includes('c'))));
         expect(ids('order:fx-1')).toEqual(where((o) => o.orderId.toLowerCase().includes('fx-1')));
-        expect(ids('state:other')).toHaveLength(11); // fixtures carry no ship-to state
+        // Built with an 'ok' store that has no entries: every order is Unknown (state:other is the old alias).
+        expect(ids('state:unknown')).toHaveLength(11);
+        expect(ids('state:other')).toEqual(ids('state:unknown'));
         expect(ids('state:tx')).toEqual([]);
+    });
+
+    test('state:other and state:unknown are one clause for orders with no stored state; state:zz is still bad_state', () => {
+        expect(P('state:other').clauses).toEqual([{ kind: 'state', value: 'unknown' }]);
+        expect(P('state:unknown').clauses).toEqual([{ kind: 'state', value: 'unknown' }]);
+        expect(P('state:ohio').clauses).toEqual([{ kind: 'state', value: 'OH' }]);
+        expect(P('state:washington').clauses).toEqual([{ kind: 'state', value: 'WA' }]);
+        expect(P('state:zz').invalid).toEqual([{ text: 'state:zz', reasonKey: 'bad_state' }]);
+        expect(PF.matchOrder({ stateKey: 'unknown', searchBlob: '' }, P('state:other'))).toBe(true);
+        expect(PF.matchOrder({ stateKey: 'TX', searchBlob: '' }, P('state:unknown'))).toBe(false);
+        expect(PF.matchOrder({ stateKey: 'TX', searchBlob: '' }, P('state:texas'))).toBe(true);
     });
 
     test('repeated filters AND (ch:web ch:ebay matches nothing); 9th clause is too_many; J4 invalid pieces never change the scope', () => {
@@ -2385,6 +2439,16 @@ function journalP2(seed, count) {
     const raw = [];
     for (let n = 0; n < count; n++) raw.push(...randomRowsP2(rand, n));
     const processed = processRows(raw);
+    // Phase 3 Batch 3: each order gets a stored ship-to state, an invalid one or none, from its own seeded generator
+    // (so the money fixtures above are unchanged).
+    const srand = mulberry32(seed + 1);
+    const stateChoices = ['TX', 'TX', 'NY', 'OH', 'DC', 'ZZ', null, undefined];
+    const seeds = [];
+    new Set(processed.map((r) => r.order_id)).forEach((id) => {
+        const c = stateChoices[Math.floor(srand() * stateChoices.length)];
+        if (c !== undefined) seeds.push([id, c]);
+    });
+    seedShipStates(seeds);
     // Stored net_profit: most orders agree with the engine, some drift, some NULL.
     const byOrder = new Map();
     processed.forEach((r) => { if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, rand()); });
@@ -2462,7 +2526,7 @@ describe('Phase 2 B2.1: group-by engine and scope resolver (J1-J5)', () => {
         } else {
             for (let i = 1; i < groups.length; i++) expect(groups[i - 1].sums.cents.gross).toBeGreaterThanOrEqual(groups[i].sums.cents.gross);
         }
-        if (dim === 'state') expect(groups.map((g) => g.label)).toContain('Other / unknown');
+        if (dim === 'state') expect(groups.map((g) => g.label)).toContain('Unknown');
         if (dim === 'product') expect(groups.some((g) => g.key === 'r:__proto__' && g.label === '__proto__')).toBe(true);
         // Each drillable group: walk == that row.
         groups.filter((g) => !g.fold).slice(0, 6).forEach((g) => assertInvariants(j, { range: 'all', q: '', dim, gsel: { dim, key: g.key, label: g.label } }, entryMap, P2_NOW));
@@ -2501,7 +2565,7 @@ describe('Phase 2 B2.1: group-by engine and scope resolver (J1-J5)', () => {
         const pick = (a) => a[Math.floor(rand() * a.length)];
         const ranges = ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom'];
         const valid = ['net:<0', 'net:>=10', 'fees:>2', 'postage:>0', 'units:>=2', 'type:gift', 'type:exchange', 'type:other', 'ch:ebay', 'ch:web', 'state:tx', 'state:other',
-            'state:new-york', 'flag:lost', 'flag:drift', 'month:2026-03', 'q:2026q1', 'date:>=2026-02-14', 'sku:s1', 'recipe:a', 's2', 'web', 'cogs:5..30'];
+            'state:unknown', 'state:new-york', 'flag:lost', 'flag:drift', 'month:2026-03', 'q:2026q1', 'date:>=2026-02-14', 'sku:s1', 'recipe:a', 's2', 'web', 'cogs:5..30'];
         const invalid = ['foo:1', 'net:abc', 'fees:-5', 'month:2026-13', 'type:giftt', '-ch:web', 'constructor:x', 'net:<'];
         const customs = [[20260101, 20260331], [20260214, 20260214], [20260301, 20260322], [20250101, 20251231]];
         let drilled = 0; let nonEmpty = 0;
@@ -2576,6 +2640,11 @@ function p2Rows() {
     rows.push(line({ order_id: '#FX-GT', transaction_type: 'Gift', actual_sale_price: 25, discount_amount: 25, taxes: 2, total: 2, cogs_at_sale: 5, actual_shipping_cost: 4, sale_date: '2026-03-03' }));
     return rows;
 }
+/**
+ * Phase 3 Batch 3: the stored ship-to states (sales_orders.ship_state) of the p2Rows fixtures. The province text on the
+ * rows above is never read any more; these codes are what the database derives from it.
+ */
+const P2_STATES = [['#FX-1', 'TX'], ['#FX-2a', 'TX'], ['#FX-3', 'NY'], ['#FX-7', 'OH'], ['#FX-8', 'TX']];
 const QREASON_TEXT = {
     unknown_filter: 'not a known filter', need_value: 'needs a value after the colon (no spaces, for example net:>5)',
     bad_money: 'use a dollar amount such as 5 or 12.50 (at most 2 decimals)', bad_cost_sign: 'cost filters take positive amounts',
@@ -2583,7 +2652,7 @@ const QREASON_TEXT = {
     bad_month: 'use a month such as 2026-03', bad_quarter: 'use a quarter such as 2026q2', bad_type: 'not a known order type (see the cheat sheet)',
     bad_channel: 'use web, ebay, etsy, tiktok, manual, draft or other', bad_state: 'use a US state name or 2-letter code',
     bad_flag: 'not a known Red Flag key', bad_text: 'use 1 to 40 characters', negation: 'excluding with a minus is not supported yet',
-    too_many: 'too many filters (8 is the limit)'
+    too_many: 'too many filters (8 is the limit)', state_not_loaded: 'ship-to states are not loaded yet'
 };
 
 describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', () => {
@@ -2625,6 +2694,7 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
         return out;
     };
     function loadP2() {
+        seedShipStates(P2_STATES); // Phase 3 Batch 3: the stored ship-to states of these fixtures
         window.salesDB = p2Rows();
         window.__renderSalesTableForTest();
     }
@@ -2647,6 +2717,8 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
         const refsAll = (markup.match(/data-pf-ref="([^"]+)"/g) || []).map((m) => m.split('"')[1]);
         expect(new Set(refsAll).size).toBe(refsAll.length);
         ['range-panel', 'range-from', 'range-to', 'range-apply', 'range-msg', 'qhint', 'pivot-msg', 'pivot-wrap', 'pivot-table', 'pivot-rows'].forEach((r) => expect(refsAll).toContain(r));
+        // Phase 3 Batch 3: TAX BY STATE panel refs.
+        ['tax-open', 'tax-panel', 'tax-msg', 'tax-retry-wrap', 'tax-retry', 'tax-wrap', 'tax-table', 'tax-rows', 'tax-note'].forEach((r) => expect(refsAll).toContain(r));
         ['qtd', 'lq', 'custom'].forEach((r) => expect(PF_BLOCK).toContain(`data-pf-range="${r}"`));
         ['none', 'month', 'product', 'channel', 'type', 'state'].forEach((g) => expect(PF_BLOCK).toContain(`data-pf-group="${g}"`));
         const flags = (PF_BLOCK.match(/class="pf-rrow" data-click="click_pfFlag" data-pf-flag="([a-z]+)"/g) || []).map((m) => m.split('data-pf-flag="')[1].replace('"', ''));
@@ -2835,7 +2907,8 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
         qa('[data-pf-gidx]').forEach((b) => expect(b.getAttribute('data-pf-gidx')).toMatch(/^\d+$/));
         if (dim === 'state') {
             const labels = pivotButtons().map((b) => b.textContent);
-            expect(labels).toEqual(expect.arrayContaining(['Texas', 'New York', 'Ohio', 'Other / unknown']));
+            expect(labels).toEqual(expect.arrayContaining(['Texas', 'New York', 'Ohio', 'Unknown']));
+            expect(labels).not.toContain('Other / unknown');
             const tx = pivotButtons().find((b) => b.textContent === 'Texas');
             expect(rowCells(tx.closest('tr')).orders).toBe(3); // 'Texas', 'TX' and 'texas'
         }
@@ -3150,6 +3223,7 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
             line({ order_id: '#H2', internal_recipe_name: long, actual_sale_price: 30, total: 30 }),
             line({ order_id: '#H3', internal_recipe_name: '__proto__', actual_sale_price: 20, total: 20 })
         ]);
+        seedShipStates([]); // an 'ok' store with no entries (this test must not depend on test order)
         open();
         groupBtn('product').click();
         const labels = pivotButtons().map((b) => b.textContent);
@@ -3157,7 +3231,7 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
         pivotButtons().find((b) => b.textContent === '__proto__').click();
         expect(rowsShown()).toHaveLength(1);
         groupBtn('state').click();
-        expect(pivotButtons().map((b) => b.textContent)).toEqual(['Other / unknown']);
+        expect(pivotButtons().map((b) => b.textContent)).toEqual(['Unknown']);
         expect(dlgEl().querySelectorAll('img, script, iframe, a, svg, object, embed, form').length).toBe(0);
         qa('*').forEach((n) => Array.from(n.attributes).forEach((a) => {
             expect(a.value).not.toContain('onerror');
@@ -3325,6 +3399,7 @@ describe('Phase 2: Label cost save in flight while range, filter, group and dril
             line({ order_id: '#LB', actual_sale_price: 50, total: 50, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-12', shipping_province: 'Ohio', shipping_country: 'United States' }),
             line({ order_id: '#LC', Source: 'eBay', actual_sale_price: 40, total: 40, actual_shipping_cost: 5, cogs_at_sale: 10, sale_date: '2026-03-14' })
         ];
+        seedShipStates([['#LA', 'TX'], ['#LB', 'OH'], ['#LC', null]]); // Phase 3 Batch 3: the State pivot reads the stored state
         window.__renderSalesTableForTest();
         let release;
         const gate = new Promise((r) => { release = r; });
@@ -3667,5 +3742,733 @@ describe('Batch 3: fee basis, "Actual inputs" and refunded-tax basis come from t
         expect(code).not.toMatch(/push\(-1, 'PROCESSING_FEES', fees, 'Estimated'/);
         expect(code).toMatch(/\.feeBasis\b/);
         expect(code).toMatch(/\.taxRefundBasis\b/);
+    });
+});
+
+// =====================================================================================
+// PROFIT FORENSICZ Phase 3 Batch 3 (plan docs/plans/feat-profit-forensicz-phase-3-pass3.md): stored ship-to state,
+// typed state filter and the TAX BY STATE panel. States are seeded only through the engine's own
+// applySalesOrderShipStatesResult (seedShipStates); the file-level beforeEach resets the store and stubs the read.
+// =====================================================================================
+const TAX_TEXT_T = Object.freeze({
+    loading: 'Loading ship-to states...',
+    updating: 'Updating tax by state...',
+    error: 'Ship-to states could not be loaded, so tax cannot be split by state right now.',
+    journal: 'Tax by state is unavailable until the profit journal loads.',
+    mismatch: 'Tax by state could not be reconciled with the sales tax total, so it is hidden.',
+    empty: 'No tax recorded for this range.'
+});
+const flushPromises = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+/** Source text of one module-level function (4-space indented `function name(` up to its closing brace). */
+function moduleFnSrc(name) {
+    const start = MODULE_SRC.indexOf('    function ' + name + '(');
+    if (start === -1) return '';
+    const end = MODULE_SRC.indexOf('\n    }', start);
+    return MODULE_SRC.slice(start, end + 6);
+}
+
+describe('Phase 3 Batch 3: journal cache and database parity of the typed state lookup', () => {
+    test('getJournal is rebuilt when the ship-to state store changes (content or status), and only then; money never moves', () => {
+        window.salesDB = rawRows(GLOBAL_IDS);
+        window.__renderSalesTableForTest();
+        const a = window.getProfitJournal();
+        expect(window.getProfitJournal()).toBe(a);
+        // unloaded -> error (status only)
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        const b = window.getProfitJournal();
+        expect(b).not.toBe(a);
+        expect(window.getProfitJournal()).toBe(b);
+        // error -> ok
+        seedShipStates([['#FX-1', 'TX']]);
+        const c = window.getProfitJournal();
+        expect(c).not.toBe(b);
+        expect(orderOf(c, '#FX-1').stateKey).toBe('TX');
+        // an identical reload is not a change
+        seedShipStates([['#FX-1', 'TX']]);
+        expect(window.getProfitJournal()).toBe(c);
+        // a content change
+        seedShipStates([['#FX-1', 'OH']]);
+        const d = window.getProfitJournal();
+        expect(d).not.toBe(c);
+        expect(orderOf(d, '#FX-1').stateKey).toBe('OH');
+        // a failed read after a good one keeps the map: no rebuild
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('later failure') });
+        expect(window.getProfitJournal()).toBe(d);
+        // Every rebuild has identical money.
+        [b, c, d].forEach((j) => {
+            expect(JSON.stringify(j.summary)).toBe(JSON.stringify(a.summary));
+            expect(JSON.stringify(j.entries)).toBe(JSON.stringify(a.entries));
+        });
+    });
+
+    test('the typed-text lookup equals the database routine key list key for key (115 keys, 56 codes)', () => {
+        const sql = read('supabase/migrations/20261228180000_sales_orders_ship_state.sql');
+        const fnBody = sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION public.us_state_code'), sql.indexOf('$pf3b3_fn$;'));
+        const values = fnBody.slice(fnBody.indexOf('(VALUES'), fnBody.indexOf(') AS k(lookup_key, code)'));
+        const dbPairs = [...values.matchAll(/\('([^']*)', '([A-Z]{2})'\)/g)].map((m) => [m[1], m[2]]);
+        const mod = PF.stateLookupEntries();
+        const pairKey = (p) => p[0] + '=' + p[1];
+        expect(dbPairs).toHaveLength(115);
+        expect(mod).toHaveLength(115);
+        expect(new Set(dbPairs.map((p) => p[0])).size).toBe(115);
+        expect(new Set(dbPairs.map(pairKey))).toEqual(new Set(mod.map(pairKey)));
+        const codes = (list) => [...new Set(list.map((p) => p[1]))].sort();
+        expect(codes(dbPairs)).toEqual(codes(mod));
+        expect(codes(mod)).toHaveLength(56);
+    });
+});
+
+describe('Phase 3 Batch 3: tax by state arithmetic (PF.taxByState)', () => {
+    const NAME = new Map([['TX', 'Texas'], ['NY', 'New York'], ['OH', 'Ohio'], ['CA', 'California'], ['AZ', 'Arizona'], ['unknown', 'Unknown']]);
+    function fixtureJournal() {
+        seedShipStates([['#FX-1', 'TX'], ['#FX-7', 'TX'], ['#FX-3', 'NY'], ['#FX-GT', 'OH'], ['#FX-8', 'CA'], ['#FX-9', 'AZ'], ['#FX-2a', null], ['#FX-10', 'ZZ']]);
+        const rows = rawRows(GLOBAL_IDS.concat(['FX-RES']));
+        // A Gift that carries sales tax (tax on a cost-only order) and a large-tax order with no stored state.
+        rows.push(line({ order_id: '#FX-GT', transaction_type: 'Gift', actual_sale_price: 25, discount_amount: 25, taxes: 2, total: 2, cogs_at_sale: 5, sale_date: '2026-03-03' }));
+        rows.push(line({ order_id: '#FX-UT', actual_sale_price: 50, taxes: 20, total: 70, sale_date: '2026-03-04' }));
+        return J(rows);
+    }
+
+    test('per state: orders, charged, refunded and net from the journal; net descending, ties by code, Unknown last; footer = pass-through', () => {
+        const j = fixtureJournal();
+        const all = j.orders.map((o) => o.idx);
+        const out = PF.taxByState(j, all);
+        // Independent expectation from the journal's own bucket entries.
+        const want = new Map();
+        j.orders.forEach((o) => {
+            const g = want.get(o.stateKey) || { orders: 0, charged: 0, net: 0 };
+            g.orders += 1;
+            g.charged += bucketSum(j, o.idx, 'TAX_COLLECTED');
+            g.net += 0 - bucketSum(j, o.idx, 'TAX_PASSTHROUGH');
+            want.set(o.stateKey, g);
+        });
+        expect(out.rows.map((r) => r.key).sort()).toEqual([...want.keys()].sort());
+        out.rows.forEach((r) => {
+            const w = want.get(r.key);
+            expect(r.orders).toBe(w.orders);
+            expect(r.charged).toBe(w.charged);
+            expect(r.net).toBe(w.net);
+            expect(r.refunded).toBe(r.charged - r.net);
+            expect(r.label).toBe(NAME.get(r.key));
+        });
+        expect(out.rows[out.rows.length - 1].key).toBe('unknown');
+        const coded = out.rows.slice(0, -1);
+        for (let i = 1; i < coded.length; i++) {
+            const a = coded[i - 1]; const b = coded[i];
+            expect(a.net > b.net || (a.net === b.net && a.key < b.key)).toBe(true);
+        }
+        expect(coded.findIndex((r) => r.key === 'AZ')).toBeLessThan(coded.findIndex((r) => r.key === 'CA')); // a tie at $0.00
+        expect(out.rows[out.rows.length - 1].net).toBeGreaterThan(coded[0].net); // Unknown is last even when it is largest
+        const s = PF.summarizeOrders(j.orders, all);
+        expect(out.totals.net).toBe(0 - s.cents.taxPassthrough);
+        expect(out.totals.charged).toBe(s.taxCollectedCents);
+        expect(out.totals.refunded).toBe(out.totals.charged - out.totals.net);
+        expect(out.totals.orders).toBe(all.length);
+        // The fixtures include a partial tax refund and a Gift with tax; ZZ and null stored states are Unknown.
+        expect(j.orders.some((o) => { const r = o.taxCollectedCents + o.cents.taxPassthrough; return r > 0 && r < o.taxCollectedCents; })).toBe(true);
+        const gt = orderOf(j, '#FX-GT');
+        expect(gt.taxCollectedCents).toBeGreaterThan(0);
+        expect(out.rows.find((r) => r.key === 'OH').charged).toBe(gt.taxCollectedCents);
+        expect(orderOf(j, '#FX-10').stateKey).toBe('unknown');
+        expect(orderOf(j, '#FX-2a').stateKey).toBe('unknown');
+    });
+
+    test('an empty scope gives no rows and zero totals; the accumulator is a Map', () => {
+        const j = fixtureJournal();
+        const out = PF.taxByState(j, []);
+        expect(out.rows).toEqual([]);
+        expect(out.totals).toMatchObject({ orders: 0, charged: 0, refunded: 0, net: 0 });
+        const src = moduleFnSrc('taxByState');
+        expect(src).toMatch(/new Map\(\)/);
+        expect(src).not.toMatch(/innerHTML|\[o\.stateKey\]/);
+    });
+
+    test('property: 300 seeded orders and 200 random scopes (range, search, flag, drill): footer equals the sales tax pass-through to the cent', () => {
+        const j = journalP2(20261224, 300);
+        const rand = mulberry32(31337);
+        const pick = (a) => a[Math.floor(rand() * a.length)];
+        const ranges = ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom'];
+        const words = ['', 'net:<0', 'tax:>0', 'ch:web', 'ch:ebay', 'state:tx', 'state:unknown', 'type:gift', 's2', 'month:2026-03'];
+        let nonEmpty = 0; let drilled = 0;
+        for (let n = 0; n < 200; n++) {
+            const dim = pick(PF.GROUP_KEYS);
+            const spec = { range: pick(ranges), from: 20260101, to: 20260331, q: pick(words), flag: rand() < 0.4 ? pick(PF.FLAG_KEYS) : null, dim };
+            if (dim !== 'none' && rand() < 0.5) {
+                const pre = PF.resolveScope(j.orders, spec, P2_NOW);
+                const gs = PF.groupOrders(j.orders, pre.groupSource, dim).filter((g) => !g.fold);
+                if (gs.length) spec.gsel = { dim, key: pick(gs).key, label: 'x' };
+            }
+            const r = PF.resolveScope(j.orders, spec, P2_NOW);
+            if (r.drill) drilled++;
+            const out = PF.taxByState(j, r.scope);
+            const s = PF.summarizeOrders(j.orders, r.scope);
+            expect(out.totals.net).toBe(0 - s.cents.taxPassthrough);
+            expect(out.totals.charged).toBe(s.taxCollectedCents);
+            expect(out.totals.orders).toBe(r.scope.length);
+            ['orders', 'charged', 'refunded', 'net'].forEach((k) => expect(out.rows.reduce((a, x) => a + x[k], 0)).toBe(out.totals[k]));
+            expect(new Set(out.rows.map((x) => x.key)).size).toBe(out.rows.length);
+            out.rows.forEach((x, i) => {
+                expect(x.refunded).toBe(x.charged - x.net);
+                if (x.key === 'unknown') expect(i).toBe(out.rows.length - 1);
+            });
+            if (r.scope.length) nonEmpty++;
+        }
+        expect(nonEmpty).toBeGreaterThan(40);
+        expect(drilled).toBeGreaterThan(20);
+    });
+});
+
+describe('Phase 3 Batch 3: panel decision (PF.taxPanelView)', () => {
+    const rows = [
+        { key: 'TX', label: 'Texas', orders: 2, charged: 500, refunded: 100, net: 400 },
+        { key: 'unknown', label: 'Unknown', orders: 1, charged: 200, refunded: 0, net: 200 }
+    ];
+    const res = { rows, totals: { orders: 3, charged: 700, refunded: 100, net: 600 } };
+    const V = (storeStatus, result, expectedNetCents) => PF.taxPanelView({ storeStatus, result, expectedNetCents });
+    const FIXED = new Set(Object.values(TAX_TEXT_T));
+
+    test('loading, error (with retry), mismatch (no figures, no retry), empty and success; every text is a fixed constant', () => {
+        expect(V('unloaded', res, 600)).toMatchObject({ kind: 'loading', text: TAX_TEXT_T.loading, retry: false });
+        expect(V('error', res, 600)).toMatchObject({ kind: 'error', text: TAX_TEXT_T.error, retry: true });
+        expect(V(undefined, res, 600)).toMatchObject({ kind: 'error', retry: true });
+        expect(V('ok', null, 600)).toMatchObject({ kind: 'error', text: TAX_TEXT_T.error, retry: true });
+        const mm = V('ok', res, 601);
+        expect(mm).toMatchObject({ kind: 'mismatch', text: TAX_TEXT_T.mismatch, retry: false });
+        expect(mm.rows).toBeUndefined();
+        expect(mm.totals).toBeUndefined();
+        expect(V('ok', { rows: [], totals: { orders: 0, charged: 0, refunded: 0, net: 0 } }, 0)).toMatchObject({ kind: 'empty', text: TAX_TEXT_T.empty, retry: false });
+        const zero = { rows: [{ key: 'TX', label: 'Texas', orders: 4, charged: 0, refunded: 0, net: 0 }], totals: { orders: 4, charged: 0, refunded: 0, net: 0 } };
+        expect(V('ok', zero, 0)).toMatchObject({ kind: 'empty', text: TAX_TEXT_T.empty });
+        const ok = V('ok', res, 600);
+        expect(ok.kind).toBe('success');
+        expect(ok.rows).toBe(rows);
+        expect(ok.totals).toEqual(res.totals);
+        // Hostile labels never reach any text.
+        const hostile = { rows: [{ key: 'TX', label: '<img src=x onerror=alert(1)>', orders: 1, charged: 5, refunded: 0, net: 5 }], totals: { orders: 1, charged: 5, refunded: 0, net: 5 } };
+        [V('ok', hostile, 6), V('error', hostile, 5), V('unloaded', hostile, 5)].forEach((v) => {
+            expect(FIXED.has(v.text)).toBe(true);
+            expect(v.text).not.toContain('<img');
+        });
+    });
+});
+
+describe('Phase 3 Batch 3: TAX BY STATE panel (dialog, four states, zero-refresh, state read)', () => {
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const q = (sel) => dlgEl().querySelector(sel);
+    const qa = (sel) => Array.from(dlgEl().querySelectorAll(sel));
+    const ref = (name) => q(`[data-pf-ref="${name}"]`);
+    const rowsShown = () => qa('tbody[data-pf-ref="rows"] tr.pf-row');
+    const typeSearch = (value) => {
+        const input = document.getElementById('pfSearch');
+        input.value = value;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        jest.advanceTimersByTime(160);
+    };
+    const keydown = (target, key) => {
+        const ev = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        target.dispatchEvent(ev);
+        return ev;
+    };
+    const open = () => window.openProfitForensicz({ lens: 'net', trigger: document.body });
+    const openBtn = () => document.getElementById('pfTaxOpenBtn');
+    const closeBtn = () => document.getElementById('pfTaxCloseBtn');
+    const groupBtn = (dim) => q(`[data-pf-group="${dim}"]`);
+    const pivotButtons = () => qa('tbody[data-pf-ref="pivot-rows"] .pf-pbtn');
+    const taxRows = () => qa('tbody[data-pf-ref="tax-rows"] tr');
+    const taxLabels = () => taxRows().map((tr) => tr.querySelector('th').textContent);
+    const taxFoot = (k) => q(`[data-pf-ttotal="${k}"]`).textContent;
+    const walkTaxText = () => q('.pf-wrow[data-pf-focus="tax"] .pf-wamt').textContent;
+    const ledgerTaxText = () => q('[data-pf-total="tax"]').textContent;
+    const showsTable = () => !ref('tax-panel').hidden && !ref('tax-wrap').hidden && ref('tax-msg').hidden;
+    /** Panel footer equals the Penny walk Sales tax row and the ledger footer Tax as absolute cents (those carry a minus sign). */
+    const expectTiesOut = () => {
+        const net = centsOf(taxFoot('net'));
+        expect(net).toBe(Math.abs(centsOf(walkTaxText())));
+        expect(net).toBe(Math.abs(centsOf(ledgerTaxText())));
+        if (net > 0) {
+            expect(walkTaxText().charAt(0)).toBe('−');
+            expect(ledgerTaxText().charAt(0)).toBe('−');
+            expect(taxFoot('net').charAt(0)).toBe('$');
+        }
+        expect(Number(taxFoot('orders'))).toBe(rowsShown().length);
+        const col = (i) => taxRows().reduce((a, tr) => {
+            const t = tr.querySelectorAll('td')[i].textContent;
+            return a + (i === 0 ? Number(t) : centsOf(t));
+        }, 0);
+        expect(col(0)).toBe(Number(taxFoot('orders')));
+        expect(col(1)).toBe(centsOf(taxFoot('charged')));
+        expect(col(2)).toBe(centsOf(taxFoot('refunded')));
+        expect(col(3)).toBe(net);
+        taxRows().forEach((tr) => {
+            const tds = tr.querySelectorAll('td');
+            expect(centsOf(tds[2].textContent)).toBe(centsOf(tds[1].textContent) - centsOf(tds[3].textContent));
+        });
+    };
+    const deferredReader = () => {
+        const box = { release: null };
+        box.fn = jest.fn(() => new Promise((r) => { box.release = r; }));
+        return box;
+    };
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(2026, 2, 25, 12, 0, 0));
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        seedShipStates(P2_STATES);
+        window.salesDB = p2Rows();
+        window.__renderSalesTableForTest();
+    });
+    afterEach(() => {
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+        delete window.supabaseClient;
+    });
+
+    test('closed by default; the Tax by state button toggles the panel through the real delegator and moves focus', () => {
+        open();
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+        expect(openBtn().getAttribute('aria-controls')).toBe('pfTaxPanel');
+        expect(openBtn().textContent).toBe('Tax by state');
+        openBtn().click();
+        expect(ref('tax-panel').hidden).toBe(false);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(document.getElementById('pfTaxTitle'));
+        openBtn().click();
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(openBtn());
+    });
+
+    test('success: one row per state, Unknown last, footer "All states" ties out to the Penny walk and the ledger (absolute cents)', () => {
+        open();
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(true);
+        const labels = taxLabels();
+        expect(labels).toEqual(expect.arrayContaining(['Texas', 'New York', 'Ohio', 'Unknown']));
+        expect(labels[labels.length - 1]).toBe('Unknown');
+        expect(new Set(labels).size).toBe(labels.length);
+        expect(q('[data-pf-ref="tax-table"] tfoot th').textContent).toBe('All states');
+        expectTiesOut();
+        expect(centsOf(taxFoot('net'))).toBe(0 - window.getProfitJournal().summary.cents.taxPassthrough);
+        expect(ref('tax-note').textContent).toContain('minus sign');
+        taxRows().forEach((tr) => {
+            const h = tr.querySelector('th');
+            expect(h.getAttribute('data-pf-tax-state')).toBe('true');
+            expect(Array.from(h.attributes).map((a) => a.name).sort()).toEqual(['data-pf-tax-state', 'scope']);
+        });
+    });
+
+    test('zero-refresh: a range, a search, a flag and a pivot drill each repaint the open panel, which keeps tying out', () => {
+        open();
+        openBtn().click();
+        const before = taxFoot('net');
+        q('[data-pf-range="d30"]').click();
+        expect(showsTable()).toBe(true);
+        expectTiesOut();
+        expect(taxFoot('net')).not.toBe(before);
+        q('[data-pf-range="all"]').click();
+        expect(taxFoot('net')).toBe(before);
+        typeSearch('fx-1');
+        expect(showsTable()).toBe(true);
+        expectTiesOut();
+        typeSearch('');
+        q('.pf-rrow[data-pf-flag="feesest"]').click();
+        expect(showsTable()).toBe(true);
+        expectTiesOut();
+        q('.pf-rrow[data-pf-flag="feesest"]').click();
+        groupBtn('state').click();
+        pivotButtons().find((b) => b.textContent === 'Ohio').click();
+        expect(taxLabels()).toEqual(['Ohio']);
+        expectTiesOut();
+        q('[data-click="click_pfClearAll"]').click();
+        expect(ref('tax-panel').hidden).toBe(false);
+        expect(taxFoot('net')).toBe(before);
+    });
+
+    test('empty: a scope with no orders, or only untaxed orders, shows "No tax recorded for this range." and no table', () => {
+        open();
+        openBtn().click();
+        typeSearch('order:no-such-order');
+        expect(ref('tax-msg').hidden).toBe(false);
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.empty);
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(true);
+        typeSearch('ch:ebay');
+        expect(rowsShown()).toHaveLength(1);
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.empty);
+        typeSearch('');
+        expect(showsTable()).toBe(true);
+    });
+
+    test('error: a failed state read shows the error text, Try again (in .pf-actions) and Close; Try again reads once and repaints without reopening', async () => {
+        window.__resetSalesOrderShipStatesForTest();
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        open();
+        openBtn().click();
+        await flushPromises();
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.error);
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(false);
+        expect(ref('tax-retry').parentElement.classList.contains('pf-actions')).toBe(true);
+        expect(ref('tax-retry').textContent).toBe('Try again');
+        expect(rowsShown().length).toBeGreaterThan(0); // the profit numbers never depend on the states
+        closeBtn().click();
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        openBtn().click();
+        await flushPromises();
+        const reader = deferredReader();
+        window.refreshSalesOrderShipStates = reader.fn;
+        ref('tax-retry').click();
+        expect(reader.fn).toHaveBeenCalledTimes(1);
+        expect(ref('tax-retry').disabled).toBe(true);
+        ref('tax-retry').click();
+        window.click_pfRetry();
+        expect(reader.fn).toHaveBeenCalledTimes(1);
+        seedShipStates(P2_STATES);
+        reader.release({ ok: true, changed: true });
+        await flushPromises();
+        expect(showsTable()).toBe(true);
+        expect(ref('tax-retry').disabled).toBe(false);
+        expectTiesOut();
+    });
+
+    test('Try again keeps keyboard focus in the panel: focus moves to the TAX BY STATE heading before the button is disabled, and stays there', async () => {
+        window.__resetSalesOrderShipStatesForTest();
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        open();
+        openBtn().click();
+        await flushPromises();
+        expect(ref('tax-retry-wrap').hidden).toBe(false);
+        const reader = deferredReader();
+        window.refreshSalesOrderShipStates = reader.fn;
+        ref('tax-retry').focus();
+        expect(document.activeElement).toBe(ref('tax-retry'));
+        ref('tax-retry').click(); // through the real delegator
+        expect(reader.fn).toHaveBeenCalledTimes(1);
+        expect(ref('tax-retry').disabled).toBe(true);
+        expect(document.activeElement.id).toBe('pfTaxTitle');
+        seedShipStates(P2_STATES);
+        reader.release({ ok: true, changed: true });
+        await flushPromises();
+        expect(showsTable()).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(true);
+        expect(document.activeElement.id).toBe('pfTaxTitle');
+        // Focus anywhere else is left alone by the shared Retry.
+        const search = document.getElementById('pfSearch');
+        search.focus();
+        window.click_pfRetry();
+        expect(document.activeElement).toBe(search);
+    });
+
+    test('loading: an unloaded store shows Loading in the panel and the State pivot; an empty good read leaves Loading by itself', async () => {
+        window.__resetSalesOrderShipStatesForTest();
+        const reader = deferredReader();
+        window.refreshSalesOrderShipStates = reader.fn;
+        open();
+        expect(reader.fn).toHaveBeenCalledTimes(1);
+        openBtn().click();
+        groupBtn('state').click();
+        expect(reader.fn).toHaveBeenCalledTimes(1); // one shared read in flight
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.loading);
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(true);
+        expect(ref('pivot-msg').textContent).toBe('Loading ship-to states...');
+        expect(ref('pivot-wrap').hidden).toBe(true);
+        window.applySalesOrderShipStatesResult({ data: [], error: null });
+        reader.release({ ok: true, changed: true });
+        await flushPromises();
+        expect(showsTable()).toBe(true);
+        expect(taxLabels()).toEqual(['Unknown']);
+        expectTiesOut();
+        expect(ref('pivot-wrap').hidden).toBe(false);
+        expect(pivotButtons().map((b) => b.textContent)).toEqual(['Unknown']);
+    });
+
+    test('an open panel never keeps old figures beside a deferred rebuild ("Updating...") or a failed journal (Try again)', () => {
+        open();
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        const big = [];
+        for (let i = 0; i < 2100; i++) big.push(line({ order_id: '#BIG' + i, actual_sale_price: 10, taxes: 1, total: 11, sale_date: '2026-03-01' }));
+        window.processedSalesDB = processRows(big);
+        window.dispatchEvent(new window.Event('neogleamz:processed-sales'));
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.updating);
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-retry-wrap').hidden).toBe(true);
+        jest.advanceTimersByTime(40);
+        expect(showsTable()).toBe(true);
+        expect(taxLabels()).toEqual(['Unknown']);
+        expect(centsOf(taxFoot('net'))).toBe(2100 * 100);
+        // The journal fails to build while the panel is open.
+        window.processedSalesDB = [{ get order_id() { throw new Error('boom'); } }];
+        window.dispatchEvent(new window.Event('neogleamz:processed-sales'));
+        expect(ref('tax-panel').hidden).toBe(false);
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.journal);
+        expect(ref('tax-retry-wrap').hidden).toBe(false);
+        expect(ref('tax-rows').children).toHaveLength(0);
+        closeBtn().click(); // Close is the way back even without a journal
+        expect(ref('tax-panel').hidden).toBe(true);
+    });
+
+    test('a fault inside the tax accumulation shows the Error text with Try again and logs it; the rest of the dialog still renders', () => {
+        open();
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        const j = window.getProfitJournal();
+        Object.defineProperty(j.orders[0], 'stateKey', { configurable: true, get() { throw new Error('tax boom'); } });
+        window.sysLog.mockClear();
+        q('[data-pf-range="ytd"]').click();
+        expect(ref('tax-wrap').hidden).toBe(true);
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.error);
+        expect(ref('tax-retry-wrap').hidden).toBe(false);
+        expect(window.sysLog).toHaveBeenCalledWith(expect.stringContaining('tax by state failed: tax boom'), true, null, true);
+        expect(rowsShown().length).toBeGreaterThan(0);
+        delete j.orders[0].stateKey;
+    });
+
+    test('group by State with a failed store shows the pivot message, not a pivot; other groupings are unaffected', () => {
+        window.__resetSalesOrderShipStatesForTest();
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        open();
+        groupBtn('state').click();
+        expect(ref('pivot-msg').hidden).toBe(false);
+        expect(ref('pivot-msg').textContent).toBe('Ship-to states did not load. Pick State again to try again.');
+        expect(ref('pivot-wrap').hidden).toBe(true);
+        groupBtn('channel').click();
+        expect(ref('pivot-wrap').hidden).toBe(false);
+    });
+
+    test.each(['unloaded', 'error'])('a typed state: filter is not applied while the store is %s (hint, paused output, unfiltered count, memo untouched)', async (status) => {
+        window.__resetSalesOrderShipStatesForTest();
+        if (status === 'error') window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        const realOpen = window.open;
+        const realExec = window.executeWithButtonAction;
+        window.open = jest.fn(() => null);
+        window.executeWithButtonAction = jest.fn(async () => {});
+        try {
+            open();
+            const all = rowsShown().length;
+            for (const s of ['state:tx', 'state:unknown', 'state:other']) {
+                typeSearch(s);
+                expect(ref('qhint').hidden).toBe(false);
+                expect(ref('qhint').textContent).toBe(`Not applied: ${s} (ship-to states are not loaded yet). Other filters still apply. Export and Print are paused until this is fixed; Copy summary still works.`);
+                expect(rowsShown()).toHaveLength(all);
+                expect(ref('count').textContent).toContain(`${all} of ${all} orders`);
+                window.click_pfPrintPnl();
+                expect(window.open).not.toHaveBeenCalled();
+                await window.click_pfExportCsv();
+                expect(window.executeWithButtonAction).not.toHaveBeenCalled();
+                expect(ref('status-text').textContent).toBe('Fix or remove the highlighted search filter first.');
+                const memo = PF.parseQuery(s);
+                expect(memo.clauses).toHaveLength(1);
+                expect(memo.invalid).toEqual([]);
+            }
+            typeSearch('ebay state:tx');
+            expect(rowsShown()).toHaveLength(1); // the other words still apply
+        } finally {
+            window.open = realOpen;
+            if (realExec === undefined) delete window.executeWithButtonAction; else window.executeWithButtonAction = realExec;
+        }
+    });
+
+    test('Escape and cancel: the panel is one step after the custom range and before the drill; Close returns focus; reopening starts closed', () => {
+        open();
+        const shell = ref('shell');
+        openBtn().click();
+        closeBtn().click();
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        openBtn().click();
+        keydown(shell, 'Escape');
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        keydown(shell, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+
+        // The browser's own cancel event takes the same step first.
+        open();
+        openBtn().click();
+        jest.advanceTimersByTime(200); // past the 80 ms keydown guard
+        const c1 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c1);
+        expect(c1.defaultPrevented).toBe(true);
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        const c2 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c2);
+        expect(c2.defaultPrevented).toBe(false);
+        dlgEl().close();
+
+        // With a drill and the custom range open: custom range, panel, drill, then the dialog.
+        open();
+        groupBtn('state').click();
+        pivotButtons().find((b) => b.textContent === 'Texas').click();
+        openBtn().click();
+        q('[data-pf-range="custom"]').click();
+        keydown(shell, 'Escape');
+        expect(ref('range-panel').hidden).toBe(true);
+        expect(ref('tax-panel').hidden).toBe(false);
+        keydown(shell, 'Escape');
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(ref('crumbs').textContent).toContain('Group: State');
+        keydown(shell, 'Escape');
+        expect(ref('crumbs').textContent).not.toContain('Group:');
+        keydown(shell, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+        open();
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+    });
+
+    test('opening reads the ship-to states once with the journal order ids; fresh sales data while open reads again', async () => {
+        const reader = jest.fn(async () => ({ ok: true, skipped: 'covered' }));
+        window.refreshSalesOrderShipStates = reader;
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        expect(reader.mock.calls[0][0]).toBeUndefined();
+        const ids = window.getProfitJournal().orders.map((o) => o.orderId).filter((id) => id !== '').sort();
+        expect([...reader.mock.calls[0][1]].sort()).toEqual(ids);
+        window.salesDB = p2Rows();
+        window.__renderSalesTableForTest();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2);
+    });
+
+    test('with the real engine read, an ok store that covers every order makes no database call', async () => {
+        const calls = [];
+        window.supabaseClient = { from(t) { calls.push(t); throw new Error('no database in this test'); } };
+        window.refreshSalesOrderShipStates = realShipStateRead;
+        const ids = [...new Set(p2Rows().map((r) => r.order_id))];
+        const code = new Map(P2_STATES);
+        seedShipStates(ids.map((id) => [id, code.has(id) ? code.get(id) : null]));
+        open();
+        await flushPromises();
+        expect(calls).toEqual([]);
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+    });
+
+    test('a changed version after the read rebuilds the journal and repaints the open panel (content change, or status only)', async () => {
+        window.__resetSalesOrderShipStatesForTest();
+        let reader = deferredReader();
+        window.refreshSalesOrderShipStates = reader.fn;
+        open();
+        openBtn().click();
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.loading);
+        const j0 = window.getProfitJournal();
+        seedShipStates(P2_STATES);
+        reader.release({ ok: true, changed: true });
+        await flushPromises();
+        expect(window.getProfitJournal()).not.toBe(j0);
+        expect(showsTable()).toBe(true);
+        expect(taxLabels()).toEqual(expect.arrayContaining(['Texas', 'New York', 'Ohio']));
+        dlgEl().close();
+
+        window.__resetSalesOrderShipStatesForTest();
+        reader = deferredReader();
+        window.refreshSalesOrderShipStates = reader.fn;
+        open();
+        openBtn().click();
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.loading);
+        window.applySalesOrderShipStatesResult({ data: null, error: new Error('read failed') });
+        reader.release({ ok: false, changed: true });
+        await flushPromises();
+        expect(ref('tax-msg').textContent).toBe(TAX_TEXT_T.error);
+        expect(ref('tax-retry-wrap').hidden).toBe(false);
+    });
+
+    test('a throttled read schedules exactly one trailing retry; closing the dialog cancels it', async () => {
+        const reader = jest.fn(async () => ({ ok: true, skipped: 'throttled', retryAfterMs: 5000 }));
+        window.refreshSalesOrderShipStates = reader;
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(4999);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2);
+        jest.advanceTimersByTime(60000);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2); // the retry never schedules another
+        dlgEl().close();
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
+        dlgEl().close();
+        jest.advanceTimersByTime(10000);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
+    });
+
+    test('a full read that still leaves an order without a state entry schedules exactly one trailing retry at 20 s; closing cancels it', async () => {
+        const reader = jest.fn(async () => ({ ok: true, changed: false, missing: 1 }));
+        window.refreshSalesOrderShipStates = reader;
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(19999);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2);
+        expect(reader.mock.calls[1][1]).toEqual(reader.mock.calls[0][1]);
+        jest.advanceTimersByTime(60000);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2); // the retry still finds it missing and schedules nothing more
+        dlgEl().close();
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
+        dlgEl().close();
+        jest.advanceTimersByTime(30000);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
+    });
+
+    test.each([
+        ['nothing missing', { ok: true, changed: false, missing: 0 }],
+        ['nothing missing, content changed', { ok: true, changed: true, missing: 0 }],
+        ['no count', { ok: true, changed: false }],
+        ['covered', { ok: true, skipped: 'covered' }],
+        ['a failed read', { ok: false, changed: false, missing: 3 }],
+        ['no client', { ok: false, skipped: 'no-client' }]
+    ])('a read result with %s schedules no trailing retry', async (_name, result) => {
+        const reader = jest.fn(async () => result);
+        window.refreshSalesOrderShipStates = reader;
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(60000);
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+    });
+
+    test('picking Group by State while the store is not ok reads again (also when State is already selected); an ok store does not', async () => {
+        window.__resetSalesOrderShipStatesForTest();
+        const reader = jest.fn(async () => ({ ok: false, skipped: 'no-client' }));
+        window.refreshSalesOrderShipStates = reader;
+        open();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(1);
+        groupBtn('state').click();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(2);
+        groupBtn('state').click();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
+        seedShipStates(P2_STATES);
+        groupBtn('state').click();
+        await flushPromises();
+        expect(reader).toHaveBeenCalledTimes(3);
     });
 });

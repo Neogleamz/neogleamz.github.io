@@ -7,6 +7,9 @@
  * Website objects only: the new public.sales_orders table, read-only use of public.sales_ledger and the existing
  * admin check routine. Nothing here names or reads a SK8Lytz phone app object, apart from the guard that the
  * two phone-app preset tables are never mentioned by these files.
+ *
+ * Batch 3 (docs/plans/feat-profit-forensicz-phase-3-pass3.md, cases 1-7): the ship-to state migration (one
+ * text-in, text-out routine and one generated column on the header table) and the rollback's Section B.
  */
 const fs = require('fs');
 const path = require('path');
@@ -15,11 +18,15 @@ const ROOT = path.join(__dirname, '..');
 const MIG_DIR = path.join(ROOT, 'supabase', 'migrations');
 const CREATE_NAME = '20261228150000_create_sales_orders.sql';
 const BACKFILL_NAME = '20261228150100_backfill_sales_orders.sql';
+/** Batch 3: the stored ship-to state (one routine and one generated column on the header table). */
+const SHIP_STATE_NAME = '20261228180000_sales_orders_ship_state.sql';
 const PREVIOUS_STAMP = '20261227130000';
 const PLAN_REL = 'docs/plans/feat-profit-forensicz-phase-3-pass1.md';
+const PLAN3_REL = 'docs/plans/feat-profit-forensicz-phase-3-pass3.md';
 const ROLLBACK_REL = 'docs/plans/feat-profit-forensicz-phase-3_ROLLBACK.sql';
 const CREATE_PATH = path.join(MIG_DIR, CREATE_NAME);
 const BACKFILL_PATH = path.join(MIG_DIR, BACKFILL_NAME);
+const SHIP_STATE_PATH = path.join(MIG_DIR, SHIP_STATE_NAME);
 const ROLLBACK_PATH = path.join(ROOT, ...ROLLBACK_REL.split('/'));
 /** The neutral-wording word list is shared with an earlier migration test (read from there, not copied). */
 const WORDING_SOURCE = path.join(__dirname, 'read-access-migration.test.js');
@@ -30,7 +37,7 @@ const ADMIN_EXPR = '(SELECT public.is_admin())';
 /** SK8Lytz phone app tables that must never be reused or touched by this work. */
 const PHONE_APP_TABLES = ['user_saved_presets', 'custom_builder_presets'];
 /** The only app-schema names these files may reference. */
-const ALLOWED_PUBLIC_NAMES = ['is_admin', 'sales_ledger', 'sales_orders'];
+const ALLOWED_PUBLIC_NAMES = ['is_admin', 'sales_ledger', 'sales_orders', 'us_state_code'];
 
 /** Money columns that are NOT NULL, default 0, and capped 0 to 10,000,000. */
 const MONEY = ['shipping_collected', 'tax_collected', 'order_total', 'outstanding_balance', 'refunded_amount'];
@@ -234,6 +241,7 @@ function load(file) {
 const C = load(CREATE_PATH);
 const B = load(BACKFILL_PATH);
 const R = load(ROLLBACK_PATH);
+const S = load(SHIP_STATE_PATH);
 
 /** Writes and definitions that must never target the ledger (it is read only). */
 const LEDGER_WRITES = [
@@ -570,5 +578,218 @@ describe('rollback file (written in advance)', () => {
         expect(R.nstmts.filter((s) => /^DROP\b/.test(s))).toEqual(['DROP TABLE IF EXISTS public.sales_orders']);
         R.nstmts.forEach((s) => expect(s).not.toMatch(/^(ALTER|CREATE|GRANT|REVOKE|TRUNCATE|INSERT|UPDATE|DELETE)\b/));
         expect(R.nstmts[R.nstmts.length - 1]).toBe("NOTIFY pgrst, 'reload schema'");
+    });
+});
+
+describe('Batch 3: ship_state migration', () => {
+    /** The routine statement, its body (comments removed) and the two DO blocks (before-record, self-check). */
+    const fnIdx = S.idx(/^CREATE OR REPLACE FUNCTION public\.us_state_code\(/);
+    const fnStmt = fnIdx >= 0 ? S.t.stmts[fnIdx] : { outer: '', bodies: [] };
+    const fnBody = fnStmt.bodies[0] ? bodyCode(fnStmt.bodies[0]) : '';
+    const fnFlat = collapse(fnBody);
+    const before = S.doStmts[0] ? bodyCode(S.doStmts[0].bodies[0]) : '';
+    const checkRaw = S.doStmts[1] ? S.doStmts[1].bodies[0] : '';
+    const check = S.doStmts[1] ? bodyCode(checkRaw) : '';
+    const SETTING3 = 'neogleamz_pf3b3';
+    /** The province and country expressions pinned by plan D-3 (JavaScript trim parity: no btrim). */
+    const PROVINCE_EXPR = String.raw`pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.replace(pg_catalog.lower(pg_catalog.left(province, 64)), '.', ''), '^\s+|\s+$', '', 'g'), '\s+', '-', 'g')`;
+    const COUNTRY_EXPR = String.raw`pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.replace(pg_catalog.lower(pg_catalog.left(country, 64)), '.', ''), '\s+', ' ', 'g'), '^\s+|\s+$', '', 'g')`;
+    const US_SPELLINGS = "IN ('us', 'usa', 'united states', 'united states of america')";
+    /** Variant rows (province, country, expected) the self-check must compare with the routine (plan Step 2.6d). */
+    const VARIANTS = [
+        String.raw`('TX', 'United States', 'TX')`,
+        String.raw`('Texas', 'United States', 'TX')`,
+        String.raw`('tExAs', 'UNITED STATES', 'TX')`,
+        String.raw`('  new   york ', 'united states', 'NY')`,
+        String.raw`('D.C.', 'United States', 'DC')`,
+        String.raw`('Washington DC', 'United States', 'DC')`,
+        String.raw`('District of Columbia', 'US', 'DC')`,
+        String.raw`('Washington', 'United States', 'WA')`,
+        String.raw`('Puerto Rico', 'USA', 'PR')`,
+        String.raw`('TX', 'U.S.A.', 'TX')`,
+        String.raw`('TX', 'United States of America', 'TX')`,
+        String.raw`('Virgin Islands', 'US', 'VI')`,
+        String.raw`('U.S. Virgin Islands', 'US', 'VI')`,
+        String.raw`(E'\tTexas\n', 'United States', 'TX')`,
+        String.raw`(E'Ohio\t', 'United States', 'OH')`,
+        String.raw`(E'Texas\r\n', 'US', 'TX')`,
+        String.raw`('Texas', E'United\tStates', 'TX')`,
+        String.raw`(E'New\nYork', 'United States', 'NY')`,
+        String.raw`('Ohio', E'\tUnited  States ', 'OH')`,
+        String.raw`('WA', 'Australia', NULL)`,
+        String.raw`('TX', NULL, NULL)`,
+        String.raw`('TX', '', NULL)`,
+        String.raw`('Texass', 'United States', NULL)`,
+        String.raw`('<img src=x onerror=alert(1)>', 'United States', NULL)`,
+        String.raw`(pg_catalog.repeat('Texas', 100), 'United States', NULL)`,
+        String.raw`(NULL, 'United States', NULL)`,
+        String.raw`(NULL, NULL, NULL)`,
+        String.raw`('Ohio' || pg_catalog.repeat(' ', 70) || 'x', 'United States', 'OH')`,
+    ];
+
+    test('case 1: the file exists with a unique stamp after the backfill; the header names the plan, rollback and apply command', () => {
+        expect(fs.existsSync(SHIP_STATE_PATH)).toBe(true);
+        const files = fs.readdirSync(MIG_DIR).filter((f) => f.endsWith('.sql')).sort();
+        const stamp = SHIP_STATE_NAME.slice(0, 14);
+        expect(stamp > '20261228150100').toBe(true);
+        expect(stamp > BACKFILL_NAME.slice(0, 14)).toBe(true);
+        expect(files.map((f) => f.slice(0, 14)).filter((s) => s === stamp)).toHaveLength(1);
+        expect(files.indexOf(SHIP_STATE_NAME)).toBeGreaterThan(files.indexOf(BACKFILL_NAME));
+        const header = S.t.comments.join('\n');
+        expect(header).toContain(PLAN3_REL);
+        expect(header).toContain(ROLLBACK_REL);
+        expect(header).toContain(`npx supabase db query --linked -f supabase/migrations/${SHIP_STATE_NAME}`);
+        expect(header).toMatch(/never `supabase db push`/);
+    });
+
+    test('case 2: the routine is a pure, immutable, parallel-safe SQL function with an empty search path and qualified built-ins', () => {
+        expect(fnIdx).toBeGreaterThan(-1);
+        const outer = fnStmt.outer;
+        expect(outer).toContain('CREATE OR REPLACE FUNCTION public.us_state_code(province text, country text)');
+        expect(outer).toMatch(/\bRETURNS text\b/);
+        expect(outer).toMatch(/\bLANGUAGE sql\b/);
+        expect(outer).toMatch(/\bIMMUTABLE\b/);
+        expect(outer).toMatch(/\bPARALLEL SAFE\b/);
+        expect(outer).toContain("SET search_path = ''");
+        expect(S.code).not.toMatch(/\bSECURITY DEFINER\b/i);
+        expect(fnBody.length).toBeGreaterThan(0);
+        // Every built-in call in the body is schema-qualified.
+        ['lower', 'replace', 'regexp_replace', 'left'].forEach((n) => {
+            expect({ n, qualified: fnBody.includes(`pg_catalog.${n}(`) }).toEqual({ n, qualified: true });
+        });
+        ['lower', 'upper', 'replace', 'regexp_replace', 'left', 'btrim', 'trim', 'ltrim', 'rtrim', 'substr', 'substring', 'translate'].forEach((n) => {
+            const bare = new RegExp(`(?<!pg_catalog\\.)\\b${n}\\s*\\(`, 'i');
+            expect({ n, bare: bare.test(fnBody) }).toEqual({ n, bare: false });
+        });
+        // JavaScript trim parity: the regular-expression trim, never btrim (which trims plain spaces only).
+        expect(fnBody).toContain(String.raw`'^\s+|\s+$'`);
+        expect(fnBody).not.toMatch(/btrim\s*\(/i);
+        expect(fnFlat).toContain(PROVINCE_EXPR);
+        expect(fnFlat).toContain(COUNTRY_EXPR);
+        expect(fnFlat).toContain(`${COUNTRY_EXPR} ${US_SPELLINGS}`);
+        // The fixed key list: 115 unique keys in sorted order, 56 distinct codes (compared with the module elsewhere).
+        const pairs = [...fnBody.matchAll(/\('([a-z-]+)', '([A-Z]{2})'\)/g)].map((m) => [m[1], m[2]]);
+        expect(pairs).toHaveLength(115);
+        expect(new Set(pairs.map((p) => p[0])).size).toBe(115);
+        expect(new Set(pairs.map((p) => p[1])).size).toBe(56);
+        expect(pairs.map((p) => p[0])).toEqual(pairs.map((p) => p[0]).slice().sort());
+        expect(pairs).toEqual(expect.arrayContaining([['washington-dc', 'DC'], ['virgin-islands', 'VI'], ['united-states-virgin-islands', 'VI'], ['us-virgin-islands', 'VI'], ['washington', 'WA'], ['dc', 'DC']]));
+    });
+
+    test('case 3: rights are revoked from PUBLIC and the logged-out role, then EXECUTE is granted to the logged-in and service roles only', () => {
+        const revokes = S.nstmts.filter((s) => /^REVOKE\b/.test(s));
+        const grants = S.nstmts.filter((s) => /^GRANT\b/.test(s));
+        expect(revokes).toEqual(['REVOKE ALL ON FUNCTION public.us_state_code(text, text) FROM PUBLIC, anon']);
+        expect(grants).toEqual(['GRANT EXECUTE ON FUNCTION public.us_state_code(text, text) TO authenticated, service_role']);
+        const rIdx = S.idx(/^REVOKE\b/);
+        expect(rIdx).toBeGreaterThan(fnIdx);
+        expect(S.idx(/^GRANT\b/)).toBeGreaterThan(rIdx);
+        // The existing "no grant to the logged-out role or PUBLIC" checks hold for this file too.
+        expect(S.code).not.toMatch(/\bGRANT\b[^;\n]*\bTO\b[^;\n]*\banon\b/i);
+        expect(S.code).not.toMatch(/\bGRANT\b[^;\n]*\bTO\b[^;\n]*\bPUBLIC\b(?!\.)/);
+        // Nothing reaches outside the routine and the column (one CREATE, no role switch, no default rights).
+        OUTSIDE_CHANGES.filter((re) => !/CREATE/.test(String(re))).forEach((re) => {
+            expect({ re: String(re), found: re.test(S.code) }).toEqual({ re: String(re), found: false });
+        });
+        expect(S.nstmts.filter((s) => /^CREATE\b/.test(s))).toHaveLength(1);
+    });
+
+    test('case 4: the column is generated by the routine and stored, with a two-capital-letter check', () => {
+        const add = S.nstmts.filter((s) => /^ALTER TABLE public\.sales_orders ADD COLUMN\b/.test(s));
+        expect(add).toEqual(['ALTER TABLE public.sales_orders ADD COLUMN IF NOT EXISTS ship_state text GENERATED ALWAYS AS(public.us_state_code(ship_province, ship_country)) STORED']);
+        expect(S.code).toContain('ADD COLUMN IF NOT EXISTS ship_state text GENERATED ALWAYS AS (public.us_state_code(ship_province, ship_country)) STORED');
+        const dropIdx = S.idx(/^ALTER TABLE public\.sales_orders DROP CONSTRAINT IF EXISTS sales_orders_ship_state_check$/);
+        const addIdx = S.idx(/^ALTER TABLE public\.sales_orders ADD CONSTRAINT sales_orders_ship_state_check CHECK\(/);
+        expect(dropIdx).toBeGreaterThan(S.idx(/^ALTER TABLE public\.sales_orders ADD COLUMN\b/));
+        expect(addIdx).toBeGreaterThan(dropIdx);
+        expect(S.stmts[addIdx]).toContain("ship_state IS NULL OR ship_state ~ '^[A-Z]{2}$'");
+        expect(S.nstmts.filter((s) => /^ALTER TABLE\b/.test(s))).toHaveLength(3);
+        expect(S.nstmts.filter((s) => /^COMMENT ON COLUMN public\.sales_orders\.ship_state IS '/.test(s))).toHaveLength(1);
+    });
+
+    test('case 5: one locked transaction, read-only before-record and self-check, variant rows, ledger read only, neutral wording', () => {
+        expect(S.nstmts.filter((s) => /^BEGIN$/.test(s))).toHaveLength(1);
+        expect(S.nstmts.filter((s) => /^COMMIT$/.test(s))).toHaveLength(1);
+        expect(S.code).not.toMatch(/\bROLLBACK\b/i);
+        expect(S.nstmts.slice(0, 5)).toEqual([
+            'BEGIN',
+            "SET LOCAL lock_timeout = '5s'",
+            'LOCK TABLE public.sales_ledger IN SHARE MODE',
+            'LOCK TABLE public.sales_orders IN ACCESS EXCLUSIVE MODE',
+            'DO $BODY$',
+        ]);
+        expect(S.nstmts[S.nstmts.length - 2]).toBe('COMMIT');
+        expect(S.nstmts[S.nstmts.length - 1]).toBe("NOTIFY pgrst, 'reload schema'");
+        // Planned statement order (comments aside).
+        const planned = [
+            /^BEGIN$/, /^SET LOCAL lock_timeout = '5s'$/, /^LOCK TABLE public\.sales_ledger IN SHARE MODE$/,
+            /^LOCK TABLE public\.sales_orders IN ACCESS EXCLUSIVE MODE$/, /^DO \$BODY\$$/,
+            /^CREATE OR REPLACE FUNCTION public\.us_state_code\(/, /^REVOKE ALL ON FUNCTION /, /^GRANT EXECUTE ON FUNCTION /,
+            /^ALTER TABLE public\.sales_orders ADD COLUMN /, /^ALTER TABLE public\.sales_orders DROP CONSTRAINT IF EXISTS /,
+            /^ALTER TABLE public\.sales_orders ADD CONSTRAINT /, /^DO \$BODY\$$/, /^COMMIT$/, /^NOTIFY pgrst, 'reload schema'$/,
+        ];
+        const main = S.nstmts.filter((s) => !/^COMMENT ON\b/.test(s));
+        expect(main).toHaveLength(planned.length);
+        planned.forEach((re, i) => expect({ i, s: main[i], ok: re.test(main[i] || '') }).toEqual({ i, s: main[i], ok: true }));
+        S.nstmts.map((s, i) => ({ s, i })).filter((x) => /^COMMENT ON\b/.test(x.s)).forEach(({ s, i }) => {
+            expect(s).toMatch(/^COMMENT ON (FUNCTION public\.us_state_code\(text, text\)|COLUMN public\.sales_orders\.ship_state) IS '/);
+            expect(i).toBeGreaterThan(fnIdx);
+        });
+        // Self-check right before COMMIT; the two DO blocks only read and raise.
+        expect(S.doStmts).toHaveLength(2);
+        expect(S.idx(/^COMMIT$/) - 1).toBe(S.nstmts.lastIndexOf('DO $BODY$'));
+        [before, check].forEach((b) => {
+            expect(b.length).toBeGreaterThan(0);
+            expect(stripStrings(b)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|EXECUTE)\b/i);
+        });
+        const written = [...before.matchAll(new RegExp(`set_config\\('${SETTING3}\\.([a-z_0-9]+)'`, 'g'))].map((m) => m[1]).sort();
+        const read = [...new Set([...check.matchAll(new RegExp(`current_setting\\('${SETTING3}\\.([a-z_0-9]+)'\\)`, 'g'))].map((m) => m[1]))].sort();
+        expect(written.length).toBeGreaterThan(5);
+        expect(read).toEqual(written);
+        ['a', 'b', 'c', 'd', 'e', 'f'].forEach((k) => {
+            expect({ k, found: check.includes(`RAISE EXCEPTION 'sales_orders_ship_state self-check (${k})`) }).toEqual({ k, found: true });
+        });
+        expect(check).toContain(`p.proconfig @> ARRAY['search_path=""']::text[]`);
+        expect(check).toMatch(/attgenerated = 's'/);
+        expect(check).toMatch(/RAISE NOTICE/);
+        VARIANTS.forEach((row) => expect({ row, found: checkRaw.includes(row) }).toEqual({ row, found: true }));
+        // The ledger is only read; no phone-app table; neutral wording.
+        LEDGER_WRITES.forEach((re) => expect({ re: String(re), found: re.test(S.code) }).toEqual({ re: String(re), found: false }));
+        PHONE_APP_TABLES.forEach((n) => expect({ n, found: S.text.toLowerCase().includes(n) }).toEqual({ n, found: false }));
+        const src = fs.readFileSync(WORDING_SOURCE, 'utf8');
+        const m = src.match(/const FORBIDDEN_WORDS = \[([^\]]*)\]/);
+        expect(m).not.toBeNull();
+        const words = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+        const text = S.text.toLowerCase();
+        words.forEach((w) => expect({ w, found: text.includes(w) }).toEqual({ w, found: false }));
+    });
+
+    test('case 6: the file names only the header table, the ledger, the admin check routine and the new routine', () => {
+        expect(publicNames(S.code)).toEqual(['is_admin', 'sales_ledger', 'sales_orders', 'us_state_code']);
+    });
+
+    test('case 7: rollback Section B (commented) holds the two drops in order and names this file; Section A is unchanged', () => {
+        const text = R.text.replace(/\r\n/g, '\n');
+        const at = text.indexOf('-- Section B');
+        expect(at).toBeGreaterThan(-1);
+        const secB = text.slice(at);
+        const lines = secB.split('\n');
+        const iBegin = lines.indexOf('-- BEGIN;');
+        const iCol = lines.indexOf('-- ALTER TABLE public.sales_orders DROP COLUMN IF EXISTS ship_state;');
+        const iFn = lines.indexOf('-- DROP FUNCTION IF EXISTS public.us_state_code(text, text);');
+        const iCommit = lines.indexOf('-- COMMIT;');
+        const iNotify = lines.indexOf("-- NOTIFY pgrst, 'reload schema';");
+        expect(iBegin).toBeGreaterThan(-1);
+        expect(iCol).toBe(iBegin + 1);
+        expect(iFn).toBe(iCol + 1);
+        expect(iCommit).toBe(iFn + 1);
+        expect(iNotify).toBe(iCommit + 1);
+        const secBHead = lines.slice(0, iBegin).join('\n');
+        expect(secBHead).toContain(`supabase/migrations/${SHIP_STATE_NAME}`);
+        expect(secBHead).not.toMatch(/not written yet/);
+        expect(secBHead).toMatch(/revert[^\n]*(screen|client)[^\n]*first|(screen|client)[^\n]*revert[^\n]*first/i);
+        // The active section is exactly the Batch 1 table drop with its guard and check.
+        expect(R.nstmts).toEqual(['BEGIN', 'DO $BODY$', 'DROP TABLE IF EXISTS public.sales_orders', 'DO $BODY$', 'COMMIT', "NOTIFY pgrst, 'reload schema'"]);
+        expect(publicNames(R.code)).toEqual(['sales_ledger', 'sales_orders']);
     });
 });
