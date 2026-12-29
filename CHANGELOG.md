@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.6] - 2026-12-28
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-3` (progress — pass 3 in `dacb1bc`) : **PROFIT FORENSICZ Phase 3** — New TAX BY STATE panel in the PROFIT FORENSICZ dialog (REVENUEZ → STATZ → any KPI row; "Tax by state" button in the GROUP BY header): tax charged, tax refunded and net tax per ship-to state for the current range, search, flags and drill, with a footer that matches the Sales tax (pass-through) figure to the cent, a red Close, Escape, and Loading / Error (Try again) / Empty states. The database now works out each order's 2-letter ship-to state once (a stored, self-filling column), so the screen no longer guesses states from address text; orders without a US state show as "Unknown" (typed `state:unknown`, with `state:other` still accepted). The spreadsheet backup restore skips the new computed column. Profit numbers are unchanged (live replay: 0 orders moved).
+
 ## [1.7.5] - 2026-12-28
 
 ### ✨ Features & Bug Fixes
