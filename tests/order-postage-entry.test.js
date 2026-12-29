@@ -19,6 +19,7 @@ const DELEGATOR_SRC = read('assets/js/system-event-delegator.js');
 const INDEX_HTML = read('index.html');
 const PF_BLOCK = INDEX_HTML.slice(INDEX_HTML.indexOf('<!-- PF:BEGIN -->'), INDEX_HTML.indexOf('<!-- PF:END -->') + '<!-- PF:END -->'.length);
 const ENTRY_BLOCK = ENGINE_SRC.slice(ENGINE_SRC.indexOf('// --- ORDER POSTAGE ENTRY (BEGIN) ---'), ENGINE_SRC.indexOf('// --- ORDER POSTAGE ENTRY (END) ---'));
+let realShipStateRead; // Phase 3 Batch 3: the real state-only read, restored in afterAll
 
 beforeAll(() => {
     document.body.innerHTML = PF_BLOCK;
@@ -37,6 +38,13 @@ beforeAll(() => {
         this.dispatchEvent(new window.Event('close'));
     };
     window.Element.prototype.scrollIntoView = function () {};
+    // PROFIT FORENSICZ Phase 3 Batch 3: opening the dialog may read the stored ship-to states. This file counts the
+    // calls of its recording mock client, so the state-only read is stubbed here (restored in afterAll).
+    realShipStateRead = window.refreshSalesOrderShipStates;
+    window.refreshSalesOrderShipStates = jest.fn(async () => ({ ok: true, skipped: 'covered' }));
+});
+afterAll(() => {
+    window.refreshSalesOrderShipStates = realShipStateRead;
 });
 
 // ---------- shared fixtures ----------

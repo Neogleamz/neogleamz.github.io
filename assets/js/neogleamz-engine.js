@@ -2687,6 +2687,188 @@ window.fetchAllSalesLedgerRows = async function(client) {
 })();
 
 // ==========================================
+// ORDER SHIP-TO STATE STORE (PROFIT FORENSICZ Phase 3 Batch 3, plan docs/plans/feat-profit-forensicz-phase-3-pass3.md)
+// The 2-letter ship-to state the database derives into sales_orders.ship_state. It has its own store, status
+// and version, filled only by a separate state-only read (order_id, ship_state), so a missing column, a failed
+// read or a bad value can only make the state views say "not loaded": it shares nothing with the money header
+// store above and never adds a key to an engine row. Values are validated codes (^[A-Z]{2}$) or null.
+// ==========================================
+(function () {
+    const SHIP_STATE_ID_MAX = 64;
+    const SHIP_STATE_CODE = /^[A-Z]{2}$/;
+    const SHIP_STATE_SELECT = 'order_id, ship_state';
+    const SHIP_STATE_FRESH_MS = 10 * 60 * 1000; // a good read older than this is read again
+    const SHIP_STATE_THROTTLE_MS = 20 * 1000; // while 'ok', at most one read started per window
+
+    let shipStates = new Map();
+    let shipStateVersion = 0;
+    let lastGoodReadAt = null;
+    let lastReadStartedAt = null;
+    let inFlightRead = null;
+    let generation = 0; // bumped by the test seam so a read started before a reset never lands after it
+
+    window.salesOrderShipStateStatus = 'unloaded';
+
+    const isShipStateOrderId = (id) => typeof id === 'string' && id.trim() !== '' && id.length <= SHIP_STATE_ID_MAX;
+    const toShipStateCode = (v) => (typeof v === 'string' && SHIP_STATE_CODE.test(v) ? v : null);
+    const sameShipStates = (a, b) => {
+        if (a.size !== b.size) return false;
+        for (const [k, v] of b) {
+            if (!a.has(k) || a.get(k) !== v) return false;
+        }
+        return true;
+    };
+
+    /**
+     * Version of the state store: goes up whenever the map content or the status changes (unloaded to ok,
+     * unloaded to error, error to ok, a content change); an identical reload leaves it alone.
+     * @returns {number}
+     */
+    window.getSalesOrderShipStateVersion = function () {
+        return shipStateVersion;
+    };
+
+    /**
+     * Stores the result of the state-only read. Never throws. A good result (an array of rows) replaces the map
+     * and sets 'ok': rows with an order id that is not non-empty text of at most 64 characters are skipped; a
+     * ship_state that is not exactly two capital letters is stored as null. An error, a non-array or an
+     * unreadable result sets 'error' only when the store was 'unloaded'; a good map and status are kept.
+     * @param {{data: *, error: *}} result - Query result with rows { order_id, ship_state }.
+     * @returns {{status: ('unloaded'|'ok'|'error'), count: number, changed: boolean}}
+     *   count = entries in the store; changed = the version moved.
+     */
+    window.applySalesOrderShipStatesResult = function (result) {
+        let next = null;
+        try {
+            if (result && typeof result === 'object' && !result.error && Array.isArray(result.data)) {
+                const built = new Map();
+                result.data.forEach(row => {
+                    if (row === null || typeof row !== 'object' || Array.isArray(row)) return;
+                    const orderId = row.order_id;
+                    if (!isShipStateOrderId(orderId)) return;
+                    built.set(orderId, toShipStateCode(row.ship_state));
+                });
+                next = built;
+            }
+        } catch (_e) {
+            next = null;
+        }
+        const prevStatus = window.salesOrderShipStateStatus;
+        let changed = false;
+        if (next !== null) {
+            changed = prevStatus !== 'ok' || !sameShipStates(shipStates, next);
+            shipStates = next;
+            window.salesOrderShipStateStatus = 'ok';
+            lastGoodReadAt = Date.now();
+        } else if (prevStatus === 'unloaded') {
+            window.salesOrderShipStateStatus = 'error';
+            changed = true;
+        }
+        if (changed) shipStateVersion += 1;
+        return { status: window.salesOrderShipStateStatus, count: shipStates.size, changed };
+    };
+
+    /**
+     * The stored 2-letter ship-to state of one order, or null when the store is not 'ok', the id is not text,
+     * the order has no entry, or its entry is empty.
+     * @param {string} orderId
+     * @returns {?string}
+     */
+    window.getSalesOrderShipState = function (orderId) {
+        if (window.salesOrderShipStateStatus !== 'ok' || typeof orderId !== 'string') return null;
+        const code = shipStates.get(orderId);
+        return typeof code === 'string' ? code : null;
+    };
+
+    /** One keyset read of (order_id, ship_state), applied unless the store was reset meanwhile. Never throws. */
+    const readShipStates = async (db, readGeneration) => {
+        let res;
+        try {
+            res = await window.fetchAllRowsByKeyset((afterKey, pageSize) => {
+                let q = db.from('sales_orders').select(SHIP_STATE_SELECT);
+                if (afterKey !== null) q = q.gt('order_id', afterKey);
+                return q.order('order_id', { ascending: true }).limit(pageSize);
+            }, { pageSize: 1000, maxPages: 100, key: 'order_id' });
+        } catch (e) {
+            res = { data: null, error: e };
+        }
+        if (readGeneration !== generation) return { ok: false, changed: false, error: new Error('State store was reset') };
+        const good = !!res && !res.error && Array.isArray(res.data);
+        const applied = window.applySalesOrderShipStatesResult(good ? res : { data: null, error: (res && res.error) || new Error('State read failed') });
+        return good ? { ok: true, changed: applied.changed } : { ok: false, changed: applied.changed, error: res && res.error };
+    };
+
+    /**
+     * A copy of a good read's result with `missing` = how many of the caller's valid ids (each counted once)
+     * still have no entry in the store. Any other result is returned as it is. A copy, so callers sharing one
+     * in-flight read each get their own count.
+     */
+    const withMissingCount = (res, ids) => {
+        if (!res || res.ok !== true || res.skipped) return res;
+        let missing = 0;
+        new Set(ids).forEach(id => { if (!shipStates.has(id)) missing += 1; });
+        return Object.assign({}, res, { missing });
+    };
+
+    /**
+     * State-only read of sales_orders (order_id, ship_state; keyset pages of 1000 on order_id). Never throws,
+     * reads no other table and touches nothing but this store. Decision order: a read already in flight is
+     * shared; store 'ok' + every valid id (non-empty text, at most 64 characters) has an entry + last good
+     * read under 10 minutes old resolves { ok: true, skipped: 'covered' }; store 'ok' + a read started under
+     * 20 seconds ago resolves { ok: true, skipped: 'throttled', retryAfterMs } (a store that is not 'ok' is
+     * never throttled); no usable client resolves { ok: false, skipped: 'no-client' } and changes nothing;
+     * otherwise it reads and applies through applySalesOrderShipStatesResult. A good read (its own or a shared
+     * one) resolves { ok: true, changed, missing }: missing = how many of this caller's valid ids (each counted
+     * once) still have no entry, for example an order whose sales_orders row was not committed yet when the read
+     * ran. Skipped and failed results carry no missing count.
+     * @param {Object} [client] - Supabase client (defaults to the global supabaseClient).
+     * @param {Array<string>} [orderIds] - Order ids the caller needs a state entry for.
+     * @returns {Promise<{ok: boolean, changed?: boolean, missing?: number,
+     *   skipped?: ('covered'|'throttled'|'no-client'), retryAfterMs?: number, error?: *}>}
+     */
+    window.refreshSalesOrderShipStates = async function (client, orderIds) {
+        try {
+            const ids = Array.isArray(orderIds) ? orderIds.filter(isShipStateOrderId) : [];
+            if (inFlightRead) return withMissingCount(await inFlightRead, ids);
+            const now = Date.now();
+            if (window.salesOrderShipStateStatus === 'ok') {
+                const fresh = lastGoodReadAt !== null && now - lastGoodReadAt < SHIP_STATE_FRESH_MS;
+                if (fresh && ids.every(id => shipStates.has(id))) return { ok: true, skipped: 'covered' };
+                if (lastReadStartedAt !== null && now - lastReadStartedAt < SHIP_STATE_THROTTLE_MS) {
+                    return { ok: true, skipped: 'throttled', retryAfterMs: SHIP_STATE_THROTTLE_MS - (now - lastReadStartedAt) };
+                }
+            }
+            const db = client || (typeof supabaseClient !== 'undefined' ? supabaseClient : null);
+            if (!db || typeof db.from !== 'function') return { ok: false, skipped: 'no-client' };
+            lastReadStartedAt = now;
+            const read = readShipStates(db, generation);
+            inFlightRead = read;
+            try {
+                return withMissingCount(await read, ids);
+            } finally {
+                if (inFlightRead === read) inFlightRead = null;
+            }
+        } catch (e) {
+            return { ok: false, error: e };
+        }
+    };
+
+    /**
+     * TEST-ONLY seam (never called by production code): status back to 'unloaded', map cleared, throttle
+     * clock, freshness clock and in-flight read cleared, version bumped.
+     */
+    window.__resetSalesOrderShipStatesForTest = function () {
+        shipStates = new Map();
+        lastGoodReadAt = null;
+        lastReadStartedAt = null;
+        inFlightRead = null;
+        generation += 1;
+        window.salesOrderShipStateStatus = 'unloaded';
+        shipStateVersion += 1;
+    };
+})();
+
+// ==========================================
 // SALES LEDGER CATCH-UP REFRESH (sales-only, no repaint)
 // ==========================================
 // Used by system-realtime-sync.js after a reconnect / wake / online / login / ORDERZ open, because Realtime

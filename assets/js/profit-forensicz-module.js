@@ -10,6 +10,9 @@
  *    markup in index.html plus <template> clones and createElement, with textContent only.
  *  - Attributes carry only integer indices and allowlisted enum keys, never an order id, SKU,
  *    tracking number, city, state or zip.
+ *  - Ship-to state (Phase 3 Batch 3, docs/plans/feat-profit-forensicz-phase-3-pass3.md) is the stored code read
+ *    through the engine accessor and kept only if it is in the module's own state allowlist; its display name
+ *    comes from that allowlist, never from database text.
  *  - The only innerHTML use is the serialization read of a detached print container.
  *  - Export CSV is built from an explicit column allowlist (never the engine row spread).
  *
@@ -176,10 +179,14 @@
     const CHIP_MAX = 3;
 
     /**
-     * Ship-to state lookup (50 states + DC + 5 territories). Buyer-typed province text is normalized
-     * (lowercase, dots removed, whitespace to "-") and looked up in a frozen Map; a miss is 'other'.
-     * The raw text is never stored on the order, displayed or exported.
+     * Ship-to states (50 states + DC + 5 territories), Phase 3 Batch 3. Each order's state is the 2-letter code the
+     * database derives into sales_orders.ship_state (public.us_state_code), read through the engine accessor
+     * window.getSalesOrderShipState and accepted only if it is in STATE_NAME; anything else, or a store that is not
+     * loaded, is 'unknown'. Province text on the ledger rows is never read, stored, displayed or exported.
+     * STATE_LOOKUP only parses text the USER types into a `state:` filter (cut to 64, lowercase, dots removed,
+     * trimmed, whitespace to "-"); the database routine holds the same 115 keys (a test compares them).
      */
+    const STATE_UNKNOWN = 'unknown';
     const US_STATES = Object.freeze([
         ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'], ['CA', 'California'], ['CO', 'Colorado'],
         ['CT', 'Connecticut'], ['DE', 'Delaware'], ['FL', 'Florida'], ['GA', 'Georgia'], ['HI', 'Hawaii'], ['ID', 'Idaho'],
@@ -203,21 +210,26 @@
         STATE_LOOKUP.set(normStateText(p[1]), p[0]);
     });
     [['washington-dc', 'DC'], ['virgin-islands', 'VI'], ['united-states-virgin-islands', 'VI']].forEach(function (p) { STATE_LOOKUP.set(p[0], p[1]); });
-    /** Normalized shipping_country values that count as the United States (production stores "United States"). */
-    const US_COUNTRY = new Set(['us', 'usa', 'united states', 'united states of america']);
 
-    /** Province text + country text -> canonical 2-letter code, or 'other' (non-US, blank country, typo, hostile). */
-    function stateKeyOf(row) {
-        if (!row) return 'other';
-        const country = String(row.shipping_country === null || row.shipping_country === undefined ? '' : row.shipping_country)
-            .slice(0, 64).toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
-        if (!US_COUNTRY.has(country)) return 'other';
-        const code = STATE_LOOKUP.get(normStateText(row.shipping_province));
-        return code === undefined ? 'other' : code;
+    /** User-typed state text (code or name) -> canonical 2-letter code, or null (typo, hostile, empty). Input parsing only. */
+    function stateCodeFromText(text) {
+        const code = STATE_LOOKUP.get(normStateText(text));
+        return code === undefined ? null : code;
+    }
+    /** [key, code] pairs of the typed-text lookup (test seam: compared key for key with the database routine). */
+    function stateLookupEntries() {
+        return Array.from(STATE_LOOKUP.entries());
+    }
+    /** An order's ship-to state key: the stored code when it is an allowlisted state, else 'unknown'. Never throws. */
+    function storedStateKeyOf(orderId) {
+        if (typeof window.getSalesOrderShipState !== 'function') return STATE_UNKNOWN;
+        let code;
+        try { code = window.getSalesOrderShipState(orderId); } catch (_e) { return STATE_UNKNOWN; }
+        return typeof code === 'string' && STATE_NAME.has(code) ? code : STATE_UNKNOWN;
     }
     function stateLabel(key) {
         const name = STATE_NAME.get(key);
-        return name === undefined ? 'Other / unknown' : name;
+        return name === undefined ? 'Unknown' : name;
     }
 
     const LENS_INFO = Object.freeze({
@@ -356,7 +368,8 @@
     }
 
     // ---------------------------------------------------------------------------------
-    // Journal builder (plan 4.2). Pure and read-only: never mutates rows, never calls the engine.
+    // Journal builder (plan 4.2). Read-only: never mutates rows. Its only engine call is the read-only ship-to
+    // state accessor (Phase 3 Batch 3), so the journal is rebuilt when the state version changes (getJournal).
     // ---------------------------------------------------------------------------------
 
     function cmpRow(a, b) {
@@ -373,7 +386,7 @@
             flags: [], lines: [], searchBlob: '',
             taxCollectedCents: 0, cogsSnapshotCents: 0, cogsFallbackCents: 0, actualInputs: false, refundCount: 0,
             // Phase 2 (additive; journal version stays 1). Group keys and filter blobs, computed once here.
-            stateKey: 'other', leadKey: '', leadLabel: '', carrierType: 'Standard', typeTokens: [],
+            stateKey: STATE_UNKNOWN, leadKey: '', leadLabel: '', carrierType: 'Standard', typeTokens: [],
             skuBlob: '', recipeBlob: '', orderLower: '', storedNetCents: null, driftCents: 0
         };
 
@@ -470,11 +483,8 @@
 
         // Group keys and filter fields (plan feat-profit-forensicz-phase-2-1.md section 6).
         order.carrierType = typeKeyOf(head.transaction_type);
-        let stateRow = null;
-        const hasProvince = function (r) { return !!r && r.shipping_province !== null && r.shipping_province !== undefined && String(r.shipping_province).trim() !== ''; };
-        if (hasProvince(carrierRow)) stateRow = carrierRow;
-        for (let k = 0; stateRow === null && k < rows.length; k++) if (hasProvince(rows[k])) stateRow = rows[k];
-        order.stateKey = stateKeyOf(stateRow);
+        // Ship-to state: the stored code from the engine's state store (never the rows' province text).
+        order.stateKey = storedStateKeyOf(orderId);
         // Lead line: largest revenue, then largest COGS, then lowest line index (rows are already in a fixed order).
         let lead = -1;
         for (let k = 0; k < order.lines.length; k++) {
@@ -701,7 +711,8 @@
         bad_flag: 'not a known Red Flag key',
         bad_text: 'use 1 to 40 characters',
         negation: 'excluding with a minus is not supported yet',
-        too_many: 'too many filters (8 is the limit)'
+        too_many: 'too many filters (8 is the limit)',
+        state_not_loaded: 'ship-to states are not loaded yet'
     });
     const MAX_CLAUSES = 8;
     const TEXT_VALUE_MAX = 40;
@@ -792,9 +803,10 @@
         if (name === 'type') return TYPE_VALUE_SET.has(v) ? { clause: { kind: 'type', value: v } } : { err: 'bad_type' };
         if (name === 'ch') return CHANNEL_VALUE.has(v) ? { clause: { kind: 'ch', value: CHANNEL_VALUE.get(v) } } : { err: 'bad_channel' };
         if (name === 'state') {
-            if (v === 'other') return { clause: { kind: 'state', value: 'other' } };
-            const code = STATE_LOOKUP.get(normStateText(v));
-            return code === undefined ? { err: 'bad_state' } : { clause: { kind: 'state', value: code } };
+            // `unknown` (and the older alias `other`) selects orders with no stored ship-to state.
+            if (v === 'other' || v === STATE_UNKNOWN) return { clause: { kind: 'state', value: STATE_UNKNOWN } };
+            const code = stateCodeFromText(v);
+            return code === null ? { err: 'bad_state' } : { clause: { kind: 'state', value: code } };
         }
         if (name === 'flag') return FLAG_SET.has(v) ? { clause: { kind: 'flag', value: v } } : { err: 'bad_flag' };
         if (TEXT_FIELD.has(name)) {
@@ -809,15 +821,16 @@
     /**
      * Splits a normalized query into plain words, filter clauses and pieces that are NOT applied.
      * Never throws. `overflow` counts clause pieces past the 8-clause limit that are folded into one
-     * `too_many` entry. Memoized on the last query string.
-     * @returns {{plain:string[], clauses:Object[], invalid:{text:string, reasonKey:string}[], overflow:number}}
+     * `too_many` entry. `clauseText[i]` is the typed piece that produced `clauses[i]` (used to name a clause that is
+     * not applied, see effectiveQuery). Memoized on the last query string.
+     * @returns {{plain:string[], clauses:Object[], clauseText:string[], invalid:{text:string, reasonKey:string}[], overflow:number}}
      */
     function parseQuery(q) {
         const query = typeof q === 'string' ? q : '';
         if (parseMemo !== null && parseMemoQ === query) return parseMemo;
         let out;
         try {
-            out = { plain: [], clauses: [], invalid: [], overflow: 0 };
+            out = { plain: [], clauses: [], clauseText: [], invalid: [], overflow: 0 };
             const tokens = query ? query.split(' ') : [];
             let tooMany = null;
             for (let i = 0; i < tokens.length; i++) {
@@ -835,6 +848,7 @@
                         continue;
                     }
                     out.clauses.push(r.clause);
+                    out.clauseText.push(tok);
                 } else if (/^[a-z]{1,12}$/.test(key)) {
                     out.invalid.push({ text: tok, reasonKey: 'unknown_filter' });
                 } else if ((key.charAt(0) === '-' || key.charAt(0) === '!') && /^[a-z]{1,12}$/.test(key.slice(1))) {
@@ -844,7 +858,7 @@
                 }
             }
         } catch (_e) {
-            out = { plain: query ? query.split(' ').filter(function (t) { return t !== ''; }) : [], clauses: [], invalid: [{ text: query.slice(0, 80), reasonKey: 'unknown_filter' }], overflow: 0 };
+            out = { plain: query ? query.split(' ').filter(function (t) { return t !== ''; }) : [], clauses: [], clauseText: [], invalid: [{ text: query.slice(0, 80), reasonKey: 'unknown_filter' }], overflow: 0 };
         }
         parseMemoQ = query;
         parseMemo = out;
@@ -1116,16 +1130,39 @@
         try { if (typeof window.sysLog === 'function') window.sysLog('[PROFIT FORENSICZ] ' + msg, !!isError, null, true); } catch (_e) { /* logging is best effort */ }
     }
 
-    /** Returns the memoized journal for the current window.processedSalesDB, or null before the engine has run. */
+    /** journal -> ship-to state version it was built with (kept beside the journal, never a key on it). */
+    const journalStateVersion = new WeakMap();
+
+    /** Version of the engine's ship-to state store (content or status change); 0 when the engine is absent. */
+    function shipStateVersion() {
+        if (typeof window.getSalesOrderShipStateVersion !== 'function') return 0;
+        try {
+            const v = window.getSalesOrderShipStateVersion();
+            return typeof v === 'number' ? v : 0;
+        } catch (_e) { return 0; }
+    }
+
+    /** True when the memo holds a journal for these rows built with the current ship-to state version. */
+    function isJournalFresh(rows) {
+        const j = journalMemo.get(rows);
+        return !!j && journalStateVersion.get(j) === shipStateVersion();
+    }
+
+    /**
+     * Returns the memoized journal for the current window.processedSalesDB, or null before the engine has run.
+     * Rebuilt when the rows change or the ship-to state version moved (a state load after the first build).
+     */
     function getJournal() {
         const rows = window.processedSalesDB;
         if (!Array.isArray(rows)) return null;
+        const version = shipStateVersion();
         let j = journalMemo.get(rows);
-        if (!j) {
+        if (!j || journalStateVersion.get(j) !== version) {
             const t0 = Date.now();
             j = buildProfitJournal(rows);
             lastBuildMs = Date.now() - t0;
             journalMemo.set(rows, j);
+            journalStateVersion.set(j, version);
             log('journal built: ' + rows.length + ' rows, ' + j.orders.length + ' orders, ' + lastBuildMs + ' ms');
         }
         return j;
@@ -1313,7 +1350,7 @@
     function freshState(lens, sort) {
         return {
             lens: lens, range: 'all', q: '', flag: null, focus: null, sort: { key: sort.key, dir: sort.dir }, drawerOrderId: null,
-            from: 0, to: 0, group: 'none', gsel: null, customOpen: false
+            from: 0, to: 0, group: 'none', gsel: null, customOpen: false, taxOpen: false
         };
     }
 
@@ -1362,6 +1399,24 @@
         return sub;
     }
 
+    /**
+     * While the ship-to states are not loaded ('unloaded' or 'error'), a typed `state:` clause would silently match
+     * every order (state:unknown) or none (state:tx). Such clauses are moved to the not-applied list with the fixed
+     * reason `state_not_loaded`, so the hint shows it and Export / Print pause. Returns a copy; the memoized parse
+     * object is never changed. Any other parse is returned as is.
+     */
+    function effectiveQuery(parsed) {
+        if (shipStatesReady() || !parsed.clauses.some(function (c) { return c.kind === 'state'; })) return parsed;
+        const out = { plain: parsed.plain.slice(), clauses: [], clauseText: [], invalid: parsed.invalid.slice(), overflow: parsed.overflow };
+        parsed.clauses.forEach(function (c, i) {
+            const text = parsed.clauseText && typeof parsed.clauseText[i] === 'string' ? parsed.clauseText[i] : 'state';
+            if (c.kind === 'state') { out.invalid.push({ text: text, reasonKey: 'state_not_loaded' }); return; }
+            out.clauses.push(c);
+            out.clauseText.push(text);
+        });
+        return out;
+    }
+
     function computeView() {
         const orders = journal.orders;
         // Read the clock once per render (L-5): every range in this render uses the same "now".
@@ -1370,7 +1425,7 @@
         if (state.range === 'custom' && !isValidCustom(state.from, state.to)) { state.range = 'all'; state.from = 0; state.to = 0; }
         if (!GROUP_SET.has(state.group)) state.group = 'none';
         if (state.gsel && !drillActive(state.group, state.gsel)) state.gsel = null;
-        const parsed = parseQuery(state.q);
+        const parsed = effectiveQuery(parseQuery(state.q));
         const r = resolveScope(orders, { range: state.range, from: state.from, to: state.to, parsed: parsed, flag: state.flag, dim: state.group, gsel: state.gsel }, now);
         const sums = summarizeOrders(orders, r.scope);
         const preSums = summarizeOrders(orders, r.scoped); // Red Flagz counts: range + filters + drill, ignoring the flag (D-2)
@@ -1785,6 +1840,8 @@
 
     // ---- GROUP BY pivot (B2.2). Fail-soft: its own try/catch, never touches the ledger's refs. ----
 
+    const PIVOT_STATE_LOADING = 'Loading ship-to states...';
+    const PIVOT_STATE_ERROR = 'Ship-to states did not load. Pick State again to try again.';
     const PIVOT_MONEY = Object.freeze(['charges', 'refunds', 'taxPassthrough', 'gross', 'fees', 'postage', 'cogs', 'net']);
     const PIVOT_TOTAL_KEYS = Object.freeze(['orders', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net']);
 
@@ -1812,6 +1869,11 @@
         });
         view.groups = [];
         if (state.group === 'none') { setPivotMessage('Pick a grouping to see where money is made or lost.'); return; }
+        // Grouping by State needs the stored ship-to states: never show an all-"Unknown" pivot as if it were fact.
+        if (state.group === 'state' && !shipStatesReady()) {
+            setPivotMessage(window.salesOrderShipStateStatus === 'unloaded' ? PIVOT_STATE_LOADING : PIVOT_STATE_ERROR);
+            return;
+        }
         try {
             const groups = groupOrders(journal.orders, view.groupSource, state.group);
             view.groups = groups;
@@ -1856,6 +1918,218 @@
             setPivotMessage('Group-by is unavailable. The bridge and ledger are still correct.');
             log('group-by failed: ' + (e && e.message ? e.message : 'unknown error'), true);
         }
+    }
+
+    // ---- TAX BY STATE panel (Phase 3 Batch 3). Built with el() / textContent only; state names come from STATE_NAME. ----
+
+    const TAX_TEXT = Object.freeze({
+        loading: 'Loading ship-to states...',
+        updating: 'Updating tax by state...',
+        error: 'Ship-to states could not be loaded, so tax cannot be split by state right now.',
+        journal: 'Tax by state is unavailable until the profit journal loads.',
+        mismatch: 'Tax by state could not be reconciled with the sales tax total, so it is hidden.',
+        empty: 'No tax recorded for this range.'
+    });
+    const TAX_MISMATCH_LOG = 'tax by state did not reconcile with the sales tax total; the panel is hidden';
+    const TAX_TOTAL_KEYS = Object.freeze(['orders', 'charged', 'refunded', 'net']);
+
+    /**
+     * Sales tax per ship-to state over `idxs` (pure, integer cents, no new field on the order). Per order:
+     * charged = taxCollectedCents, net = 0 - cents.taxPassthrough (the amount passed through to the state),
+     * refunded = charged - net. Rows are net high to low, ties by code, Unknown last; the totals are the footer
+     * and their net equals 0 - summarizeOrders(...).cents.taxPassthrough of the same scope.
+     * @param {{orders:Array}} j - the profit journal.
+     * @param {number[]} idxs - order indexes in scope.
+     * @returns {{rows:{key:string, label:string, orders:number, charged:number, refunded:number, net:number}[],
+     *   totals:{orders:number, charged:number, refunded:number, net:number}}}
+     */
+    function taxByState(j, idxs) {
+        const orders = j && Array.isArray(j.orders) ? j.orders : [];
+        const list = Array.isArray(idxs) ? idxs : orders.map(function (_o, i) { return i; });
+        const acc = new Map(); // Map, not {}: a key is never used as an object property name
+        const totals = { orders: 0, charged: 0, refunded: 0, net: 0 };
+        for (let i = 0; i < list.length; i++) {
+            const o = orders[list[i]];
+            const key = STATE_NAME.has(o.stateKey) ? o.stateKey : STATE_UNKNOWN;
+            const charged = o.taxCollectedCents;
+            const net = 0 - o.cents.taxPassthrough;
+            const refunded = charged - net;
+            let g = acc.get(key);
+            if (!g) { g = { key: key, label: stateLabel(key), orders: 0, charged: 0, refunded: 0, net: 0 }; acc.set(key, g); }
+            g.orders += 1; g.charged += charged; g.refunded += refunded; g.net += net;
+            totals.orders += 1; totals.charged += charged; totals.refunded += refunded; totals.net += net;
+        }
+        const rows = Array.from(acc.values()).sort(function (a, b) {
+            const au = a.key === STATE_UNKNOWN; const bu = b.key === STATE_UNKNOWN;
+            if (au !== bu) return au ? 1 : -1;
+            return (b.net - a.net) || cmpPlain(a.key, b.key);
+        });
+        return { rows: rows, totals: totals };
+    }
+
+    /**
+     * What the TAX BY STATE panel shows (pure; every text is a fixed constant). Order of checks: store not loaded
+     * (loading), store failed or unknown (error, with Try again), no result (error), footer net differs from the
+     * sales tax pass-through of the same scope (mismatch: no figures, no Try again), nothing taxed (empty), else success.
+     * @param {{storeStatus:string, result:?{rows:Array, totals:Object}, expectedNetCents:number}} input
+     * @returns {{kind:('loading'|'error'|'mismatch'|'empty'|'success'), text:string, retry:boolean, rows?:Array, totals?:Object}}
+     */
+    function taxPanelView(input) {
+        const p = input || {};
+        if (p.storeStatus === 'unloaded') return { kind: 'loading', text: TAX_TEXT.loading, retry: false };
+        if (p.storeStatus !== 'ok') return { kind: 'error', text: TAX_TEXT.error, retry: true };
+        const r = p.result;
+        if (!r || !Array.isArray(r.rows) || !r.totals) return { kind: 'error', text: TAX_TEXT.error, retry: true };
+        if (r.totals.net !== p.expectedNetCents) return { kind: 'mismatch', text: TAX_TEXT.mismatch, retry: false };
+        const anyTax = r.rows.some(function (x) { return x.charged !== 0 || x.refunded !== 0 || x.net !== 0; });
+        if (!anyTax) return { kind: 'empty', text: TAX_TEXT.empty, retry: false };
+        return { kind: 'success', text: '', retry: false, rows: r.rows, totals: r.totals };
+    }
+
+    /** Shows a fixed message instead of the table (old figures are cleared); the Try again wrapper only when asked. */
+    function paintTaxUnavailable(text, withRetry) {
+        if (!refs) return;
+        if (refs['tax-wrap']) refs['tax-wrap'].hidden = true;
+        if (refs['tax-rows']) refs['tax-rows'].replaceChildren();
+        if (refs['tax-msg']) { refs['tax-msg'].hidden = false; refs['tax-msg'].textContent = text; }
+        if (refs['tax-retry-wrap']) refs['tax-retry-wrap'].hidden = !withRetry;
+    }
+
+    /** Closed: hidden and collapsed, no work. Open: paints exactly what taxPanelView decides for the current scope. */
+    function renderTaxPanel() {
+        if (!refs || !refs['tax-panel']) return;
+        const open = !!(state && state.taxOpen);
+        refs['tax-panel'].hidden = !open;
+        if (refs['tax-open']) refs['tax-open'].setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (!open) return;
+        if (!journal || !view) { paintTaxUnavailable(TAX_TEXT.updating, false); return; }
+        let result;
+        try {
+            result = taxByState(journal, view.scope);
+        } catch (e) {
+            result = null; // taxPanelView turns a missing result into the Error state
+            log('tax by state failed: ' + (e && e.message ? e.message : 'unknown error'), true);
+        }
+        const v = taxPanelView({ storeStatus: window.salesOrderShipStateStatus, result: result, expectedNetCents: 0 - view.sums.cents.taxPassthrough });
+        if (v.kind !== 'success') {
+            if (v.kind === 'mismatch') log(TAX_MISMATCH_LOG, true);
+            paintTaxUnavailable(v.text, v.retry);
+            return;
+        }
+        if (!refs['tax-rows'] || !refs['tax-table'] || !refs['tax-wrap']) return;
+        const frag = window.document.createDocumentFragment();
+        v.rows.forEach(function (r) {
+            const tr = el('tr');
+            const head = el('th', null, r.label);
+            head.scope = 'row';
+            head.setAttribute('data-pf-tax-state', 'true');
+            tr.appendChild(head);
+            [String(r.orders), fmtCents(r.charged), fmtCents(r.refunded), fmtCents(r.net)].forEach(function (t) { tr.appendChild(el('td', 'pf-num', t)); });
+            frag.appendChild(tr);
+        });
+        refs['tax-rows'].replaceChildren(frag);
+        const t = v.totals;
+        const foot = { orders: String(t.orders), charged: fmtCents(t.charged), refunded: fmtCents(t.refunded), net: fmtCents(t.net) };
+        refs['tax-table'].querySelectorAll('[data-pf-ttotal]').forEach(function (cell) {
+            const k = cell.getAttribute('data-pf-ttotal');
+            if (TAX_TOTAL_KEYS.indexOf(k) !== -1) cell.textContent = foot[k];
+        });
+        if (refs['tax-msg']) { refs['tax-msg'].hidden = true; refs['tax-msg'].textContent = ''; }
+        if (refs['tax-retry-wrap']) refs['tax-retry-wrap'].hidden = true;
+        refs['tax-wrap'].hidden = false;
+    }
+
+    /** Collapses the panel on open (like resetRangePanel); the retry timer of an earlier open is already cleared. */
+    function resetTaxPanel() {
+        if (!refs) return;
+        if (refs['tax-panel']) refs['tax-panel'].hidden = true;
+        if (refs['tax-open']) refs['tax-open'].setAttribute('aria-expanded', 'false');
+        if (refs['tax-retry']) refs['tax-retry'].disabled = false;
+    }
+
+    /** Close button, a second press of the open button, and the Escape ladder: collapse and return focus to the open button. */
+    function closeTaxPanel() {
+        state.taxOpen = false;
+        renderTaxPanel();
+        if (refs && refs['tax-open']) refs['tax-open'].focus({ preventScroll: true });
+    }
+
+    // ---- Ship-to state read (state-only; the engine decides whether a query is needed). ----
+
+    let shipReadInFlight = null;  // the module's one pending call of window.refreshSalesOrderShipStates
+    let shipRetryTimer = null;    // the one trailing retry after a throttled call (cleared when the dialog closes)
+
+    function shipStatesReady() { return window.salesOrderShipStateStatus === 'ok'; }
+
+    /** Unique order ids of the current sales rows, keyed exactly like buildProfitJournal (blank ids skipped). */
+    function currentOrderIds() {
+        const rows = window.processedSalesDB;
+        const ids = [];
+        if (!Array.isArray(rows)) return ids;
+        const seen = new Set();
+        try {
+            for (let i = 0; i < rows.length; i++) {
+                const r = rows[i];
+                if (!r) continue;
+                const id = String(r.order_id === null || r.order_id === undefined ? '' : r.order_id);
+                if (id === '' || seen.has(id)) continue;
+                seen.add(id);
+                ids.push(id);
+            }
+        } catch (_e) { /* a malformed row: pass the ids read so far (the journal build reports the fault) */ }
+        return ids;
+    }
+
+    function clearShipStateRetry() {
+        if (shipRetryTimer !== null) { window.clearTimeout(shipRetryTimer); shipRetryTimer = null; }
+    }
+
+    /**
+     * Asks the engine to read the ship-to states if any are missing or old. When the state version moved (content
+     * or status) and the dialog is open, re-renders through repaintFromFreshData. A throttled call, or a full read
+     * that still leaves an order without an entry (missing > 0, e.g. its sales_orders row was written after the
+     * read ran; sales_orders is not on realtime), schedules one trailing retry: after retryAfterMs when given
+     * (capped at 60 s), else after 20 s (the engine's throttle window). The retry itself never schedules another;
+     * closing the dialog cancels it. Never rejects; one call in flight at a time.
+     * @param {boolean} fromRetry - true for the trailing retry.
+     * @returns {Promise<*>}
+     */
+    function refreshMissingShipStates(fromRetry) {
+        if (shipReadInFlight) return shipReadInFlight;
+        if (typeof window.refreshSalesOrderShipStates !== 'function') return Promise.resolve(null);
+        const before = shipStateVersion();
+        let call;
+        try {
+            call = Promise.resolve(window.refreshSalesOrderShipStates(undefined, currentOrderIds()));
+        } catch (e) {
+            call = Promise.resolve({ ok: false, error: e });
+        }
+        const done = call.then(function (res) { return res; }, function (e) { return { ok: false, error: e }; }).then(function (res) {
+            shipReadInFlight = null;
+            if (!isOpen()) return res;
+            const wantsRetry = !!res && (res.skipped === 'throttled' || (res.ok === true && !res.skipped && Number(res.missing) > 0));
+            if (!fromRetry && wantsRetry && shipRetryTimer === null) {
+                const wait = Number(res.retryAfterMs);
+                shipRetryTimer = window.setTimeout(function () {
+                    shipRetryTimer = null;
+                    if (isOpen()) refreshMissingShipStates(true);
+                }, isFinite(wait) && wait > 0 ? Math.min(wait, 60000) : 20000);
+            }
+            if (shipStateVersion() !== before) {
+                try { repaintFromFreshData(); } catch (e) { log('repaint after the ship-to state read failed: ' + (e && e.message ? e.message : 'unknown error'), true); }
+            }
+            return res;
+        });
+        shipReadInFlight = done;
+        return done;
+    }
+
+    /** "Try again" while the states are not loaded: one read, the panel's button disabled until it settles. */
+    function retryShipStates() {
+        if (shipReadInFlight) return;
+        const btn = refs && refs['tax-retry'];
+        if (btn) btn.disabled = true;
+        refreshMissingShipStates(false).then(function () { if (btn) btn.disabled = false; });
     }
 
     // ---- ledger ----
@@ -2181,6 +2455,7 @@
         renderWalk();
         renderFlags();
         renderPivot();
+        renderTaxPanel();
         renderLedger();
         if (drillDropped) setStatus('info', drillDropped === 'folded' ? DRILL_FOLDED_TEXT : 'The group you had selected is no longer in this scope, so it was cleared.', false);
         if (state.drawerOrderId !== null && !journal.orderIndex.has(state.drawerOrderId)) {
@@ -2209,6 +2484,7 @@
         refs.shell.setAttribute('aria-busy', 'true');
         setStatus('loading', 'Reconciling ' + rowCount + ' rows…', false);
         refs.table.setAttribute('aria-busy', 'true');
+        if (state && state.taxOpen) paintTaxUnavailable(TAX_TEXT.updating, false);
     }
 
     function finishBuild() {
@@ -2233,6 +2509,8 @@
             refs.rows.replaceChildren();
             refs.rows.appendChild(emptyRow(buildErrorMessage ? 'Ledger unavailable' : 'No orders yet', false));
             if (buildErrorMessage) { if (refs['pivot-msg']) setPivotMessage('Group-by is unavailable until the profit journal loads.'); } else paintPivotWaiting();
+            // An open TAX BY STATE panel never keeps old figures beside a failed or missing journal.
+            if (state && state.taxOpen) paintTaxUnavailable(buildErrorMessage ? TAX_TEXT.journal : TAX_TEXT.updating, !!buildErrorMessage);
             return;
         }
         setStatus(null);
@@ -2250,7 +2528,7 @@
         const rows = window.processedSalesDB;
         const count = Array.isArray(rows) ? rows.length : 0;
         if (buildTimer !== null) { window.clearTimeout(buildTimer); buildTimer = null; }
-        const memoized = Array.isArray(rows) && journalMemo.has(rows);
+        const memoized = Array.isArray(rows) && isJournalFresh(rows);
         if (!memoized && count > BUILD_SPINNER_ROWS) {
             showLoading(count);
             buildTimer = window.setTimeout(finishBuild, 30);
@@ -2304,8 +2582,8 @@
     // ---------------------------------------------------------------------------------
 
     /**
-     * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the pivot drill,
-     * then the search/filter text, then close the dialog.
+     * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the TAX BY STATE panel,
+     * then the pivot drill, then the search/filter text, then close the dialog.
      */
     function stepBack() {
         if (state.drawerOrderId !== null) { closeDrawer(true); return; }
@@ -2317,6 +2595,7 @@
             if (c) c.focus();
             return;
         }
+        if (state.taxOpen) { closeTaxPanel(); return; }
         if (state.gsel) {
             state.gsel = null;
             if (ready()) renderAll();
@@ -2335,7 +2614,7 @@
         closeDialog();
     }
 
-    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.gsel || !!refs.search.value; }
+    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.taxOpen || !!state.gsel || !!refs.search.value; }
 
     function moveActiveRow(delta) {
         const rows = Array.from(refs.rows.querySelectorAll('tr.pf-row'));
@@ -2404,6 +2683,7 @@
         disconnectObserver();
         window.clearTimeout(searchTimer);
         if (buildTimer !== null) { window.clearTimeout(buildTimer); buildTimer = null; }
+        clearShipStateRetry();
         cancelIdleBuild();
         if (!toSandbox) { resumeState = null; clearSandboxListener(); }
         const back = triggerEl && triggerEl.isConnected ? triggerEl : null;
@@ -2486,6 +2766,7 @@
         refs.search.removeAttribute('aria-invalid');
         if (refs.qhint) { refs.qhint.hidden = true; refs.qhint.textContent = ''; }
         resetRangePanel();
+        resetTaxPanel();
         if (!resuming) applyLaunchScope(o);
         paintPivotWaiting();
         journal = null; view = null;
@@ -2507,6 +2788,8 @@
             b.setAttribute('tabindex', on ? '0' : '-1');
         });
         if (tab) tab.focus();
+        // Ship-to states: the engine reads them only when not loaded, an order has no entry, or the last read is old.
+        refreshMissingShipStates(false);
         startBuild();
         return true;
     };
@@ -2635,6 +2918,26 @@
         if (!GROUP_SET.has(key)) return;
         if (key !== state.group) { state.group = key; state.gsel = null; }
         renderAll();
+        // Picking State (even when already selected) reads the ship-to states again while they are not loaded.
+        if (key === 'state' && !shipStatesReady()) refreshMissingShipStates(false);
+    };
+    /** TAX BY STATE open button: toggles the panel (a second press closes it and keeps focus on the button). */
+    window.click_pfTaxOpen = function () {
+        if (!isOpen() || !state) return;
+        if (state.taxOpen) { closeTaxPanel(); return; }
+        if (!ready()) return;
+        state.taxOpen = true;
+        renderTaxPanel();
+        const panel = refs['tax-panel'];
+        if (panel && typeof panel.scrollIntoView === 'function') panel.scrollIntoView({ block: 'nearest' });
+        const title = dlg.querySelector('#pfTaxTitle');
+        if (title) title.focus({ preventScroll: true });
+        if (!shipStatesReady()) refreshMissingShipStates(false);
+    };
+    /** TAX BY STATE Close: works with or without a journal (it is the way back from every panel state). */
+    window.click_pfTaxClose = function () {
+        if (!isOpen() || !state) return;
+        closeTaxPanel();
     };
     /** Pivot row drill: toggles the drill for that group. Only an integer index rides on the button. */
     window.click_pfGroupRow = function (el_) {
@@ -2922,12 +3225,19 @@
         }
     };
 
+    /** Shared by the status-bar Retry and the TAX BY STATE "Try again": rebuild, and read the states again if they are not loaded. */
     window.click_pfRetry = function () {
         if (!isOpen()) return;
+        // The rebuild and the state read disable or hide the TAX BY STATE "Try again": keep keyboard focus in the panel.
+        if (refs && refs['tax-retry'] && document.activeElement === refs['tax-retry']) {
+            const title = dlg && dlg.querySelector('#pfTaxTitle');
+            if (title) title.focus({ preventScroll: true });
+        }
         const rows = window.processedSalesDB;
         if (Array.isArray(rows)) journalMemo.delete(rows);
         setStatus(null);
         startBuild();
+        if (!shipStatesReady()) retryShipStates();
     };
 
     let searchPending = '';
@@ -3096,15 +3406,25 @@
     // Events and hub keyboard access
     // ---------------------------------------------------------------------------------
 
-    window.addEventListener('neogleamz:processed-sales', function () {
-        scheduleIdleBuild();
+    /**
+     * Re-render an open dialog from fresh data (new sales rows, or a changed ship-to state store), preserving scope,
+     * scroll and focus. The search input node is never replaced. The journal memo rebuilds itself when the rows or
+     * the state version changed.
+     */
+    function repaintFromFreshData() {
         if (!isOpen() || !refs) return;
-        // Re-render from fresh data, preserving scope, scroll and focus. The search input node is never replaced.
         const active = window.document.activeElement;
         const focusIdx = active && active.closest && active.closest('tr.pf-row') ? parseIdx(active.closest('tr.pf-row').getAttribute('data-pf-idx')) : -1;
         if (focusIdx >= 0 && journal && journal.orders[focusIdx]) activeRowOrderId = journal.orders[focusIdx].orderId;
         focusAfterBuild = focusIdx >= 0 ? activeRowOrderId : null;
         startBuild();
+    }
+
+    window.addEventListener('neogleamz:processed-sales', function () {
+        scheduleIdleBuild();
+        if (!isOpen() || !refs) return;
+        repaintFromFreshData();
+        refreshMissingShipStates(false);
     });
 
     window.document.addEventListener('keydown', function (e) {
@@ -3153,8 +3473,13 @@
         rangeBounds: rangeBounds,
         resolveScope: resolveScope,
         groupOrders: groupOrders,
-        stateKeyOf: stateKeyOf,
         isValidDateParts: isValidDateParts,
+        // Phase 3 Batch 3 test seams: typed state text parser, its lookup entries (parity with the database routine),
+        // the tax-by-state accumulator and the panel decision (pure functions only).
+        stateCodeFromText: stateCodeFromText,
+        stateLookupEntries: stateLookupEntries,
+        taxByState: taxByState,
+        taxPanelView: taxPanelView,
         FLAG_KEYS: FLAG_KEYS,
         GROUP_KEYS: GROUP_KEYS,
         lastBuildMs: function () { return lastBuildMs; }

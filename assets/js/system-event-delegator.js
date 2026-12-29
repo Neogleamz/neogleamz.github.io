@@ -1637,6 +1637,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_pfGroupRow':
                     if (typeof window.click_pfGroupRow === 'function') window.click_pfGroupRow(el);
                     break;
+                case 'click_pfTaxOpen':
+                    if (typeof window.click_pfTaxOpen === 'function') window.click_pfTaxOpen();
+                    break;
+                case 'click_pfTaxClose':
+                    if (typeof window.click_pfTaxClose === 'function') window.click_pfTaxClose();
+                    break;
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);

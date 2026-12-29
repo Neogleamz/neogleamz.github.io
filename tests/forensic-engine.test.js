@@ -2063,3 +2063,525 @@ describe('Phase 3 Batch 2: the ledger refresh reads the order header', () => {
         expect(window.salesOrderHeadersStatus).toBe('ok');
     });
 });
+
+// ---------- PROFIT FORENSICZ Phase 3 Batch 3: stored ship-to state (plan feat-profit-forensicz-phase-3-pass3.md) ----------
+// The ship-to state lives in its own store, filled only by a separate state-only read (order_id, ship_state).
+// The money header select, normalizer and apply stay exactly as Batch 2 left them, so no state value (good,
+// bad or missing) can reach a money number. Each test starts from a reset store and seeds it explicitly.
+describe('Phase 3 Batch 3: stored ship-to state', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const ENGINE_PATH = path.join(__dirname, '..', 'assets', 'js', 'neogleamz-engine.js');
+    const JS_DIR = path.join(__dirname, '..', 'assets', 'js');
+    const MONEY_COLUMNS = ['id', 'order_id', 'shipping_collected', 'tax_collected', 'refunded_amount', 'refunded_tax', 'written_by', 'updated_at'];
+    const MONEY_FIELDS = ['orderId', 'shipping', 'tax', 'refunded', 'refundedTax'];
+    const COVERED = { ok: true, skipped: 'covered' };
+    const NOW = '2026-12-28T12:00:00.000Z';
+
+    const hdrRow = (orderId, over) => ({
+        id: `hdr-${orderId}`, order_id: orderId, shipping_collected: 6.72, tax_collected: 1.5, refunded_amount: 0,
+        refunded_tax: null, written_by: 'backfill', updated_at: '2026-12-28T00:00:00Z', ...over
+    });
+    const loadHeaders = (rows) => window.applySalesOrderHeadersResult({ data: rows, error: null }, window.beginSalesOrderHeaderLoad());
+    const stRow = (orderId, code) => ({ order_id: orderId, ship_state: code });
+    const seedStates = (rows) => window.applySalesOrderShipStatesResult({ data: rows, error: null });
+    const resetStates = () => {
+        if (typeof window.__resetSalesOrderShipStatesForTest === 'function') window.__resetSalesOrderShipStatesForTest();
+    };
+    const ver = () => window.getSalesOrderShipStateVersion();
+    const stateOf = (id) => window.getSalesOrderShipState(id);
+    const refresh = (client, ids) => window.refreshSalesOrderShipStates(client, ids);
+    const moneyView = (id) => {
+        const h = window.getUsableSalesOrderHeader(id);
+        return h === null ? null : Object.fromEntries(MONEY_FIELDS.map(k => [k, h[k]]));
+    };
+
+    /** Mock client for keyset reads of sales_orders: records tables, selects, keyset calls and reads. */
+    const pagedClient = (rows, opts = {}) => {
+        const rec = { tables: [], selects: [], gtCols: [], orders: [], pages: 0, reads: 0 };
+        const client = {
+            from: jest.fn((table) => {
+                rec.tables.push(table);
+                if (opts.throwOnFrom) throw new Error('network down');
+                const st = { after: null };
+                const q = {
+                    select: (cols) => { rec.selects.push(cols); return q; },
+                    gt: (col, key) => { rec.gtCols.push(col); st.after = key; return q; },
+                    order: (col, o) => { rec.orders.push([col, o]); return q; },
+                    limit: (n) => {
+                        rec.pages += 1;
+                        if (st.after === null) rec.reads += 1;
+                        if (opts.fail) return Promise.resolve({ data: null, error: { message: 'page failed' } });
+                        if (opts.failOnPage && rec.pages === opts.failOnPage) return Promise.resolve({ data: null, error: { message: 'page failed' } });
+                        const cap = opts.cap || n;
+                        const page = rows.filter(r => st.after === null || r.order_id > st.after).slice(0, Math.min(n, cap));
+                        return Promise.resolve({ data: page, error: null });
+                    }
+                };
+                return q;
+            })
+        };
+        return { client, rec };
+    };
+
+    beforeEach(() => {
+        resetStates();
+        loadHeaders([]);
+    });
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    test('8. money loader untouched: HEADER_SELECT is the 8 Batch 2 columns and ship_state is not in the money path', async () => {
+        const src = fs.readFileSync(ENGINE_PATH, 'utf8');
+        const selectLines = src.split(/\r?\n/).filter(l => /const HEADER_SELECT = /.test(l));
+        expect(selectLines).toEqual(["    const HEADER_SELECT = 'id, order_id, shipping_collected, tax_collected, refunded_amount, refunded_tax, written_by, updated_at';"]);
+        const between = (start, end) => {
+            const i = src.indexOf(start);
+            const j = src.indexOf(end, i + 1);
+            expect([start, i > -1, j > i]).toEqual([start, true, true]);
+            return src.slice(i, j);
+        };
+        const normalizer = between('const normalizeHeaderRow = ', 'window.fetchAllSalesOrderHeaders = ');
+        expect(normalizer).not.toMatch(/ship_?state/i);
+        ['applySalesOrderHeadersResult', 'isUsableSalesOrderHeader', 'fetchAllSalesOrderHeaders', 'getUsableSalesOrderHeader'].forEach(name => {
+            expect([name, /ship_?state/i.test(window[name].toString())]).toEqual([name, false]);
+        });
+        // Behaviour: the money query still selects exactly those 8 columns, from sales_orders only.
+        const { client, rec } = pagedClient([hdrRow('#1'), hdrRow('#2')]);
+        const res = await window.fetchAllSalesOrderHeaders(client);
+        expect(res.error).toBeNull();
+        expect(res.data).toHaveLength(2);
+        expect(rec.selects.length).toBeGreaterThan(0);
+        rec.selects.forEach(s => expect(s.split(',').map(c => c.trim())).toEqual(MONEY_COLUMNS));
+        expect(new Set(rec.tables)).toEqual(new Set(['sales_orders']));
+    });
+
+    test('9. an extra ship_state on header rows is ignored by the money path (any value)', () => {
+        const base = [hdrRow('#1'), hdrRow('#2', { refunded_amount: 5, refunded_tax: 0.4, tax_collected: '2.25' })];
+        const plain = loadHeaders(base.map(r => ({ ...r })));
+        expect(plain).toMatchObject({ status: 'ok', count: 2, dropped: 0 });
+        const plainViews = ['#1', '#2'].map(moneyView);
+        const extras = ['TX', 'ZZ', 'tx', 'Texas', null, 42, { code: 'TX' }, 'T'.repeat(3000)];
+        extras.forEach((value, n) => {
+            const res = loadHeaders(base.map(r => ({ ...r, ship_state: value })));
+            expect([n, { status: res.status, count: res.count, dropped: res.dropped }])
+                .toEqual([n, { status: plain.status, count: plain.count, dropped: plain.dropped }]);
+            ['#1', '#2'].forEach((id, i) => {
+                const h = window.getUsableSalesOrderHeader(id);
+                expect([n, id, h !== null]).toEqual([n, id, true]);
+                expect([n, moneyView(id)]).toEqual([n, plainViews[i]]);
+                expect([n, Object.keys(h).filter(k => /state/i.test(k))]).toEqual([n, []]);
+            });
+        });
+        // Loading money headers never fills the state store.
+        expect(window.salesOrderShipStateStatus).toBe('unloaded');
+        expect(stateOf('#1')).toBeNull();
+    });
+
+    test('10. accessor and state machine; the two stores never touch each other', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+        expect(window.salesOrderShipStateStatus).toBe('unloaded');
+        expect(stateOf('#1')).toBeNull();
+
+        window.applySalesOrderShipStatesResult({ data: null, error: { message: 'denied' } });
+        expect(window.salesOrderShipStateStatus).toBe('error');
+        expect(stateOf('#1')).toBeNull();
+
+        seedStates([stRow('#1', 'TX'), stRow('#2', null), stRow('#3', 'OH')]);
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+        expect(stateOf('#1')).toBe('TX');
+        expect(stateOf('#3')).toBe('OH');
+        expect(stateOf('#2')).toBeNull();
+        expect(stateOf('#9')).toBeNull();
+        [42, null, undefined, {}, '', ['#1']].forEach(bad => expect(stateOf(bad)).toBeNull());
+
+        const res = seedStates([
+            stRow('#a', 'tx'), stRow('#b', 'T1'), stRow('#c', 42), stRow('#d', { code: 'TX' }), stRow('#e', 'T'.repeat(3000)),
+            stRow('#f', 'TEX'), stRow('#g', ' TX'), stRow('#h', 'TX\n'),
+            stRow('', 'TX'), stRow('   ', 'TX'), stRow('x'.repeat(65), 'TX'), stRow(42, 'TX'), stRow(null, 'TX'),
+            null, 'row', ['#z', 'TX'],
+            stRow('#ok', 'CA'), stRow('x'.repeat(64), 'NY')
+        ]);
+        expect(res).toMatchObject({ status: 'ok', count: 10 });
+        ['#a', '#b', '#c', '#d', '#e', '#f', '#g', '#h'].forEach(id => expect([id, stateOf(id)]).toEqual([id, null]));
+        expect(stateOf('#ok')).toBe('CA');
+        expect(stateOf('x'.repeat(64))).toBe('NY');
+        expect(stateOf('x'.repeat(65))).toBeNull();
+        expect(stateOf('#1')).toBeNull(); // the map was replaced
+
+        // Money stale marks and the money delete path leave the states alone.
+        loadHeaders([hdrRow('#1'), hdrRow('#3')]);
+        seedStates([stRow('#1', 'TX'), stRow('#3', 'OH')]);
+        const vBefore = ver();
+        window.markSalesOrderHeaderStale('#1');
+        window.markAllSalesOrderHeadersStale();
+        const delClient = { from: () => ({ delete: () => ({ in: async () => ({ data: null, error: null }) }) }) };
+        await expect(window.invalidateSalesOrderHeaders(delClient, ['#3'])).resolves.toMatchObject({ ok: true, deleted: 1 });
+        expect(stateOf('#1')).toBe('TX');
+        expect(stateOf('#3')).toBe('OH');
+        expect(ver()).toBe(vBefore);
+
+        // A state-read error (and a throwing client) leaves every money header and the header status unchanged,
+        // both after a good state load and from a store that never loaded.
+        for (const fromState of ['ok', 'unloaded']) {
+            loadHeaders([hdrRow('#1'), hdrRow('#3', { tax_collected: 2.25 })]);
+            if (fromState === 'unloaded') resetStates();
+            const mapRef = window.salesOrderHeadersDB;
+            const before = ['#1', '#3'].map(moneyView);
+            window.applySalesOrderShipStatesResult({ data: null, error: { message: 'column does not exist' } });
+            const thrown = await refresh({ from: () => { throw new Error('network down'); } }, ['#new']);
+            expect([fromState, thrown.ok]).toEqual([fromState, false]);
+            jest.advanceTimersByTime(20000); // past the 20-second throttle that applies while the store is 'ok'
+            const failed = pagedClient([], { fail: true });
+            expect([fromState, (await refresh(failed.client, ['#new'])).ok]).toEqual([fromState, false]);
+            expect([fromState, window.salesOrderHeadersStatus]).toEqual([fromState, 'ok']);
+            expect(window.salesOrderHeadersDB).toBe(mapRef);
+            expect([fromState, ['#1', '#3'].map(moneyView)]).toEqual([fromState, before]);
+            expect(before.every(v => v !== null)).toBe(true);
+        }
+        expect(window.salesOrderShipStateStatus).toBe('error');
+
+        // A money-header load error does not blank the states.
+        resetStates();
+        seedStates([stRow('#1', 'TX')]);
+        window.applySalesOrderHeadersResult({ data: null, error: { message: 'x' } }, window.beginSalesOrderHeaderLoad());
+        expect(window.salesOrderHeadersStatus).toBe('error');
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+        expect(stateOf('#1')).toBe('TX');
+    });
+
+    test('11. apply semantics and the version rule', () => {
+        const apply = (r) => window.applySalesOrderShipStatesResult(r);
+        expect(Number.isInteger(ver())).toBe(true);
+
+        // unloaded -> error (non-array result): bump.
+        let before = ver();
+        expect(apply({ data: 'rows', error: null })).toEqual({ status: 'error', count: 0, changed: true });
+        expect(ver()).toBeGreaterThan(before);
+        // error again while 'error': no bump.
+        before = ver();
+        expect(apply({ data: null, error: { message: 'x' } })).toEqual({ status: 'error', count: 0, changed: false });
+        expect(ver()).toBe(before);
+        // error -> ok with zero rows: bump.
+        before = ver();
+        expect(seedStates([])).toEqual({ status: 'ok', count: 0, changed: true });
+        expect(ver()).toBeGreaterThan(before);
+        // unloaded -> ok with zero rows: bump.
+        resetStates();
+        before = ver();
+        expect(seedStates([])).toEqual({ status: 'ok', count: 0, changed: true });
+        expect(ver()).toBeGreaterThan(before);
+        // unloaded -> error for every malformed result, never throwing.
+        [null, undefined, 'x', 42, { data: null, error: null }, Object.freeze({ data: null, error: Object.freeze({ message: 'f' }) })].forEach((bad, n) => {
+            resetStates();
+            const b = ver();
+            let out;
+            expect(() => { out = apply(bad); }).not.toThrow();
+            expect([n, out]).toEqual([n, { status: 'error', count: 0, changed: true }]);
+            expect([n, ver() > b]).toEqual([n, true]);
+        });
+
+        // A content change bumps; an identical reload (any row order) does not.
+        before = ver();
+        expect(seedStates([stRow('#1', 'TX'), stRow('#2', null)])).toEqual({ status: 'ok', count: 2, changed: true });
+        expect(ver()).toBeGreaterThan(before);
+        before = ver();
+        expect(seedStates([stRow('#2', null), stRow('#1', 'TX')])).toEqual({ status: 'ok', count: 2, changed: false });
+        expect(ver()).toBe(before);
+        [
+            [stRow('#1', 'TX'), stRow('#2', 'OH')], // a value changes
+            [stRow('#1', 'TX')], // an id goes
+            [stRow('#1', 'TX'), stRow('#3', null)] // an id changes
+        ].forEach((rows, n) => {
+            const b = ver();
+            expect([n, seedStates(rows).changed]).toEqual([n, true]);
+            expect([n, ver() > b]).toEqual([n, true]);
+        });
+
+        // An error or malformed result after a good load keeps the map and the status, and does not bump.
+        before = ver();
+        const evil = {};
+        Object.defineProperty(evil, 'order_id', { get() { throw new Error('boom'); } });
+        [{ data: null, error: { message: 'x' } }, { data: 'rows', error: null }, null, undefined, 'x', 42,
+            Object.freeze({ data: null, error: Object.freeze({ message: 'f' }) }), { data: [evil], error: null }].forEach((bad, n) => {
+            let out;
+            expect(() => { out = apply(bad); }).not.toThrow();
+            expect([n, out]).toEqual([n, { status: 'ok', count: 2, changed: false }]);
+        });
+        expect(ver()).toBe(before);
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+        expect(stateOf('#1')).toBe('TX');
+
+        // A frozen good result is read without being changed.
+        const frozen = Object.freeze({ data: Object.freeze([Object.freeze(stRow('#1', 'CA'))]), error: null });
+        expect(apply(frozen)).toEqual({ status: 'ok', count: 1, changed: true });
+        expect(stateOf('#1')).toBe('CA');
+
+        // The test seam resets to 'unloaded' and bumps.
+        before = ver();
+        window.__resetSalesOrderShipStatesForTest();
+        expect(ver()).toBeGreaterThan(before);
+        expect(window.salesOrderShipStateStatus).toBe('unloaded');
+        expect(stateOf('#1')).toBeNull();
+    });
+
+    test('12. state-only read: covered, missing ids, staleness, keyset paging, throttle, in-flight sharing, no client', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+        loadHeaders([hdrRow('#00001'), hdrRow('#00002')]);
+        const moneyRef = window.salesOrderHeadersDB;
+        const moneyBefore = ['#00001', '#00002'].map(moneyView);
+        const rows = Array.from({ length: 2500 }, (_v, i) => stRow(`#${String(i + 1).padStart(5, '0')}`, i % 5 === 0 ? null : 'TX'));
+
+        // Unloaded: reads; exactly order_id, ship_state from sales_orders; keyset pages past 1000 (also under a 600 cap).
+        for (const cap of [1000, 600]) {
+            resetStates();
+            const { client, rec } = pagedClient(rows, { cap });
+            const before = ver();
+            await expect(refresh(client, ['#00001'])).resolves.toEqual({ ok: true, changed: true, missing: 0 });
+            expect(ver()).toBeGreaterThan(before);
+            expect(window.salesOrderShipStateStatus).toBe('ok');
+            expect(new Set(rec.tables)).toEqual(new Set(['sales_orders']));
+            rec.selects.forEach(s => expect(s.split(',').map(c => c.trim())).toEqual(['order_id', 'ship_state']));
+            expect(new Set(rec.gtCols)).toEqual(new Set(['order_id']));
+            rec.orders.forEach(o => expect(o).toEqual(['order_id', { ascending: true }]));
+            expect(rec.reads).toBe(1);
+            expect(rec.pages).toBeGreaterThan(3);
+            expect(stateOf('#00001')).toBeNull();
+            expect(stateOf('#00002')).toBe('TX');
+            expect(stateOf('#01001')).toBeNull();
+            expect(stateOf('#01002')).toBe('TX');
+            expect(stateOf('#02500')).toBe('TX');
+        }
+
+        // Covered (store ok, every valid id has an entry, last good read fresh): no client call. Blank, over-long
+        // and non-text ids never force a read.
+        const c2 = pagedClient(rows);
+        await expect(refresh(c2.client, ['#00001', '#02500', '', '   ', 'x'.repeat(65), 42, null])).resolves.toEqual(COVERED);
+        await expect(refresh(c2.client, [])).resolves.toEqual(COVERED);
+        await expect(refresh(c2.client, undefined)).resolves.toEqual(COVERED);
+        expect(c2.client.from).not.toHaveBeenCalled();
+
+        // A missing id inside 20 seconds of the last read start: throttled, with the time left.
+        jest.advanceTimersByTime(5000);
+        const t = await refresh(c2.client, ['#09999']);
+        expect(t).toEqual({ ok: true, skipped: 'throttled', retryAfterMs: 15000 });
+        expect(c2.client.from).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(14999);
+        expect((await refresh(c2.client, ['#09999'])).retryAfterMs).toBe(1);
+        // After 20 seconds the missing id reads again.
+        jest.advanceTimersByTime(1);
+        await expect(refresh(c2.client, ['#09999'])).resolves.toEqual({ ok: true, changed: false, missing: 1 });
+        expect(c2.rec.reads).toBe(1);
+
+        // Ten minutes after the last good read: reads again even with every id covered.
+        const c3 = pagedClient(rows);
+        jest.advanceTimersByTime(10 * 60 * 1000 - 1);
+        await expect(refresh(c3.client, ['#00001'])).resolves.toEqual(COVERED);
+        jest.advanceTimersByTime(1);
+        await expect(refresh(c3.client, ['#00001'])).resolves.toEqual({ ok: true, changed: false, missing: 0 });
+        expect(c3.rec.reads).toBe(1);
+
+        // A content change is reported, and the map is replaced (an id no longer returned loses its entry).
+        jest.advanceTimersByTime(20000);
+        const changedRows = rows.map(r => (r.order_id === '#00001' ? stRow('#00001', 'OH') : r));
+        await expect(refresh(pagedClient(changedRows).client, ['#nope'])).resolves.toEqual({ ok: true, changed: true, missing: 1 });
+        expect(stateOf('#00001')).toBe('OH');
+        jest.advanceTimersByTime(20000);
+        await expect(refresh(pagedClient([stRow('#00001', 'OH')]).client, ['#nope'])).resolves.toEqual({ ok: true, changed: true, missing: 1 });
+        expect(stateOf('#02500')).toBeNull();
+        expect(stateOf('#00001')).toBe('OH');
+
+        // A page error or a throwing client returns ok:false and keeps the good map and status.
+        jest.advanceTimersByTime(20000);
+        const failing = pagedClient(rows, { failOnPage: 2 });
+        const bad = await refresh(failing.client, ['#nope']);
+        expect(bad.ok).toBe(false);
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+        expect(stateOf('#00001')).toBe('OH');
+        jest.advanceTimersByTime(20000);
+        const thrown = await refresh(pagedClient(rows, { throwOnFrom: true }).client, ['#nope']);
+        expect(thrown.ok).toBe(false);
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+        expect(stateOf('#00001')).toBe('OH');
+
+        // A store that is not 'ok' is never throttled.
+        resetStates();
+        const e1 = pagedClient([], { fail: true });
+        expect((await refresh(e1.client, ['#1'])).ok).toBe(false);
+        expect(window.salesOrderShipStateStatus).toBe('error');
+        expect((await refresh(e1.client, ['#1'])).ok).toBe(false);
+        expect(e1.rec.reads).toBe(2);
+        await expect(refresh(pagedClient(rows).client, ['#1'])).resolves.toEqual({ ok: true, changed: true, missing: 1 });
+        expect(window.salesOrderShipStateStatus).toBe('ok');
+
+        // Two simultaneous calls share one read.
+        resetStates();
+        const d = pagedClient(rows);
+        const p1 = refresh(d.client, ['#1']);
+        const p2 = refresh(d.client, ['#1']);
+        await expect(p1).resolves.toEqual({ ok: true, changed: true, missing: 1 });
+        await expect(p2).resolves.toEqual({ ok: true, changed: true, missing: 1 });
+        expect(d.rec.reads).toBe(1);
+
+        // No client (none passed and no global, or no from()): ok:false, status and version untouched.
+        expect(typeof globalThis.supabaseClient).toBe('undefined');
+        for (const fromState of ['unloaded', 'ok']) {
+            resetStates();
+            if (fromState === 'ok') seedStates([stRow('#1', 'TX')]);
+            jest.advanceTimersByTime(20000);
+            const vb = ver();
+            for (const none of [undefined, null, {}, { from: 'x' }]) {
+                await expect(refresh(none, ['#missing'])).resolves.toEqual({ ok: false, skipped: 'no-client' });
+            }
+            expect([fromState, window.salesOrderShipStateStatus, ver()]).toEqual([fromState, fromState, vb]);
+        }
+
+        // The money store was never touched by any of it.
+        expect(window.salesOrderHeadersDB).toBe(moneyRef);
+        expect(window.salesOrderHeadersStatus).toBe('ok');
+        expect(['#00001', '#00002'].map(moneyView)).toEqual(moneyBefore);
+    });
+
+    test('12b. a good read reports how many passed ids still have no entry; skipped and failed results carry no count', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+        const rows = [stRow('#A1', 'TX'), stRow('#A2', null)];
+
+        // A read that leaves a passed id without an entry (its header row not committed yet): missing 1. Blank,
+        // over-long and non-text ids are never counted.
+        const r1 = await refresh(pagedClient(rows).client, ['#A1', '#NEW', '', '   ', 'x'.repeat(65), 42, null]);
+        expect(r1).toEqual({ ok: true, changed: true, missing: 1 });
+
+        // A read that covers every passed id: missing 0 (an entry with an empty state counts as covered; a
+        // repeated id is counted once).
+        jest.advanceTimersByTime(20000);
+        const r2 = await refresh(pagedClient([...rows, stRow('#NEW', 'OH')]).client, ['#A1', '#A2', '#NEW', '#NEW']);
+        expect(r2).toEqual({ ok: true, changed: true, missing: 0 });
+
+        // Skipped results carry no count.
+        const covered = await refresh(pagedClient(rows).client, ['#A1', '#NEW']);
+        expect(covered).toEqual(COVERED);
+        const throttled = await refresh(pagedClient(rows).client, ['#LATER']);
+        expect(throttled.skipped).toBe('throttled');
+        expect(throttled).not.toHaveProperty('missing');
+
+        // Two callers sharing one in-flight read each get their own count and their own object.
+        resetStates();
+        const shared = pagedClient(rows);
+        const p1 = refresh(shared.client, ['#A1']);
+        const p2 = refresh(shared.client, ['#A1', '#Z1', '#Z2']);
+        const [s1, s2] = await Promise.all([p1, p2]);
+        expect(s1).toEqual({ ok: true, changed: true, missing: 0 });
+        expect(s2).toEqual({ ok: true, changed: true, missing: 2 });
+        expect(s1).not.toBe(s2);
+        expect(shared.rec.reads).toBe(1);
+
+        // A failed read carries no count.
+        resetStates();
+        const failed = await refresh(pagedClient([], { fail: true }).client, ['#A1']);
+        expect(failed.ok).toBe(false);
+        expect(failed).not.toHaveProperty('missing');
+    });
+
+    test('13. money untouched: a state store seeded for every order changes no engine output (header on and off)', () => {
+        const normHeader = (rows) => {
+            const h = window.deriveOrderHeaderFromRows(rows);
+            return {
+                shipping: h.shippingCents / 100,
+                tax: h.taxCents / 100,
+                refunded: h.refundedAmountCents / 100,
+                refundedTax: h.refundedTaxCents === null ? null : h.refundedTaxCents / 100
+            };
+        };
+        const runH = (rows, header) => window.runForensicAccounting(rows.map(r => ({ ...r })), { header });
+        const PART_NUMS = ['cogsLine', 'productSales', 'discount', 'shipCollected', 'taxCollected', 'taxRefunded', 'exchangeCredit', 'concession', 'postageInNet', 'carrierTier'];
+        const centView = (out) => out.map(r => ({
+            net: cents(r.net), fee: cents(r.fee), cogs: cents(r.cogs), actShipCost: cents(r.actShipCost),
+            engineGrossCaptured: cents(r.engineGrossCaptured),
+            applied_order_refund: r.applied_order_refund === undefined ? 'absent' : cents(r.applied_order_refund),
+            parts: Object.fromEntries(PART_NUMS.map(k => [k, cents(r.engineParts[k])])),
+            keys: Object.keys(r).sort().join(',')
+        }));
+        const all = { ...FX, ...HDR_FX, ...Object.fromEntries(Object.entries(B1_FX).map(([k, f]) => [`B1 ${k}`, f])) };
+        const CODES = ['TX', 'OH', null, 'CA'];
+        let checked = 0;
+        Object.entries(all).forEach(([name, fx]) => {
+            const rows = fx();
+            const header = normHeader(rows);
+            [rows, [...rows].reverse()].forEach(input => {
+                resetStates();
+                const offPlain = run(input);
+                const offHeader = runH(input, header);
+                const ids = [...new Set(input.map(r => String(r.order_id)))];
+                seedStates(ids.map((id, i) => stRow(id, CODES[i % CODES.length])));
+                expect(window.salesOrderShipStateStatus).toBe('ok');
+                const onPlain = run(input);
+                const onHeader = runH(input, header);
+                expect([name, centView(onPlain)]).toEqual([name, centView(offPlain)]);
+                expect([name, onPlain]).toEqual([name, offPlain]);
+                expect([name, centView(onHeader)]).toEqual([name, centView(offHeader)]);
+                expect([name, onHeader]).toEqual([name, offHeader]);
+                expect([name, centView(onHeader)]).toEqual([name, centView(offPlain)]); // header-on equals header-off
+                onHeader.forEach(r => expect([name, Object.keys(r).filter(k => /^ship_?state$/i.test(k))]).toEqual([name, []]));
+            });
+            checked += 1;
+        });
+        expect(checked).toBeGreaterThan(60);
+    });
+
+    test('14. write guard: no header payload carries ship_state, and a payload with it is refused before any write', async () => {
+        const rows = Object.values(HDR_FX).flatMap(fx => fx()).map(r => ({
+            ...r, shipping_province: 'Texas', shipping_country: 'United States', ship_state: 'TX', shipState: 'TX'
+        }));
+        const out = window.buildSalesOrderHeaderPayloads(rows, NOW);
+        expect(out.length).toBeGreaterThan(5);
+        out.forEach(p => {
+            expect([p.order_id, Object.prototype.hasOwnProperty.call(p, 'ship_state')]).toEqual([p.order_id, false]);
+            expect([p.order_id, Object.keys(p).filter(k => !HDR_COLUMNS.includes(k))]).toEqual([p.order_id, []]);
+        });
+        for (const value of ['TX', null]) {
+            const client = { from: jest.fn(() => { throw new Error('must not be called'); }) };
+            const res = await window.commitSalesOrderHeaders(client, [out[0], { ...out[1], ship_state: value }]);
+            expect(res.ok).toBe(false);
+            expect(client.from).not.toHaveBeenCalled();
+        }
+    });
+
+    test('15. static: the state functions carry no var, no HTML sink, no refunded tax key; the test seam lives in the engine only', () => {
+        const names = ['applySalesOrderShipStatesResult', 'getSalesOrderShipState', 'getSalesOrderShipStateVersion',
+            'refreshSalesOrderShipStates', '__resetSalesOrderShipStatesForTest'];
+        names.forEach(name => {
+            expect([name, typeof window[name]]).toEqual([name, 'function']);
+            const src = window[name].toString();
+            expect([name, /\bvar\s/.test(src)]).toEqual([name, false]);
+            expect([name, /innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(src)]).toEqual([name, false]);
+            expect([name, /refunded_tax['"]?\s*:(?!:)/.test(src)]).toEqual([name, false]);
+            expect([name, /\.refunded_tax\s*=(?!=)/.test(src)]).toEqual([name, false]);
+        });
+        // The whole new block: same rules, and no reference to the money header store.
+        const src = fs.readFileSync(ENGINE_PATH, 'utf8');
+        const start = src.indexOf('ORDER SHIP-TO STATE STORE');
+        expect(start).toBeGreaterThan(-1);
+        const end = src.indexOf('})();', start);
+        expect(end).toBeGreaterThan(start);
+        const block = src.slice(start, end);
+        expect(block).not.toMatch(/\bvar\s/);
+        expect(block).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write/);
+        expect(block).not.toMatch(/refunded_tax/);
+        expect(block).not.toMatch(/salesOrderHeadersDB|salesOrderHeadersStatus|staleMarks|SalesOrderHeaderStale|SalesOrderHeadersStale|invalidateSalesOrderHeaders|HEADER_SELECT|HEADER_COLUMNS/);
+        // The test-only seam is named in the engine and in no other browser file.
+        const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+            const p = path.join(dir, e.name);
+            if (e.isDirectory()) return walk(p);
+            return /\.(js|mjs|html)$/.test(e.name) ? [p] : [];
+        });
+        const users = walk(JS_DIR).filter(p => fs.readFileSync(p, 'utf8').includes('__resetSalesOrderShipStatesForTest'))
+            .map(p => path.relative(JS_DIR, p).replace(/\\/g, '/'));
+        expect(users).toEqual(['neogleamz-engine.js']);
+        const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+        expect(indexHtml.includes('__resetSalesOrderShipStatesForTest')).toBe(false);
+    });
+});
