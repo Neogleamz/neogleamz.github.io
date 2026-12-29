@@ -383,7 +383,7 @@ All website scope. Final tags are set by the dispatcher after the owner's answer
 
 ## Follow-ups
 
-Batch 3 (2026-12-29). Every item carries one tag.
+Batch 3 (2026-12-28). Every item carries one tag.
 - The migration self-check failed to parse (an IF condition containing its own CASE ... THEN); found by the dry run, fixed with brackets → ✅ Fixed (this batch commit)
 - A brand-new order could stay Unknown for the whole session when a full state read ran before its header was written; the one trailing retry now also follows a read that leaves orders missing → ✅ Fixed (this batch commit)
 - Pressing the panel Try again dropped keyboard focus; focus now moves to the panel title first → ✅ Fixed (this batch commit)
@@ -406,7 +406,7 @@ Batch 3 (2026-12-29). Every item carries one tag.
 ## Batch 3 evidence
 
 - Dry run (rolled back): every self-check passed; writer-role probes passed (insert and update as the service role, a call as the logged-in role); nothing kept.
-- Applied 2026-12-29: column generated, routine immutable and parallel safe with an empty search path, rights for the logged-in and service roles only; 75 orders coded (23 codes), 9 Unknown; advisors unchanged.
+- Applied 2026-12-28: column generated, routine immutable and parallel safe with an empty search path, rights for the logged-in and service roles only; 75 orders coded (23 codes), 9 Unknown; advisors unchanged.
 - Parity: 71 plain-text variants identical to the old browser guess; 8 look-alike variants, one allowed empty answer.
 - Live replay: 0 moved orders over 6,585 fields; journal identical except the Unknown name; 0 orders changed state group; panel ties out in 12 scopes; SQL cross-check matches every state.
 - Walkthrough at 1280 and 390 px: footer net tax equals the PENNY BRIDGE sales tax row and the ledger tax to the cent in every scope tried; Close, toggle, Escape order, Empty and Error states and Try again all behave as planned.
