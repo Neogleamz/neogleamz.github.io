@@ -1643,6 +1643,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'click_pfTaxClose':
                     if (typeof window.click_pfTaxClose === 'function') window.click_pfTaxClose();
                     break;
+                case 'click_pfCompareOpen':
+                    if (typeof window.click_pfCompareOpen === 'function') window.click_pfCompareOpen();
+                    break;
+                case 'click_pfCompareClose':
+                    if (typeof window.click_pfCompareClose === 'function') window.click_pfCompareClose();
+                    break;
+                case 'click_pfCompareMode':
+                    if (typeof window.click_pfCompareMode === 'function') window.click_pfCompareMode(el);
+                    break;
             }
         } catch (error) {
             console.error(`[Event Delegator] Error executing ${action} on ${event.type}:`, error);
