@@ -30,6 +30,11 @@
     const PF_EXPORT_ENABLED = true;
 
     const PREF_KEY = 'sk8lytz_forensicz_v1';
+    /** SAVED VIEWS (Phase 3 Batch 5): its own browser-storage key, so a damaged views blob can never reset the lens/sort preference. */
+    const VIEWS_KEY = 'sk8lytz_forensicz_views_v1';
+    const VIEWS_MAX = 20;
+    const VIEW_NAME_MAX = 40;
+    const VIEW_SUMMARY_MAX = 160;
     const PAGE_SIZE = 200;
     const PAGING_THRESHOLD = 1000;
     const BUILD_SPINNER_ROWS = 2000;
@@ -1363,6 +1368,232 @@
         try { window.localStorage.setItem(PREF_KEY, JSON.stringify({ v: 1, lens: lens, sort: { key: sort.key, dir: sort.dir } })); } catch (_e) { /* storage unavailable */ }
     }
 
+    // ---- SAVED VIEWS storage and pure helpers (Phase 3 Batch 5). Stored data is untrusted: every entry is rebuilt field by
+    //      field from allow-listed keys and the live frozen sets; nothing is merged, spread or copied wholesale. ----
+
+    /** Every fixed sentence of the SAVED VIEWS panel (a view name is only ever placed between the quote pieces, as text). */
+    const VIEW_TEXT = Object.freeze({
+        empty: 'No saved views yet.',
+        error: 'Saved views are not available in this browser (storage is blocked). Every other control still works.',
+        noName: 'Type a name for the view first.',
+        full: 'You can keep up to 20 saved views. Delete one first, or save under an existing name to replace it.',
+        writeFail: 'This browser could not store the view (storage is full or blocked). Nothing was saved.',
+        deleteFail: 'This browser could not update the saved views (storage is full or blocked). Nothing was deleted.',
+        wait: 'Wait for the profit journal to finish loading, then try again.',
+        drill: 'A drill-in row is not part of a saved view.',
+        savedLead: 'Saved "',
+        savedEnd: '".',
+        savedReplaced: '" (replaced the view with that name).',
+        appliedLead: 'Applied saved view "',
+        deletedLead: 'Deleted "',
+        quoteEnd: '".',
+        applyLabel: 'Apply saved view ',
+        deleteLabel: 'Delete saved view '
+    });
+    /** Raw characters read from a stored or typed name before cleaning (bounds the work on a tampered blob). */
+    const VIEW_NAME_RAW_MAX = 400;
+
+    /**
+     * True for a code point that must never appear in a view name: C0 and C1 control characters, zero-width characters,
+     * text-direction marks and overrides, and a lone surrogate half.
+     * @param {number} cp - code point.
+     * @returns {boolean}
+     */
+    function isHiddenNameChar(cp) {
+        return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+            (cp >= 0x2060 && cp <= 0x206F) || cp === 0xFEFF || cp === 0x061C || cp === 0x180E || (cp >= 0xD800 && cp <= 0xDFFF);
+    }
+
+    /**
+     * Cleans a view name: tabs, line breaks and the line / paragraph separators become spaces; every other control,
+     * zero-width and text-direction character is removed; whitespace is collapsed and trimmed; the result is cut to
+     * VIEW_NAME_MAX code points (an emoji is never split). A non-string gives ''.
+     * @param {*} raw - typed or stored name.
+     * @returns {string}
+     */
+    function cleanViewName(raw) {
+        if (typeof raw !== 'string') return '';
+        const spaced = raw.slice(0, VIEW_NAME_RAW_MAX).replace(/[\t\n\v\f\r\u2028\u2029]/g, ' ');
+        const kept = Array.from(spaced).filter(function (ch) { return !isHiddenNameChar(ch.codePointAt(0)); }).join('');
+        const flat = kept.replace(/\s+/g, ' ').trim();
+        return Array.from(flat).slice(0, VIEW_NAME_MAX).join('').trim();
+    }
+
+    /**
+     * Plain object check for untrusted parsed data (arrays, class instances and primitives are rejected).
+     * @param {*} x
+     * @returns {boolean}
+     */
+    function isPlainRecord(x) {
+        if (x === null || typeof x !== 'object' || Array.isArray(x)) return false;
+        const proto = Object.getPrototypeOf(x);
+        return proto === Object.prototype || proto === null;
+    }
+
+    /**
+     * Validates one saved view and builds a fresh object with exactly the keys name, range, from, to, q, flag, focus,
+     * group, lens, sort (in that order). Bad enums fall back (lens net, range all, group none, flag and focus null, sort to
+     * the lens default); custom dates are kept only when isValidCustom passes; the search goes through normalizeQuery;
+     * focus is kept only when the sort column is that focus's column. Never throws.
+     * @param {*} raw - stored entry or a capture.
+     * @returns {?{name:string, range:string, from:number, to:number, q:string, flag:?string, focus:?string, group:string, lens:string, sort:{key:string, dir:string}}}
+     *   null when raw is not a plain object or its name is empty after cleaning.
+     */
+    function sanitizeView(raw) {
+        try {
+            if (!isPlainRecord(raw)) return null;
+            const name = cleanViewName(raw.name);
+            if (!name) return null;
+            const lens = typeof raw.lens === 'string' && LENS_SET.has(raw.lens) ? raw.lens : 'net';
+            let range = typeof raw.range === 'string' && RANGE_SET.has(raw.range) ? raw.range : 'all';
+            let from = 0;
+            let to = 0;
+            if (range === 'custom') {
+                if (isValidCustom(raw.from, raw.to)) { from = raw.from; to = raw.to; } else { range = 'all'; }
+            }
+            const q = typeof raw.q === 'string' ? normalizeQuery(raw.q) : '';
+            const flag = typeof raw.flag === 'string' && FLAG_SET.has(raw.flag) ? raw.flag : null;
+            const group = typeof raw.group === 'string' && GROUP_SET.has(raw.group) ? raw.group : 'none';
+            const s = isPlainRecord(raw.sort) ? raw.sort : null;
+            const sortKey = s && typeof s.key === 'string' && SORT_SET.has(s.key) ? s.key : null;
+            const sortDir = s && (s.dir === 'asc' || s.dir === 'desc') ? s.dir : null;
+            const sort = sortKey !== null && sortDir !== null ? { key: sortKey, dir: sortDir } : { key: LENS_INFO[lens].sort.key, dir: LENS_INFO[lens].sort.dir };
+            const focus = typeof raw.focus === 'string' && FOCUS_SET.has(raw.focus) && FOCUS_COL[raw.focus] === sort.key ? raw.focus : null;
+            return { name: name, range: range, from: from, to: to, q: q, flag: flag, focus: focus, group: group, lens: lens, sort: sort };
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    /**
+     * Parses the stored views blob. Requires a plain object with v === 1 and an array `views`; each entry goes through
+     * sanitizeView (bad entries dropped, good neighbours kept); at most VIEWS_MAX views are returned. Never throws.
+     * @param {*} text - the stored string.
+     * @returns {Array<Object>} sanitized views (empty for anything malformed).
+     */
+    function parseViewsBlob(text) {
+        if (typeof text !== 'string' || text === '') return [];
+        let p;
+        try { p = JSON.parse(text); } catch (_e) { return []; }
+        if (!isPlainRecord(p) || p.v !== 1 || !Array.isArray(p.views)) return [];
+        const out = [];
+        for (let i = 0; i < p.views.length && out.length < VIEWS_MAX; i++) {
+            const v = sanitizeView(p.views[i]);
+            if (v) out.push(v);
+        }
+        return out;
+    }
+
+    /**
+     * Captures the scope controls of a dialog state under a name (the drill, panel states and the X-Ray are never read).
+     * @param {Object} st - dialog state (or any object with the same fields).
+     * @param {*} name - typed name (cleaned here).
+     * @returns {?Object} a sanitized view, or null when the name is empty or st is not an object.
+     */
+    function captureView(st, name) {
+        if (!st || typeof st !== 'object') return null;
+        const sort = st.sort && typeof st.sort === 'object' ? { key: st.sort.key, dir: st.sort.dir } : null;
+        return sanitizeView({
+            name: name, range: st.range, from: st.from, to: st.to, q: st.q, flag: st.flag,
+            focus: st.focus, group: st.group, lens: st.lens, sort: sort
+        });
+    }
+
+    /**
+     * Pure insert-or-replace by name (case-insensitive): the same name replaces that view in place; a new name is appended
+     * unless the list already holds VIEWS_MAX views. Never mutates `list`.
+     * @param {Array<Object>} list - current views.
+     * @param {Object} view - a sanitized view.
+     * @returns {{list:Array<Object>, replaced:boolean, full:boolean}}
+     */
+    function upsertView(list, view) {
+        const src = Array.isArray(list) ? list.slice() : [];
+        if (!view || typeof view.name !== 'string') return { list: src, replaced: false, full: false };
+        const key = view.name.toLowerCase();
+        const at = src.findIndex(function (v) { return !!v && typeof v.name === 'string' && v.name.toLowerCase() === key; });
+        if (at !== -1) { src[at] = view; return { list: src, replaced: true, full: false }; }
+        if (src.length >= VIEWS_MAX) return { list: src, replaced: false, full: true };
+        src.push(view);
+        return { list: src, replaced: false, full: false };
+    }
+
+    /**
+     * One-line summary of a view from the frozen label maps plus the saved search text, for example
+     * "Last 30 days · Search: ch:ebay · Flag: Lost money · Group: Channel · Lens: Net Profit". At most VIEW_SUMMARY_MAX
+     * code points: when too long, the search text (the only free text) is shortened with an ellipsis so every constant
+     * label, the lens included, still shows. '' for an invalid view.
+     * @param {*} raw - a view (re-validated here).
+     * @returns {string}
+     */
+    function savedViewSummary(raw) {
+        const v = sanitizeView(raw);
+        if (!v) return '';
+        const build = function (search) {
+            const parts = [v.range === 'custom' ? dateKeyText(v.from) + ' to ' + dateKeyText(v.to) : RANGE_LABEL[v.range]];
+            if (search) parts.push('Search: ' + search);
+            if (v.flag) parts.push('Flag: ' + FLAG_INFO[v.flag].title);
+            if (v.focus) parts.push('Sorted by: ' + FOCUS_NAME[v.focus]);
+            if (v.group !== 'none') parts.push('Group: ' + GROUP_NAME[v.group]);
+            parts.push('Lens: ' + LENS_INFO[v.lens].label);
+            return parts.join(' · ');
+        };
+        let text = build(v.q);
+        const over = Array.from(text).length - VIEW_SUMMARY_MAX;
+        if (over > 0 && v.q) {
+            const qChars = Array.from(v.q);
+            const keep = qChars.length - over - 1; // one place for the ellipsis
+            text = build(keep > 0 ? qChars.slice(0, keep).join('') + '…' : '…');
+        }
+        const cps = Array.from(text);
+        return cps.length <= VIEW_SUMMARY_MAX ? text : cps.slice(0, VIEW_SUMMARY_MAX - 1).join('') + '…';
+    }
+
+    /**
+     * Panel decision (Loading does not apply: the browser read is synchronous).
+     * @param {{ok:boolean, views:Array}} load - result of loadViews (or the cached equivalent).
+     * @returns {{kind:'error'|'empty'|'success', text:string}}
+     */
+    function viewsPanelView(load) {
+        if (!load || load.ok !== true) return { kind: 'error', text: VIEW_TEXT.error };
+        if (!Array.isArray(load.views) || load.views.length === 0) return { kind: 'empty', text: VIEW_TEXT.empty };
+        return { kind: 'success', text: '' };
+    }
+
+    /**
+     * Reads the saved views. ok is false only when browser storage itself cannot be read; a missing or corrupt blob is
+     * ok with an empty list (the next save then replaces only this key).
+     * @returns {{ok:boolean, views:Array<Object>}}
+     */
+    function loadViews() {
+        let raw;
+        try {
+            raw = window.localStorage.getItem(VIEWS_KEY);
+        } catch (_e) {
+            return { ok: false, views: [] };
+        }
+        return { ok: true, views: parseViewsBlob(raw) };
+    }
+
+    /**
+     * Writes `{ v: 1, views }` under VIEWS_KEY (each view re-validated, at most VIEWS_MAX). Never throws.
+     * @param {Array<Object>} list - views to store.
+     * @returns {boolean} false when the browser refused the write (blocked or full).
+     */
+    function saveViews(list) {
+        try {
+            const views = [];
+            const src = Array.isArray(list) ? list : [];
+            for (let i = 0; i < src.length && views.length < VIEWS_MAX; i++) {
+                const v = sanitizeView(src[i]);
+                if (v) views.push(v);
+            }
+            window.localStorage.setItem(VIEWS_KEY, JSON.stringify({ v: 1, views: views }));
+            return true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
     // ---------------------------------------------------------------------------------
     // Dialog state
     // ---------------------------------------------------------------------------------
@@ -1389,6 +1620,9 @@
     let labelBusy = false;          // a label-cost save is in flight (both buttons and the input are disabled)
     let labelNote = null;           // { orderId, tone, text } message of the Label cost box (fixed text only)
     let labelShownOrderId = null;   // order the Label cost box last rendered (an order change clears input and note)
+    let viewsCache = [];            // SAVED VIEWS: the sanitized list last read from or written to browser storage
+    let viewsOk = true;             // SAVED VIEWS: false when the last storage read threw (the panel's Error state)
+    let viewsBusy = false;          // SAVED VIEWS: a save or delete is running (Save, Apply and Delete clicks are ignored)
 
     function getCollator() {
         if (!collator) collator = new Intl.Collator('en', { numeric: true });
@@ -1412,7 +1646,7 @@
     function freshState(lens, sort) {
         return {
             lens: lens, range: 'all', q: '', flag: null, focus: null, sort: { key: sort.key, dir: sort.dir }, drawerOrderId: null,
-            from: 0, to: 0, group: 'none', gsel: null, customOpen: false, taxOpen: false, cmpOpen: false, cmpMode: 'prev'
+            from: 0, to: 0, group: 'none', gsel: null, customOpen: false, taxOpen: false, cmpOpen: false, cmpMode: 'prev', viewsOpen: false
         };
     }
 
@@ -2391,6 +2625,243 @@
         if (refs && refs['cmp-open']) refs['cmp-open'].focus({ preventScroll: true });
     }
 
+    // ---- SAVED VIEWS panel (Phase 3 Batch 5, docs/plans/feat-profit-forensicz-phase-3-pass5.md). Built with el() / textContent
+    //      only. A view name and its saved search text are browser-storage text: they reach the page only as text nodes and as
+    //      the value of aria-label on nodes built here; a view is addressed by its integer index (data-pf-vidx), never by name. ----
+
+    /**
+     * Text and visibility of one SAVED VIEWS line (an empty text hides it).
+     * @param {?Element} node - the line element (may be missing in old markup).
+     * @param {string} text - fixed text, or a fixed sentence around a cleaned view name.
+     */
+    function setViewsLine(node, text) {
+        if (!node) return;
+        node.hidden = !text;
+        node.textContent = text || '';
+    }
+
+    /**
+     * The status line for the last SAVED VIEWS action (role="status").
+     * @param {string} text - empty clears and hides it.
+     */
+    function setViewsMsg(text) {
+        setViewsLine(refs && refs['views-msg'], text);
+    }
+
+    /** Moves keyboard focus to the panel title (after opening, and after a Delete removed the pressed button). */
+    function focusViewsTitle() {
+        const title = dlg ? dlg.querySelector('#pfViewsTitle') : null;
+        if (title) title.focus({ preventScroll: true });
+    }
+
+    /** Reads browser storage into viewsCache / viewsOk (a read that throws is the Error state; a corrupt blob is Empty). */
+    function readViewsIntoCache() {
+        const r = loadViews();
+        viewsOk = r.ok;
+        viewsCache = r.views;
+    }
+
+    /**
+     * Integer index of a row button's data-pf-vidx, bounds-checked against the shown list; -1 for anything else
+     * (missing, negative, fractional, text, out of range, or not an element).
+     * @param {*} el_ - the clicked element passed by the delegator.
+     * @returns {number}
+     */
+    function viewIndexOf(el_) {
+        const raw = el_ && typeof el_.getAttribute === 'function' ? el_.getAttribute('data-pf-vidx') : null;
+        if (typeof raw !== 'string' || !/^\d{1,3}$/.test(raw)) return -1;
+        const idx = parseIdx(raw);
+        return idx >= 0 && idx < viewsCache.length ? idx : -1;
+    }
+
+    /**
+     * Runs a browser-storage write behind the UI mutex (typeof-guarded: without the helper the write runs directly).
+     * @param {string|Element|null} target - button id or element for executeWithButtonAction.
+     * @param {string} busyText - label while running.
+     * @param {string} doneText - label after success.
+     * @param {function(): Promise<void>} run - throws when the write failed.
+     * @returns {Promise<boolean>} true when run completed without throwing.
+     */
+    function runViewsMutex(target, busyText, doneText, run) {
+        let p;
+        try {
+            p = typeof window.executeWithButtonAction === 'function' ? window.executeWithButtonAction(target, busyText, doneText, run) : run();
+        } catch (e) {
+            p = Promise.reject(e);
+        }
+        return Promise.resolve(p).then(function () { return true; }, function () { return false; });
+    }
+
+    /**
+     * Closed: hidden and collapsed, no work. Open: paints the state viewsPanelView decides for the last read of storage
+     * (Error hides the form and the list; Empty shows the form; Success lists each view with Apply and Delete).
+     */
+    function renderViewsPanel() {
+        if (!refs || !refs['views-panel']) return;
+        const open = !!(state && state.viewsOpen);
+        refs['views-panel'].hidden = !open;
+        if (refs['views-open']) refs['views-open'].setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (!open) return;
+        const v = viewsPanelView({ ok: viewsOk, views: viewsCache });
+        const form = refs['views-form'];
+        const list = refs['views-list'];
+        const line = refs['views-state'];
+        if (form) form.hidden = v.kind === 'error';
+        if (v.kind !== 'success') {
+            if (list) { list.replaceChildren(); list.hidden = true; }
+            if (line) { line.hidden = false; line.textContent = v.text; }
+            return;
+        }
+        setViewsLine(line, '');
+        if (!list) return;
+        const frag = window.document.createDocumentFragment();
+        viewsCache.forEach(function (view, i) {
+            const li = el('li', 'pf-vrow');
+            const text = el('div', 'pf-vtext');
+            text.appendChild(el('b', null, view.name));
+            text.appendChild(el('small', null, savedViewSummary(view)));
+            li.appendChild(text);
+            const actions = el('div', 'pf-actions');
+            const apply = el('button', 'btn-blue', 'Apply');
+            apply.type = 'button';
+            apply.setAttribute('data-click', 'click_pfViewApply');
+            apply.setAttribute('data-pf-vidx', String(i));
+            apply.setAttribute('aria-label', VIEW_TEXT.applyLabel + view.name);
+            const del = el('button', 'btn-red', 'Delete');
+            del.type = 'button';
+            del.setAttribute('data-click', 'click_pfViewDelete');
+            del.setAttribute('data-pf-vidx', String(i));
+            del.setAttribute('aria-label', VIEW_TEXT.deleteLabel + view.name);
+            actions.appendChild(apply);
+            actions.appendChild(del);
+            li.appendChild(actions);
+            frag.appendChild(li);
+        });
+        list.replaceChildren(frag);
+        list.hidden = false;
+    }
+
+    /** Collapses the panel on every dialog open (like resetComparePanel): hidden, button collapsed, name box and messages cleared. */
+    function resetViewsPanel() {
+        if (!refs) return;
+        if (state) state.viewsOpen = false;
+        viewsBusy = false;
+        if (refs['views-panel']) refs['views-panel'].hidden = true;
+        if (refs['views-open']) refs['views-open'].setAttribute('aria-expanded', 'false');
+        if (refs['views-name']) refs['views-name'].value = '';
+        setViewsMsg('');
+        setViewsLine(refs['views-state'], '');
+        if (refs['views-list']) refs['views-list'].replaceChildren();
+    }
+
+    /** Close button, a second press of the open button, the Escape ladder and Apply: collapse and return focus to the open button. */
+    function closeViewsPanel() {
+        state.viewsOpen = false;
+        renderViewsPanel();
+        if (refs && refs['views-open']) refs['views-open'].focus({ preventScroll: true });
+    }
+
+    /**
+     * Save view: cleans the name, applies a pending typed search (flushSearch, as Export and Print do), captures the scope
+     * controls (never the drill), re-reads storage and upserts by name. Name and 20-view checks run before the mutex, so a
+     * refusal never shows "Saved!"; a failed browser write throws inside the mutex and shows the fixed message.
+     * @returns {Promise<boolean>} true when the view was stored.
+     */
+    function saveCurrentView() {
+        const input = refs['views-name'];
+        const name = cleanViewName(input ? input.value : '');
+        if (!name) {
+            setViewsMsg(VIEW_TEXT.noName);
+            if (input) input.focus({ preventScroll: true });
+            return Promise.resolve(false);
+        }
+        flushSearch();
+        const view = captureView(state, name);
+        if (!view) { setViewsMsg(VIEW_TEXT.noName); return Promise.resolve(false); }
+        readViewsIntoCache();
+        if (!viewsOk) { renderViewsPanel(); return Promise.resolve(false); }
+        const up = upsertView(viewsCache, view);
+        if (up.full) {
+            renderViewsPanel();
+            setViewsMsg(VIEW_TEXT.full);
+            return Promise.resolve(false);
+        }
+        const drilled = !!state.gsel;
+        viewsBusy = true;
+        const run = async function () {
+            if (!saveViews(up.list)) throw new Error('Not stored');
+            viewsCache = up.list;
+            if (input) input.value = '';
+            renderViewsPanel();
+            setViewsMsg(VIEW_TEXT.savedLead + view.name + (up.replaced ? VIEW_TEXT.savedReplaced : VIEW_TEXT.savedEnd) + (drilled ? ' ' + VIEW_TEXT.drill : ''));
+        };
+        return runViewsMutex('pfViewSaveBtn', 'Saving...', 'Saved!', run).then(function (ok) {
+            viewsBusy = false;
+            if (!ok) { renderViewsPanel(); setViewsMsg(VIEW_TEXT.writeFail); }
+            return ok;
+        });
+    }
+
+    /**
+     * Apply: sets exactly the controls the buttons set (same order and checks as applyResume), cancels a pending typed
+     * search first, resets the drill and the Custom panel, then repaints once. Never writes the lens/sort preference and
+     * never touches the Tax or Compare panels (renderAll repaints them).
+     * @param {number} idx - bounds-checked index into viewsCache.
+     * @returns {boolean} true when applied.
+     */
+    function applySavedView(idx) {
+        if (!ready()) { setViewsMsg(VIEW_TEXT.wait); return false; }
+        const v = sanitizeView(viewsCache[idx]);
+        if (!v) return false;
+        window.clearTimeout(searchTimer);
+        state.q = v.q;
+        refs.search.value = state.q;
+        state.range = v.range;
+        state.from = v.from;
+        state.to = v.to;
+        resetRangePanel();
+        state.flag = v.flag;
+        state.focus = v.focus;
+        state.group = v.group;
+        state.sort = { key: v.sort.key, dir: v.sort.dir };
+        state.lens = v.lens;
+        state.gsel = null;
+        state.viewsOpen = false;
+        renderViewsPanel();
+        renderAll();
+        setStatus('info', VIEW_TEXT.appliedLead + v.name + VIEW_TEXT.quoteEnd, false);
+        if (v.group === 'state' && !shipStatesReady()) refreshMissingShipStates(false);
+        if (refs['views-open']) refs['views-open'].focus({ preventScroll: true });
+        return true;
+    }
+
+    /**
+     * Delete: removes the view at idx (by position, so two views with the same name delete independently) behind the
+     * UI mutex; the list repaints at once and focus moves to the panel title (the pressed button is gone).
+     * @param {number} idx - bounds-checked index into viewsCache.
+     * @param {?Element} btn - the pressed Delete button (label Deleting... then Deleted!).
+     * @returns {Promise<boolean>} true when the shorter list was stored.
+     */
+    function deleteSavedView(idx, btn) {
+        const target = viewsCache[idx];
+        if (!target) return Promise.resolve(false);
+        const name = target.name;
+        const next = viewsCache.filter(function (_v, i) { return i !== idx; });
+        viewsBusy = true;
+        const run = async function () {
+            if (!saveViews(next)) throw new Error('Not stored');
+            viewsCache = next;
+            renderViewsPanel();
+            setViewsMsg(VIEW_TEXT.deletedLead + name + VIEW_TEXT.quoteEnd);
+            focusViewsTitle();
+        };
+        return runViewsMutex(btn, 'Deleting...', 'Deleted!', run).then(function (ok) {
+            viewsBusy = false;
+            if (!ok) setViewsMsg(VIEW_TEXT.deleteFail);
+            return ok;
+        });
+    }
+
     // ---- Ship-to state read (state-only; the engine decides whether a query is needed). ----
 
     let shipReadInFlight = null;  // the module's one pending call of window.refreshSalesOrderShipStates
@@ -2924,8 +3395,8 @@
 
     /**
      * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the COMPARE PERIODS panel,
-     * then the TAX BY STATE panel (top to bottom on the page), then the pivot drill, then the search/filter text,
-     * then close the dialog.
+     * then the SAVED VIEWS panel, then the TAX BY STATE panel (top to bottom on the page), then the pivot drill, then
+     * the search/filter text, then close the dialog.
      */
     function stepBack() {
         if (state.drawerOrderId !== null) { closeDrawer(true); return; }
@@ -2938,6 +3409,7 @@
             return;
         }
         if (state.cmpOpen) { closeComparePanel(); return; }
+        if (state.viewsOpen) { closeViewsPanel(); return; }
         if (state.taxOpen) { closeTaxPanel(); return; }
         if (state.gsel) {
             state.gsel = null;
@@ -2957,7 +3429,7 @@
         closeDialog();
     }
 
-    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.cmpOpen || !!state.taxOpen || !!state.gsel || !!refs.search.value; }
+    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.cmpOpen || !!state.viewsOpen || !!state.taxOpen || !!state.gsel || !!refs.search.value; }
 
     function moveActiveRow(delta) {
         const rows = Array.from(refs.rows.querySelectorAll('tr.pf-row'));
@@ -2995,6 +3467,12 @@
         if (e.key === 'Enter' && plain && e.target && (e.target === refs['range-from'] || e.target === refs['range-to'])) {
             e.preventDefault();
             if (refs['range-apply']) refs['range-apply'].click();
+            return;
+        }
+        // Enter in the SAVED VIEWS name box presses "Save view" (same delegator + mutex path as a click).
+        if (e.key === 'Enter' && plain && refs['views-name'] && e.target === refs['views-name']) {
+            e.preventDefault();
+            if (refs['views-save']) refs['views-save'].click();
             return;
         }
         if (e.key === '/' && !typing && plain) { e.preventDefault(); refs.search.focus(); return; }
@@ -3111,6 +3589,7 @@
         resetRangePanel();
         resetTaxPanel();
         resetComparePanel();
+        resetViewsPanel();
         if (!resuming) applyLaunchScope(o);
         paintPivotWaiting();
         journal = null; view = null;
@@ -3308,6 +3787,43 @@
         state.cmpMode = key;
         renderComparePanel();
         if (typeof el_.focus === 'function') el_.focus({ preventScroll: true });
+    };
+    /** SAVED VIEWS open button: toggles the panel (a second press closes it and keeps focus on the button); opening re-reads storage. */
+    window.click_pfViewsOpen = function () {
+        if (!isOpen() || !state) return;
+        if (state.viewsOpen) { closeViewsPanel(); return; }
+        if (!ready()) return;
+        state.viewsOpen = true;
+        readViewsIntoCache();
+        setViewsMsg('');
+        renderViewsPanel();
+        const panel = refs['views-panel'];
+        if (panel && typeof panel.scrollIntoView === 'function') panel.scrollIntoView({ block: 'nearest' });
+        focusViewsTitle();
+    };
+    /** SAVED VIEWS Close: works with or without a journal (it is the way back from every panel state). */
+    window.click_pfViewsClose = function () {
+        if (!isOpen() || !state) return;
+        closeViewsPanel();
+    };
+    /** Save view: ignored while a save or delete runs, or while browser storage cannot be read (the form is hidden then). */
+    window.click_pfViewSave = function () {
+        if (!isOpen() || !state || !state.viewsOpen || viewsBusy || !viewsOk) return;
+        return saveCurrentView();
+    };
+    /** Apply: only the integer data-pf-vidx of a row button rides on the click (never a name). */
+    window.click_pfViewApply = function (el_) {
+        if (!isOpen() || !state || !state.viewsOpen || viewsBusy) return;
+        const idx = viewIndexOf(el_);
+        if (idx < 0) return;
+        applySavedView(idx);
+    };
+    /** Delete: only the integer data-pf-vidx of a row button rides on the click (never a name). */
+    window.click_pfViewDelete = function (el_) {
+        if (!isOpen() || !state || !state.viewsOpen || viewsBusy) return;
+        const idx = viewIndexOf(el_);
+        if (idx < 0) return;
+        return deleteSavedView(idx, el_ instanceof window.HTMLElement ? el_ : null);
     };
     /** Pivot row drill: toggles the drill for that group. Only an integer index rides on the button. */
     window.click_pfGroupRow = function (el_) {
@@ -3859,6 +4375,20 @@
         kpiValues: kpiValues,
         addDaysToKey: addDaysToKey,
         shiftKeyYears: shiftKeyYears,
+        // Phase 3 Batch 5 test seams (docs/plans/feat-profit-forensicz-phase-3-pass5.md): saved-view constants, the pure
+        // cleaning / validation / capture / summary helpers, the panel decision and the two browser-storage helpers.
+        VIEWS_KEY: VIEWS_KEY,
+        VIEWS_MAX: VIEWS_MAX,
+        VIEW_NAME_MAX: VIEW_NAME_MAX,
+        cleanViewName: cleanViewName,
+        sanitizeView: sanitizeView,
+        parseViewsBlob: parseViewsBlob,
+        captureView: captureView,
+        upsertView: upsertView,
+        savedViewSummary: savedViewSummary,
+        viewsPanelView: viewsPanelView,
+        loadViews: loadViews,
+        saveViews: saveViews,
         FLAG_KEYS: FLAG_KEYS,
         GROUP_KEYS: GROUP_KEYS,
         lastBuildMs: function () { return lastBuildMs; }

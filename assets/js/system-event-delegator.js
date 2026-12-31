@@ -1570,7 +1570,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if(typeof window.click_cancelPrintSuccess === 'function') window.click_cancelPrintSuccess();
                     break;
 
-                // --- PROFIT FORENSICZ (profit-forensicz-module.js). Static tokens only: no order id, SKU or PII ever rides on a token. ---
+                // --- PROFIT FORENSICZ (profit-forensicz-module.js). Static tokens only: no order id, SKU, PII or view name ever rides on a token. ---
                 case 'click_pfClose':
                     if (typeof window.click_pfClose === 'function') window.click_pfClose();
                     break;
@@ -1651,6 +1651,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 case 'click_pfCompareMode':
                     if (typeof window.click_pfCompareMode === 'function') window.click_pfCompareMode(el);
+                    break;
+                case 'click_pfViewsOpen':
+                    if (typeof window.click_pfViewsOpen === 'function') window.click_pfViewsOpen();
+                    break;
+                case 'click_pfViewsClose':
+                    if (typeof window.click_pfViewsClose === 'function') window.click_pfViewsClose();
+                    break;
+                case 'click_pfViewSave':
+                    if (typeof window.click_pfViewSave === 'function') window.click_pfViewSave();
+                    break;
+                case 'click_pfViewApply':
+                    if (typeof window.click_pfViewApply === 'function') window.click_pfViewApply(el);
+                    break;
+                case 'click_pfViewDelete':
+                    if (typeof window.click_pfViewDelete === 'function') window.click_pfViewDelete(el);
                     break;
             }
         } catch (error) {

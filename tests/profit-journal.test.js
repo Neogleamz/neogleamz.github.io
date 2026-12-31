@@ -631,15 +631,15 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         expect(PF_BLOCK).not.toMatch(/javascript:/i);
         const templates = PF_BLOCK.match(/<template[\s\S]*?<\/template>/g) || [];
         expect(templates).toHaveLength(4); // ledger row, X-Ray line, X-Ray entry, pivot row (Phase 2); the tax table is built with el()
-        // Phase 3 Batch 3 adds the TAX BY STATE Close and Batch 4 the COMPARE PERIODS Close: dialog Close, Close X-Ray and
-        // those two Close buttons are the only red buttons.
-        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(4);
+        // Phase 3 Batch 3 adds the TAX BY STATE Close, Batch 4 the COMPARE PERIODS Close and Batch 5 the SAVED VIEWS Close:
+        // dialog Close, Close X-Ray and those three Close buttons are the only red buttons in the static markup.
+        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(5);
         templates.forEach((t) => {
             const inner = t.replace(/^<template[^>]*>/, '');
             expect(inner).not.toMatch(/\sid\s*=/);
         });
-        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pf(?:Tax|Compare)?Close(?:Xray)?"[^>]*>[^<]*<\/button>/g) || [];
-        expect(closeButtons).toHaveLength(4);
+        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pf(?:Tax|Compare|Views)?Close(?:Xray)?"[^>]*>[^<]*<\/button>/g) || [];
+        expect(closeButtons).toHaveLength(5);
         closeButtons.forEach((b) => { expect(b).toMatch(/>Close( X-Ray)?<\/button>/); expect(b).toMatch(/btn-red/); });
         expect(PF_BLOCK).not.toMatch(/[✕×]|&times;/);
         // TAX BY STATE: every button sits in a .pf-actions wrapper (48 px rule, never stretched across the card).
@@ -679,10 +679,12 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
     test('every data-click / data-input token in the PF markup and module has a delegator case and a window handler', () => {
         const tokens = new Set([...(PF_BLOCK.match(/data-(?:click|input)="([a-zA-Z_]+)"/g) || []).map((m) => m.split('"')[1])]);
         (MODULE_SRC.match(/'(click_pf[A-Za-z]+)'/g) || []).forEach((m) => tokens.add(m.replace(/'/g, '')));
-        expect(tokens.size).toBeGreaterThanOrEqual(27);
+        expect(tokens.size).toBeGreaterThanOrEqual(32);
         ['click_pfRangeApply', 'click_pfGroup', 'click_pfGroupRow'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 2
         ['click_pfTaxOpen', 'click_pfTaxClose'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 3 Batch 3
         ['click_pfCompareOpen', 'click_pfCompareClose', 'click_pfCompareMode'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 3 Batch 4
+        // Phase 3 Batch 5 (SAVED VIEWS): Apply and Delete come from the module's quoted literals (the list is built with el()).
+        ['click_pfViewsOpen', 'click_pfViewsClose', 'click_pfViewSave', 'click_pfViewApply', 'click_pfViewDelete'].forEach((t) => expect(tokens.has(t)).toBe(true));
         expect(tokens.has('click_pfSaveLabelCost')).toBe(true); // B4e Label cost box
         expect(tokens.has('click_pfMarkNoLabel')).toBe(true);
         tokens.forEach((t) => {
@@ -690,10 +692,17 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
             expect(typeof window[t]).toBe('function');
         });
         const cases = (DELEGATOR_SRC.match(/case '(?:click|input)_pf[A-Za-z]+':/g) || []);
-        expect(cases).toHaveLength(28); // 27 click + 1 input
-        expect(new Set(cases).size).toBe(28);
+        expect(cases).toHaveLength(33); // 32 click + 1 input
+        expect(new Set(cases).size).toBe(33);
         // The mode case passes the clicked element (the handler reads its allowlisted data-pf-cmode).
         expect(DELEGATOR_SRC).toMatch(/case 'click_pfCompareMode':\s*if \(typeof window\.click_pfCompareMode === 'function'\) window\.click_pfCompareMode\(el\);/);
+        // Phase 3 Batch 5: Apply and Delete pass the clicked element (the handler reads its integer data-pf-vidx); the other three pass nothing.
+        ['click_pfViewApply', 'click_pfViewDelete'].forEach((t) => {
+            expect(DELEGATOR_SRC).toMatch(new RegExp(`case '${t}':\\s*if \\(typeof window\\.${t} === 'function'\\) window\\.${t}\\(el\\);`));
+        });
+        ['click_pfViewsOpen', 'click_pfViewsClose', 'click_pfViewSave'].forEach((t) => {
+            expect(DELEGATOR_SRC).toMatch(new RegExp(`case '${t}':\\s*if \\(typeof window\\.${t} === 'function'\\) window\\.${t}\\(\\);`));
+        });
     });
     test('Phase 3 Batch 3: the TAX BY STATE code builds nodes only (no innerHTML or other HTML sink)', () => {
         ['renderTaxPanel', 'taxByState', 'taxPanelView', 'paintTaxUnavailable'].forEach((name) => {
@@ -715,6 +724,71 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         // Dates never come from user text: no Date is built from a string in the comparison helpers.
         ['addDaysToKey', 'shiftKeyYears', 'spanDays', 'periodWindows', 'comparePeriod'].forEach((name) => {
             expect(moduleFnSrc(name)).not.toMatch(/new Date\(\s*['"`]|Date\.parse|new Date\([a-z]+\.value/);
+        });
+    });
+    test('Phase 3 Batch 5: SAVED VIEWS markup pins (ids once, .pf-actions parents, labelled name box, ID-prefixed CSS, literal tokens)', () => {
+        ['pfViewsPanel', 'pfViewsTitle', 'pfViewsOpenBtn', 'pfViewsCloseBtn', 'pfViewName', 'pfViewSaveBtn', 'pfViewsList'].forEach((id) => {
+            expect(PF_BLOCK.match(new RegExp(`id="${id}"`, 'g'))).toHaveLength(1);
+        });
+        ['pfViewsOpenBtn', 'pfViewsCloseBtn', 'pfViewSaveBtn'].forEach((id) => expect(document.getElementById(id).parentElement.classList.contains('pf-actions')).toBe(true));
+        expect(document.getElementById('pfViewsTitle').getAttribute('tabindex')).toBe('-1');
+        const openBtn = document.getElementById('pfViewsOpenBtn');
+        expect(openBtn.getAttribute('aria-controls')).toBe('pfViewsPanel');
+        expect(openBtn.getAttribute('data-pf-ref')).toBe('views-open');
+        expect(openBtn.getAttribute('type')).toBe('button');
+        const nameBox = document.getElementById('pfViewName');
+        expect(nameBox.tagName).toBe('INPUT');
+        expect(nameBox.getAttribute('type')).toBe('text');
+        expect(nameBox.getAttribute('maxlength')).toBe('40');
+        expect(document.querySelector('label[for="pfViewName"]')).not.toBeNull();
+        expect(document.getElementById('pfViewsList').tagName).toBe('UL');
+        expect(document.getElementById('pfViewsCloseBtn').classList.contains('btn-red')).toBe(true);
+        expect(document.getElementById('pfViewsCloseBtn').textContent).toBe('Close');
+        ['views-open', 'views-panel', 'views-form', 'views-name', 'views-save', 'views-msg', 'views-state', 'views-list'].forEach((r) => {
+            expect(PF_BLOCK.match(new RegExp(`data-pf-ref="${r}"`, 'g'))).toHaveLength(1);
+        });
+        // The module writes data-pf-vidx only as the loop index, and every data-click it sets is a quoted literal.
+        const vidxSets = MODULE_SRC.match(/setAttribute\('data-pf-vidx'[^;]*;/g) || [];
+        expect(vidxSets.length).toBeGreaterThanOrEqual(2);
+        vidxSets.forEach((s) => expect(s).toBe("setAttribute('data-pf-vidx', String(i));"));
+        const clickSets = MODULE_SRC.match(/setAttribute\('data-click',[^)]*\)/g) || [];
+        expect(clickSets.length).toBeGreaterThan(0);
+        clickSets.forEach((s) => expect(s).toMatch(/^setAttribute\('data-click', '[A-Za-z_]+'\)$/));
+        expect(MODULE_SRC).toContain("setAttribute('data-click', 'click_pfViewApply')");
+        expect(MODULE_SRC).toContain("setAttribute('data-click', 'click_pfViewDelete')");
+        // The new CSS rules are ID-prefixed (component classes scoped under the dialog).
+        ['#pfViewName', '\\.pf-vlist', '\\.pf-vrow', '\\.pf-vtext'].forEach((sel) => {
+            expect(INDEX_HTML).toMatch(new RegExp(`#profitForensiczModal ${sel} \\{[^}]+\\}`));
+        });
+        expect(INDEX_HTML).not.toMatch(/\n\s*\.pf-v(?:list|row|text)\b[^{\n]*\{/);
+    });
+    test('Phase 3 Batch 5: the SAVED VIEWS code builds nodes only (no HTML sink, no spread or merge of stored data, no stored text in a selector)', () => {
+        const names = ['renderViewsPanel', 'cleanViewName', 'sanitizeView', 'parseViewsBlob', 'captureView', 'upsertView', 'savedViewSummary',
+            'viewsPanelView', 'loadViews', 'saveViews', 'saveCurrentView', 'applySavedView', 'deleteSavedView', 'resetViewsPanel', 'closeViewsPanel'];
+        const handlerSrc = (name) => {
+            const start = MODULE_SRC.indexOf('window.' + name + ' = function');
+            return start === -1 ? '' : MODULE_SRC.slice(start, MODULE_SRC.indexOf('\n    };', start));
+        };
+        const handlers = ['click_pfViewsOpen', 'click_pfViewsClose', 'click_pfViewSave', 'click_pfViewApply', 'click_pfViewDelete'];
+        names.forEach((name) => {
+            const src = moduleFnSrc(name);
+            expect(src.length).toBeGreaterThan(0);
+            expect(src).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|safeHTML/);
+        });
+        handlers.forEach((name) => {
+            const src = handlerSrc(name);
+            expect(src.length).toBeGreaterThan(0);
+            expect(src).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|safeHTML/);
+        });
+        expect(moduleFnSrc('renderViewsPanel')).toMatch(/textContent/);
+        ['sanitizeView', 'parseViewsBlob', 'captureView', 'loadViews'].forEach((name) => {
+            expect(moduleFnSrc(name)).not.toMatch(/Object\.assign|\.\.\./);
+        });
+        // Every selector call in the new code takes one quoted literal (a stored name can never reach a selector).
+        names.map(moduleFnSrc).concat(handlers.map(handlerSrc)).forEach((src) => {
+            (src.match(/(?:querySelector(?:All)?|getElementById)\([^)]*\)/g) || []).forEach((call) => {
+                expect(call).toMatch(/^(?:querySelector(?:All)?|getElementById)\('[^'+]*'\)$/);
+            });
         });
     });
 });
@@ -5429,5 +5503,980 @@ describe('Phase 3 Batch 4: COMPARE PERIODS panel (dialog, four states, zero-refr
         const copySrc = MODULE_SRC.slice(copyStart, MODULE_SRC.indexOf('\n    };', copyStart));
         expect(copySrc.length).toBeGreaterThan(50);
         expect(copySrc).not.toMatch(/compare|cmp/i);
+    });
+});
+
+// ---------- Phase 3 Batch 5: SAVED VIEWS (docs/plans/feat-profit-forensicz-phase-3-pass5.md) ----------
+const VIEW_KEYS_T = ['name', 'range', 'from', 'to', 'q', 'flag', 'focus', 'group', 'lens', 'sort'];
+const VIEW_TEXT_T = Object.freeze({
+    empty: 'No saved views yet.',
+    error: 'Saved views are not available in this browser (storage is blocked). Every other control still works.',
+    noName: 'Type a name for the view first.',
+    full: 'You can keep up to 20 saved views. Delete one first, or save under an existing name to replace it.',
+    writeFail: 'This browser could not store the view (storage is full or blocked). Nothing was saved.',
+    deleteFail: 'This browser could not update the saved views (storage is full or blocked). Nothing was deleted.',
+    wait: 'Wait for the profit journal to finish loading, then try again.',
+    drill: 'A drill-in row is not part of a saved view.'
+});
+const PREF_KEY_T = 'sk8lytz_forensicz_v1';
+const T_LENS = ['gross', 'net', 'roc', 'unit', 'cogs'];
+const T_RANGES = ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom'];
+const T_FOCUS = ['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'units'];
+const T_SORT = ['date', 'order', 'channel', 'units', 'charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net', 'flags'];
+/** A valid stored view (the shape saveViews writes); `over` replaces any field. */
+const goodView = (over) => ({ name: 'eBay 90d', range: 'd90', from: 0, to: 0, q: 'ch:ebay', flag: 'lost', focus: null, group: 'channel', lens: 'gross', sort: { key: 'gross', dir: 'desc' }, ...(over || {}) });
+const viewsBlob = (views) => JSON.stringify({ v: 1, views });
+/** Random dialog-state-like object with legal and illegal values mixed (capture must always round-trip through sanitize). */
+function randomViewState(rand) {
+    const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+    const day = () => 20250101 + Math.floor(rand() * 4) * 10000 + Math.floor(rand() * 12) * 100 + Math.floor(rand() * 31);
+    return {
+        lens: pick(T_LENS.concat(['bogus', null])),
+        range: pick(T_RANGES.concat(['forever'])),
+        from: pick([day(), day(), 0, '20260101', 1.5, NaN]),
+        to: pick([day(), day(), 0, 20991231]),
+        q: pick(['', 'CH:EBAY', '  Net:<0  fx ', '<b>x</b>', 42, null, 'x'.repeat(120)]),
+        flag: pick(PF.FLAG_KEYS.concat([null, 'bogus'])),
+        focus: pick(T_FOCUS.concat([null, null, 'bogus'])),
+        sort: pick([{ key: pick(T_SORT), dir: pick(['asc', 'desc']) }, { key: pick(T_SORT), dir: 'up' }, null, 'net']),
+        group: pick(PF.GROUP_KEYS.concat(['bogus'])),
+        gsel: rand() < 0.5 ? { dim: 'channel', key: 'web', label: 'Web' } : null
+    };
+}
+
+describe('Phase 3 Batch 5: saved view cleaning, validation and capture (pure)', () => {
+    test('cleanViewName trims, collapses whitespace, strips hidden characters and cuts to 40 code points', () => {
+        expect(PF.VIEW_NAME_MAX).toBe(40);
+        expect(PF.cleanViewName('  eBay   90d  ')).toBe('eBay 90d');
+        expect(PF.cleanViewName('a\tb\nc\r\nd')).toBe('a b c d');
+        expect(PF.cleanViewName('a\u0000b\u0007c\u001Fd\u007Fe\u0085f\u009Fg')).toBe('abcdefg');
+        expect(PF.cleanViewName('line\u2028para\u2029end')).toBe('line para end');
+        expect(PF.cleanViewName('zero\u200Bwidth\u200C\u200D\u2060\uFEFFx')).toBe('zerowidthx');
+        expect(PF.cleanViewName('\u202Eevil\u202C \u2066iso\u2069 \u200Emark\u200F \u061Cx')).toBe('evil iso mark x');
+        expect(PF.cleanViewName('a'.repeat(50))).toBe('a'.repeat(40));
+        const cut = PF.cleanViewName('a'.repeat(39) + '\u{1F600}' + 'b');
+        expect(cut).toBe('a'.repeat(39) + '\u{1F600}');
+        expect(Array.from(cut)).toHaveLength(40);
+        const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+        expect(lone.test(cut)).toBe(false);
+        expect(PF.cleanViewName('ok\uD800')).toBe('ok');
+        expect(lone.test(PF.cleanViewName('b'.repeat(40) + '\u{1F600}'))).toBe(false);
+        expect(PF.cleanViewName('x'.repeat(39) + ' y')).toBe('x'.repeat(39)); // a space left at the cut is trimmed
+        [null, undefined, 42, {}, [], true, '', '   ', '\u0000\u0001\u200B\u202E'].forEach((v) => expect(PF.cleanViewName(v)).toBe(''));
+    });
+
+    test('a good view round-trips into a fresh object with exactly the ten keys', () => {
+        const input = goodView();
+        const out = PF.sanitizeView(input);
+        expect(out).toEqual({ name: 'eBay 90d', range: 'd90', from: 0, to: 0, q: 'ch:ebay', flag: 'lost', focus: null, group: 'channel', lens: 'gross', sort: { key: 'gross', dir: 'desc' } });
+        expect(Object.keys(out)).toEqual(VIEW_KEYS_T);
+        expect(Object.keys(out.sort)).toEqual(['key', 'dir']);
+        expect(out).not.toBe(input);
+        expect(out.sort).not.toBe(input.sort);
+        input.name = 'changed'; input.sort.key = 'date'; input.q = 'x';
+        expect(out.name).toBe('eBay 90d');
+        expect(out.sort.key).toBe('gross');
+        expect(out.q).toBe('ch:ebay');
+        // Unknown keys (and a drill) are never copied.
+        expect(PF.sanitizeView(goodView({ extra: 1, gsel: { dim: 'channel', key: 'web', label: 'Web' } }))).toEqual(PF.sanitizeView(goodView()));
+    });
+
+    test('bad enums fall back to safe defaults (never throw); sort falls back to the lens default', () => {
+        expect(PF.sanitizeView({ name: 'x', lens: 'evil', range: 'forever', group: 'zip', flag: 'pwn', focus: '__proto__', sort: { key: 'bogus', dir: 'up' }, q: 5 }))
+            .toEqual({ name: 'x', range: 'all', from: 0, to: 0, q: '', flag: null, focus: null, group: 'none', lens: 'net', sort: { key: 'net', dir: 'asc' } });
+        expect(PF.sanitizeView({ name: 'x', lens: 'gross', sort: { key: 'gross', dir: 'sideways' } }).sort).toEqual({ key: 'gross', dir: 'desc' });
+        expect(PF.sanitizeView({ name: 'x', lens: 'cogs', sort: 'net asc' }).sort).toEqual({ key: 'cogs', dir: 'asc' });
+        expect(PF.sanitizeView({ name: 'x', lens: 'roc', sort: null }).sort).toEqual({ key: 'net', dir: 'asc' });
+        expect(PF.sanitizeView({ name: 'x', lens: 'unit', sort: ['net', 'asc'] }).sort).toEqual({ key: 'net', dir: 'asc' });
+        expect(PF.sanitizeView({ name: 'x', lens: 'net', sort: { key: 'toString', dir: 'asc' } }).sort).toEqual({ key: 'net', dir: 'asc' });
+        expect(PF.sanitizeView({ name: 'x', lens: 'toString' }).lens).toBe('net');
+        expect(PF.sanitizeView({ name: 'x', group: 'constructor' }).group).toBe('none');
+        [null, undefined, 'x', 7, [], [goodView()], true].forEach((v) => expect(PF.sanitizeView(v)).toBeNull());
+        expect(PF.sanitizeView(goodView({ name: '   ' }))).toBeNull();
+        expect(PF.sanitizeView(goodView({ name: 7 }))).toBeNull();
+        const throwing = { get name() { throw new Error('boom'); } };
+        expect(() => PF.sanitizeView(throwing)).not.toThrow();
+        expect(PF.sanitizeView(throwing)).toBeNull();
+    });
+
+    test('focus is kept only when the sort column is that focus column', () => {
+        expect(PF.sanitizeView(goodView({ focus: 'fees', sort: { key: 'fees', dir: 'desc' } }))).toMatchObject({ focus: 'fees', sort: { key: 'fees', dir: 'desc' } });
+        expect(PF.sanitizeView(goodView({ focus: 'fees', sort: { key: 'date', dir: 'desc' } }))).toMatchObject({ focus: null, sort: { key: 'date', dir: 'desc' } });
+        expect(PF.sanitizeView(goodView({ focus: 'units', sort: { key: 'units', dir: 'asc' } })).focus).toBe('units');
+        expect(PF.sanitizeView(goodView({ focus: 'fees', lens: 'gross', sort: { key: 'bogus', dir: 'asc' } }))).toMatchObject({ focus: null, sort: { key: 'gross', dir: 'desc' } });
+    });
+
+    test('custom dates are kept only when valid; every other range stores 0 / 0', () => {
+        expect(PF.sanitizeView(goodView({ range: 'custom', from: 20260201, to: 20260228 }))).toMatchObject({ range: 'custom', from: 20260201, to: 20260228 });
+        expect(PF.sanitizeView(goodView({ range: 'custom', from: 20260301, to: 20260301 }))).toMatchObject({ range: 'custom', from: 20260301, to: 20260301 });
+        [[20260230, 20260301], [20260301, 20260201], ['20260201', '20260228'], [20260201.5, 20260228], [NaN, 20260228], [Infinity, Infinity],
+            [undefined, undefined], [null, 20260228], [19991231, 20000101], [20260101, 21010101]].forEach(([f, t]) => {
+            expect(PF.sanitizeView(goodView({ range: 'custom', from: f, to: t }))).toMatchObject({ range: 'all', from: 0, to: 0 });
+        });
+        ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq'].forEach((r) => {
+            expect(PF.sanitizeView(goodView({ range: r, from: 20260201, to: 20260228 }))).toMatchObject({ range: r, from: 0, to: 0 });
+        });
+    });
+
+    test('search text goes through normalizeQuery; non-strings become empty; markup stays inert text', () => {
+        expect(PF.sanitizeView(goodView({ q: 42 })).q).toBe('');
+        expect(PF.sanitizeView(goodView({ q: null })).q).toBe('');
+        expect(PF.sanitizeView(goodView({ q: { toString() { return 'x'; } } })).q).toBe('');
+        const long = '   CH:EBAY    Net:<0  ' + 'Ab '.repeat(60);
+        const got = PF.sanitizeView(goodView({ q: long })).q;
+        expect(got).toBe(PF.normalizeQuery(long));
+        expect(got.length).toBe(80);
+        expect(got.startsWith('ch:ebay net:<0 ab ab')).toBe(true);
+        expect(PF.sanitizeView(goodView({ q: '<img src=x onerror=1>' })).q).toBe('<img src=x onerror=1>');
+    });
+
+    test('tampered blobs load as an empty list; bad entries drop while good neighbours survive; prototype keys are never copied', () => {
+        ['not json', '{', 'null', '[]', '"x"', '{}', '{"v":2,"views":[]}', '{"v":1,"views":{}}', '{"v":1,"views":"x"}', '{"v":"1","views":[]}', '', null, undefined, 5]
+            .forEach((t) => expect(PF.parseViewsBlob(t)).toEqual([]));
+        const mixed = JSON.stringify({ v: 1, views: [null, [goodView()], 7, 'x', { name: '' }, { name: 5 }, goodView({ name: 'A' }), { lens: 'net' }, goodView({ name: 'B' })] });
+        expect(PF.parseViewsBlob(mixed).map((v) => v.name)).toEqual(['A', 'B']);
+        const hostile = '{"v":1,"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted":"yes"}},"views":[' +
+            '{"name":"P","__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted":"yes"}},"prototype":{"polluted":"yes"},"lens":"net"},' +
+            '{"name":"__proto__","lens":"gross"}]}';
+        const parsed = PF.parseViewsBlob(hostile);
+        expect(({}).polluted).toBeUndefined();
+        expect(Object.prototype.polluted).toBeUndefined();
+        expect(parsed).toHaveLength(2);
+        parsed.forEach((v) => {
+            expect(Object.keys(v)).toEqual(VIEW_KEYS_T);
+            expect(v.polluted).toBeUndefined();
+            expect(Object.prototype.hasOwnProperty.call(v, '__proto__')).toBe(false);
+            expect(Object.prototype.hasOwnProperty.call(v, 'constructor')).toBe(false);
+            expect(Object.prototype.hasOwnProperty.call(v, 'prototype')).toBe(false);
+        });
+        expect(parsed[1].name).toBe('__proto__');
+        expect(typeof parsed[1].name).toBe('string');
+        expect(parsed[1].lens).toBe('gross');
+    });
+
+    test('load caps at 20; upsert is pure: full refuses a new name, same name (any case) replaces in place, a new name appends', () => {
+        expect(PF.VIEWS_MAX).toBe(20);
+        const many = Array.from({ length: 25 }, (_, i) => goodView({ name: 'V' + i }));
+        const loaded = PF.parseViewsBlob(viewsBlob(many));
+        expect(loaded).toHaveLength(20);
+        expect(loaded[19].name).toBe('V19');
+        const full = Object.freeze(loaded.map((v) => Object.freeze(v)));
+        const r1 = PF.upsertView(full, PF.sanitizeView(goodView({ name: 'New one' })));
+        expect(r1.full).toBe(true);
+        expect(r1.replaced).toBe(false);
+        expect(r1.list).toEqual(loaded);
+        const r2 = PF.upsertView(full, PF.sanitizeView(goodView({ name: 'v7', lens: 'cogs', sort: { key: 'cogs', dir: 'asc' } })));
+        expect(r2.full).toBe(false);
+        expect(r2.replaced).toBe(true);
+        expect(r2.list).toHaveLength(20);
+        expect(r2.list[7]).toMatchObject({ name: 'v7', lens: 'cogs' });
+        expect(r2.list[6].name).toBe('V6');
+        expect(r2.list[8].name).toBe('V8');
+        expect(full[7].name).toBe('V7');
+        const small = Object.freeze([PF.sanitizeView(goodView({ name: 'One' }))]);
+        const r3 = PF.upsertView(small, PF.sanitizeView(goodView({ name: 'Two' })));
+        expect(r3).toMatchObject({ full: false, replaced: false });
+        expect(r3.list.map((v) => v.name)).toEqual(['One', 'Two']);
+        expect(small).toHaveLength(1);
+        expect(r3.list).not.toBe(small);
+        // Names are never keys: two stored entries with the same name both survive a load.
+        expect(PF.parseViewsBlob(viewsBlob([goodView({ name: 'Same' }), goodView({ name: 'Same', lens: 'cogs' })]))).toHaveLength(2);
+    });
+
+    test('capture drops the drill, keeps custom dates only when valid, normalizes the search, and always round-trips (100 seeded states)', () => {
+        const st = {
+            lens: 'gross', range: 'custom', from: 20260201, to: 20260228, q: '  CH:EBAY  ', flag: 'feesest', focus: null, sort: { key: 'gross', dir: 'desc' },
+            group: 'channel', gsel: { dim: 'channel', key: 'ebay', label: 'eBay' }, drawerOrderId: '#FX-1', customOpen: true, taxOpen: true, cmpOpen: true, cmpMode: 'yoy', viewsOpen: true
+        };
+        const c = PF.captureView(st, '  My view ');
+        expect(c).toEqual({ name: 'My view', range: 'custom', from: 20260201, to: 20260228, q: 'ch:ebay', flag: 'feesest', focus: null, group: 'channel', lens: 'gross', sort: { key: 'gross', dir: 'desc' } });
+        expect(c.gsel).toBeUndefined();
+        expect(PF.captureView({ ...st, from: 20260230 }, 'x')).toMatchObject({ range: 'all', from: 0, to: 0 });
+        expect(PF.captureView({ ...st, range: 'd30' }, 'x')).toMatchObject({ range: 'd30', from: 0, to: 0 });
+        expect(PF.captureView(st, '   ')).toBeNull();
+        expect(PF.captureView(null, 'x')).toBeNull();
+        const rand = mulberry32(5501);
+        for (let i = 0; i < 100; i++) {
+            const cap = PF.captureView(randomViewState(rand), 'View ' + i);
+            expect(Object.keys(cap)).toEqual(VIEW_KEYS_T);
+            expect(cap).not.toHaveProperty('gsel');
+            expect(PF.sanitizeView(cap)).toEqual(cap);
+        }
+    });
+
+    test('summary line: constant labels plus the saved search; custom shows both dates; at most 160 characters; never undefined or NaN', () => {
+        expect(PF.savedViewSummary(goodView({ range: 'd30', q: 'ch:ebay', flag: 'lost', group: 'channel', lens: 'net', sort: { key: 'net', dir: 'asc' } })))
+            .toBe('Last 30 days · Search: ch:ebay · Flag: Lost money · Group: Channel · Lens: Net Profit');
+        expect(PF.savedViewSummary(goodView({ range: 'custom', from: 20260201, to: 20260228, q: '', flag: null, group: 'none', lens: 'gross', sort: { key: 'gross', dir: 'desc' } })))
+            .toBe('2026-02-01 to 2026-02-28 · Lens: Gross Revenue (ex-tax)');
+        expect(PF.savedViewSummary(goodView({ range: 'all', q: '', flag: null, focus: 'fees', group: 'state', lens: 'cogs', sort: { key: 'fees', dir: 'asc' } })))
+            .toBe('All time · Sorted by: Processing fees · Group: State · Lens: COGS (Frozen at Sale)');
+        // Too long: the saved search text is shortened (with an ellipsis) so the constant labels, the lens included, always show.
+        const longest = PF.savedViewSummary(goodView({ range: 'custom', from: 20260101, to: 20261231, q: 'w'.repeat(80), flag: 'unknowntype', focus: 'charges', group: 'product', lens: 'gross', sort: { key: 'charges', dir: 'asc' } }));
+        expect(Array.from(longest).length).toBeLessThanOrEqual(160);
+        expect(longest).toMatch(/^2026-01-01 to 2026-12-31 · Search: w+… · Flag: Order type the engine does not know · Sorted by: Customer charges · Group: Product · Lens: Gross Revenue \(ex-tax\)$/);
+        const mid = PF.savedViewSummary(goodView({ range: 'd90', q: 'w'.repeat(80), flag: 'lost', focus: null, group: 'none', lens: 'net', sort: { key: 'net', dir: 'asc' } }));
+        expect(mid).toBe('Last 90 days · Search: ' + 'w'.repeat(80) + ' · Flag: Lost money · Lens: Net Profit');
+        expect(PF.savedViewSummary(null)).toBe('');
+        expect(PF.savedViewSummary({ name: '' })).toBe('');
+        const rand = mulberry32(5502);
+        for (let i = 0; i < 100; i++) {
+            const s = PF.savedViewSummary(PF.captureView(randomViewState(rand), 'S' + i));
+            expect(Array.from(s).length).toBeLessThanOrEqual(160);
+            expect(s).not.toMatch(/undefined|NaN|null/);
+            expect(s).toMatch(/Lens: /);
+        }
+    });
+});
+
+describe('Phase 3 Batch 5: saved view storage (jsdom localStorage)', () => {
+    beforeEach(() => { window.localStorage.clear(); });
+    afterEach(() => { jest.restoreAllMocks(); });
+
+    test('empty and corrupt storage load as an empty list; saveViews writes the exact blob under its own key', () => {
+        expect(PF.VIEWS_KEY).toBe('sk8lytz_forensicz_views_v1');
+        expect(PF.VIEWS_KEY).not.toBe(PREF_KEY_T);
+        expect(MODULE_SRC.split('sk8lytz_forensicz_views_v1').length - 1).toBe(1);
+        expect(PF.loadViews()).toEqual({ ok: true, views: [] });
+        window.localStorage.setItem(PF.VIEWS_KEY, '{nope');
+        expect(PF.loadViews()).toEqual({ ok: true, views: [] });
+        const v = PF.sanitizeView(goodView());
+        expect(PF.saveViews([v])).toBe(true);
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe('{"v":1,"views":[{"name":"eBay 90d","range":"d90","from":0,"to":0,"q":"ch:ebay","flag":"lost","focus":null,"group":"channel","lens":"gross","sort":{"key":"gross","dir":"desc"}}]}');
+        expect(window.localStorage.getItem(PREF_KEY_T)).toBeNull();
+        expect(PF.loadViews()).toEqual({ ok: true, views: [v] });
+        expect(PF.saveViews([])).toBe(true);
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe('{"v":1,"views":[]}');
+    });
+
+    test('a throwing getItem loads as "not available"; a throwing setItem makes saveViews return false; neither throws', () => {
+        const g = jest.spyOn(window.Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('SecurityError'); });
+        expect(() => PF.loadViews()).not.toThrow();
+        expect(PF.loadViews()).toEqual({ ok: false, views: [] });
+        g.mockRestore();
+        jest.spyOn(window.Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+        expect(() => PF.saveViews([PF.sanitizeView(goodView())])).not.toThrow();
+        expect(PF.saveViews([PF.sanitizeView(goodView())])).toBe(false);
+    });
+
+    test('key separation: a corrupt or oversized views blob never disturbs the lens/sort preference; each write touches only its own key', () => {
+        const dlgEl = () => document.getElementById('profitForensiczModal');
+        const lensSel = (k) => dlgEl().querySelector(`[data-pf-lens="${k}"]`).getAttribute('aria-selected');
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(2026, 2, 25, 12, 0, 0));
+        try {
+            if (dlgEl().hasAttribute('open')) dlgEl().close();
+            seedShipStates(P2_STATES);
+            window.salesDB = cmpRows4();
+            window.__renderSalesTableForTest();
+            window.localStorage.setItem(PREF_KEY_T, JSON.stringify({ v: 1, lens: 'cogs', sort: { key: 'cogs', dir: 'asc' } }));
+            window.localStorage.setItem(PF.VIEWS_KEY, '{corrupt');
+            window.openProfitForensicz({ trigger: document.body });
+            expect(lensSel('cogs')).toBe('true');
+            expect(dlgEl().querySelector('[data-pf-sort="cogs"]').closest('th').getAttribute('aria-sort')).toBe('ascending');
+            dlgEl().close();
+            window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob(Array.from({ length: 200 }, (_, i) => goodView({ name: 'Big ' + i, q: 'x'.repeat(200) }))));
+            window.openProfitForensicz({ trigger: document.body });
+            expect(lensSel('cogs')).toBe('true');
+            document.getElementById('pfViewsOpenBtn').click();
+            expect(dlgEl().querySelectorAll('#pfViewsList li')).toHaveLength(20);
+            const prefText = window.localStorage.getItem(PREF_KEY_T);
+            expect(PF.saveViews([PF.sanitizeView(goodView())])).toBe(true);
+            expect(window.localStorage.getItem(PREF_KEY_T)).toBe(prefText);
+            const viewsText = window.localStorage.getItem(PF.VIEWS_KEY);
+            dlgEl().querySelector('[data-pf-lens="gross"]').click();
+            expect(window.localStorage.getItem(PREF_KEY_T)).not.toBe(prefText);
+            expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe(viewsText);
+        } finally {
+            if (dlgEl().hasAttribute('open')) dlgEl().close();
+            jest.runOnlyPendingTimers();
+            jest.useRealTimers();
+        }
+    });
+});
+
+describe('Phase 3 Batch 5: SAVED VIEWS panel (dialog, four states, zero-refresh, Escape ladder)', () => {
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const q = (sel) => dlgEl().querySelector(sel);
+    const qa = (sel) => Array.from(dlgEl().querySelectorAll(sel));
+    const ref = (name) => q(`[data-pf-ref="${name}"]`);
+    const typeSearch = (value) => {
+        const input = document.getElementById('pfSearch');
+        input.value = value;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        jest.advanceTimersByTime(160);
+    };
+    const typePending = (value) => {
+        const input = document.getElementById('pfSearch');
+        input.value = value;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    const keydown = (target, key) => {
+        const ev = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        target.dispatchEvent(ev);
+        return ev;
+    };
+    const open = (extra) => window.openProfitForensicz({ lens: 'net', trigger: document.body, ...(extra || {}) });
+    const range = (k) => q(`[data-pf-range="${k}"]`).click();
+    const groupBtn = (dim) => q(`[data-pf-group="${dim}"]`);
+    const pivotButtons = () => qa('tbody[data-pf-ref="pivot-rows"] .pf-pbtn');
+    const vOpen = () => document.getElementById('pfViewsOpenBtn');
+    const vClose = () => document.getElementById('pfViewsCloseBtn');
+    const vName = () => document.getElementById('pfViewName');
+    const vSave = () => document.getElementById('pfViewSaveBtn');
+    const vTitle = () => document.getElementById('pfViewsTitle');
+    const vRows = () => qa('#pfViewsList li.pf-vrow');
+    const vNames = () => vRows().map((li) => li.querySelector('.pf-vtext b').textContent);
+    const vBtn = (i, kind) => vRows()[i].querySelector(`[data-click="click_pfView${kind}"]`);
+    const stored = () => JSON.parse(window.localStorage.getItem(PF.VIEWS_KEY) || 'null');
+    const panelOpen = () => !ref('views-panel').hidden;
+    const setCustom = (from, to) => {
+        if (ref('range-panel').hidden) q('[data-pf-range="custom"]').click();
+        document.getElementById('pfRangeFrom').value = from;
+        document.getElementById('pfRangeTo').value = to;
+        document.getElementById('pfRangeApplyBtn').click();
+    };
+    const keyText = (k) => `${Math.floor(k / 10000)}-${String(Math.floor(k / 100) % 100).padStart(2, '0')}-${String(k % 100).padStart(2, '0')}`;
+    /** Everything the owner sees for a scope (used to prove Apply equals setting the controls by hand). */
+    const snapshot = () => ({
+        headline: document.getElementById('pfHeadline').textContent,
+        tiles: ['gross', 'net', 'roc', 'unit', 'cogs'].map((k) => [q(`[data-pf-lens="${k}"] .pf-value`).textContent, q(`[data-pf-lens="${k}"] .pf-note`).textContent, q(`[data-pf-lens="${k}"]`).getAttribute('aria-selected')]),
+        count: ref('count').textContent,
+        crumbs: ref('crumbs').textContent,
+        // Only what is visible: a hidden pivot wrapper may still hold rows from an earlier render.
+        pivot: ref('pivot-wrap').hidden ? 'message: ' + ref('pivot-msg').textContent : ref('pivot-rows').textContent,
+        rows: qa('tbody[data-pf-ref="rows"] tr').slice(0, 30).map((tr) => tr.textContent),
+        ranges: qa('[data-pf-range]').map((b) => b.getAttribute('aria-pressed')),
+        groups: qa('[data-pf-group]').map((b) => b.getAttribute('aria-pressed')),
+        flags: qa('.pf-rrow[data-pf-flag]').map((b) => b.getAttribute('aria-pressed')),
+        focus: q('.pf-table').getAttribute('data-pf-focus'),
+        sorts: qa('[data-pf-sort]').map((b) => b.closest('th').getAttribute('aria-sort')),
+        hint: ref('qhint').hidden,
+        hintText: ref('qhint').textContent,
+        search: document.getElementById('pfSearch').value
+    });
+    let realExec;
+    let execCalls;
+    async function saveAs(name) {
+        vName().value = name;
+        vSave().click();
+        await jest.advanceTimersByTimeAsync(60);
+        await jest.advanceTimersByTimeAsync(1000);
+    }
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(2026, 2, 25, 12, 0, 0));
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        seedShipStates(P2_STATES);
+        window.salesDB = cmpRows4();
+        window.__renderSalesTableForTest();
+        // The harness does not mount system-app-core.js, so a recording stand-in with the real helper's label sequence is
+        // installed (textContent only: 50 ms busy, then the success or error label, restored after 1,000 ms).
+        realExec = window.executeWithButtonAction;
+        execCalls = [];
+        window.executeWithButtonAction = async function (target, busy, done, cb) {
+            execCalls.push([target, busy, done]);
+            const btn = typeof target === 'string' ? document.getElementById(target) : target;
+            const original = btn ? btn.textContent : '';
+            if (btn) { btn.textContent = busy; btn.disabled = true; await new Promise((r) => setTimeout(r, 50)); }
+            try {
+                await cb();
+                if (btn) btn.textContent = done;
+            } catch (e) {
+                if (btn) btn.textContent = 'ERROR: ' + (e && e.message ? e.message : 'Failed');
+                throw e;
+            } finally {
+                if (btn) setTimeout(() => { btn.textContent = original; btn.disabled = false; }, 1000);
+            }
+        };
+    });
+    afterEach(() => {
+        jest.restoreAllMocks();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+        if (realExec === undefined) delete window.executeWithButtonAction; else window.executeWithButtonAction = realExec;
+    });
+
+    test('closed by default; the button toggles through the real delegator; reopening starts closed; nothing is restored automatically', () => {
+        open();
+        expect(panelOpen()).toBe(false);
+        expect(vOpen().getAttribute('aria-expanded')).toBe('false');
+        expect(vOpen().textContent).toBe('Saved views');
+        expect(vOpen().parentElement).toBe(document.getElementById('pfCompareOpenBtn').parentElement);
+        expect(vOpen().parentElement.classList.contains('pf-actions')).toBe(true);
+        vOpen().click();
+        expect(panelOpen()).toBe(true);
+        expect(vOpen().getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(vTitle());
+        vOpen().click();
+        expect(panelOpen()).toBe(false);
+        expect(vOpen().getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(vOpen());
+        vOpen().click();
+        vName().value = '   ';
+        vSave().click(); // a refusal message that the next open must clear
+        expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.noName);
+        vName().value = 'typed but not saved';
+        dlgEl().close();
+        open();
+        expect(panelOpen()).toBe(false);
+        expect(vOpen().getAttribute('aria-expanded')).toBe('false');
+        expect(vName().value).toBe('');
+        expect(ref('views-msg').hidden).toBe(true);
+        expect(ref('views-msg').textContent).toBe('');
+        dlgEl().close();
+        // No auto-restore: a stored view is never applied on open (plain open and the STATZ month-bar launch shape).
+        window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob([goodView({ name: 'Stored', range: 'd30', q: 'ch:ebay', flag: 'lost', group: 'channel', lens: 'gross' })]));
+        open();
+        const total = window.getProfitJournal().orders.length;
+        expect(q('[data-pf-range="all"]').getAttribute('aria-pressed')).toBe('true');
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(q('[data-pf-lens="net"]').getAttribute('aria-selected')).toBe('true');
+        expect(groupBtn('none').getAttribute('aria-pressed')).toBe('true');
+        expect(q('.pf-rrow[data-pf-flag="lost"]').getAttribute('aria-pressed')).toBe('false');
+        expect(ref('count').textContent.startsWith(`${total} of ${total} orders`)).toBe(true);
+        expect(panelOpen()).toBe(false);
+        dlgEl().close();
+        open({ range: 'all', query: 'month:2026-03' });
+        expect(document.getElementById('pfSearch').value).toBe('month:2026-03');
+        expect(q('[data-pf-range="all"]').getAttribute('aria-pressed')).toBe('true');
+        expect(q('[data-pf-lens="net"]').getAttribute('aria-selected')).toBe('true');
+        expect(groupBtn('none').getAttribute('aria-pressed')).toBe('true');
+        expect(panelOpen()).toBe(false);
+    });
+
+    test('four states: Empty shows the form, Success the list, Error hides form and list (Close still works), a corrupt blob is Empty', () => {
+        open();
+        vOpen().click();
+        expect(ref('views-state').hidden).toBe(false);
+        expect(ref('views-state').textContent).toBe(VIEW_TEXT_T.empty);
+        expect(ref('views-form').hidden).toBe(false);
+        expect(vRows()).toHaveLength(0);
+        vOpen().click();
+        window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob([goodView({ name: 'A' }), goodView({ name: 'B' })]));
+        vOpen().click(); // opening re-reads storage
+        expect(vNames()).toEqual(['A', 'B']);
+        expect(ref('views-state').hidden).toBe(true);
+        expect(ref('views-list').hidden).toBe(false);
+        expect(ref('views-form').hidden).toBe(false);
+        vOpen().click();
+        const g = jest.spyOn(window.Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+        vOpen().click();
+        expect(ref('views-state').hidden).toBe(false);
+        expect(ref('views-state').textContent).toBe(VIEW_TEXT_T.error);
+        expect(ref('views-form').hidden).toBe(true);
+        expect(ref('views-list').hidden).toBe(true);
+        expect(vRows()).toHaveLength(0);
+        expect(vClose().textContent).toBe('Close');
+        vClose().click();
+        expect(panelOpen()).toBe(false);
+        expect(document.activeElement).toBe(vOpen());
+        g.mockRestore();
+        window.localStorage.setItem(PF.VIEWS_KEY, '{"v":1,"views":"oops"}');
+        vOpen().click();
+        expect(ref('views-state').textContent).toBe(VIEW_TEXT_T.empty);
+        expect(ref('views-form').hidden).toBe(false);
+        expect(ref('views-list').hidden).toBe(true);
+    });
+
+    test('Save view: Save view, Saving..., Saved! through the real delegator; the stored view equals the controls; the list repaints at once', async () => {
+        open();
+        range('d90');
+        typeSearch('ch:ebay');
+        groupBtn('channel').click();
+        q('[data-pf-lens="gross"]').click();
+        q('.pf-rrow[data-pf-flag="feesest"]').click();
+        const prefBefore = window.localStorage.getItem(PREF_KEY_T);
+        const before = snapshot();
+        vOpen().click();
+        vName().value = 'eBay 90d';
+        expect(vSave().textContent).toBe('Save view');
+        vSave().click();
+        expect(execCalls).toEqual([['pfViewSaveBtn', 'Saving...', 'Saved!']]);
+        expect(vSave().textContent).toBe('Saving...');
+        await jest.advanceTimersByTimeAsync(60);
+        expect(vSave().textContent).toBe('Saved!');
+        expect(stored()).toEqual({ v: 1, views: [{ name: 'eBay 90d', range: 'd90', from: 0, to: 0, q: 'ch:ebay', flag: 'feesest', focus: null, group: 'channel', lens: 'gross', sort: { key: 'gross', dir: 'desc' } }] });
+        expect(vNames()).toEqual(['eBay 90d']);
+        expect(vRows()[0].querySelector('small').textContent).toBe('Last 90 days · Search: ch:ebay · Flag: Fees are estimates · Group: Channel · Lens: Gross Revenue (ex-tax)');
+        expect(vName().value).toBe('');
+        expect(ref('views-msg').hidden).toBe(false);
+        expect(ref('views-msg').textContent).toBe('Saved "eBay 90d".');
+        expect(ref('views-state').hidden).toBe(true);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(vSave().textContent).toBe('Save view');
+        expect(snapshot()).toEqual(before);
+        expect(window.localStorage.getItem(PREF_KEY_T)).toBe(prefBefore);
+        // Custom dates and a focus are stored too.
+        setCustom('2026-02-01', '2026-02-28');
+        q('.pf-wrow[data-pf-focus="fees"]').click();
+        await saveAs('Custom fees');
+        expect(stored().views[1]).toEqual({ name: 'Custom fees', range: 'custom', from: 20260201, to: 20260228, q: 'ch:ebay', flag: 'feesest', focus: 'fees', group: 'channel', lens: 'gross', sort: { key: 'fees', dir: 'asc' } });
+        expect(vNames()).toEqual(['eBay 90d', 'Custom fees']);
+    });
+
+    test('save rules: name required and cleaned, same name replaces in place, the 21st is refused before the mutex, pending search flushed, drill not saved, failed write keeps the list', async () => {
+        open();
+        vOpen().click();
+        for (const bad of ['', '    ', '\u0000\u0007\u200B']) {
+            vName().value = bad;
+            vSave().click();
+            await jest.advanceTimersByTimeAsync(60);
+            expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.noName);
+        }
+        expect(execCalls).toHaveLength(0);
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBeNull();
+        await saveAs('N'.repeat(41));
+        expect(stored().views[0].name).toBe('N'.repeat(40));
+        range('ytd');
+        await saveAs('Alpha');
+        expect(ref('views-msg').textContent).toBe('Saved "Alpha".');
+        range('d30');
+        await saveAs('ALPHA');
+        expect(stored().views.map((v) => [v.name, v.range])).toEqual([['N'.repeat(40), 'all'], ['ALPHA', 'd30']]);
+        expect(ref('views-msg').textContent).toBe('Saved "ALPHA" (replaced the view with that name).');
+        expect(vNames()).toEqual(['N'.repeat(40), 'ALPHA']);
+        // At 20 views a new name is refused before the mutex runs; replacing one still works.
+        window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob(Array.from({ length: 20 }, (_, i) => goodView({ name: 'V' + i }))));
+        execCalls.length = 0;
+        vName().value = 'Twenty-one';
+        vSave().click();
+        await jest.advanceTimersByTimeAsync(60);
+        expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.full);
+        expect(execCalls).toHaveLength(0);
+        expect(stored().views).toHaveLength(20);
+        expect(vName().value).toBe('Twenty-one');
+        expect(vRows()).toHaveLength(20); // the refusal repaints the list it read
+        await saveAs('v3');
+        expect(stored().views).toHaveLength(20);
+        expect(stored().views[3]).toMatchObject({ name: 'v3', range: 'd30' });
+        expect(ref('views-msg').textContent).toBe('Saved "v3" (replaced the view with that name).');
+        // A search typed inside the 150 ms window is flushed into the saved view.
+        window.localStorage.removeItem(PF.VIEWS_KEY);
+        typePending('ch:etsy');
+        await saveAs('Pending');
+        expect(stored().views[0].q).toBe('ch:etsy');
+        expect(ref('crumbs').textContent).toContain('ch:etsy');
+        // A misspelled filter is saved as typed; after Apply the hint shows again and Export pauses as before.
+        typeSearch('chanel:ebay');
+        await saveAs('Typo');
+        expect(stored().views[1].q).toBe('chanel:ebay');
+        q('[data-click="click_pfClearAll"]').click();
+        expect(ref('qhint').hidden).toBe(true);
+        expect(panelOpen()).toBe(true);
+        vBtn(1, 'Apply').click();
+        expect(ref('qhint').hidden).toBe(false);
+        expect(ref('qhint').textContent).toContain('chanel:ebay');
+        execCalls.length = 0;
+        await window.click_pfExportCsv();
+        expect(execCalls).toHaveLength(0);
+        expect(ref('status-text').textContent).toBe('Fix or remove the highlighted search filter first.');
+        // A drill present at save time is not saved, and the message says so.
+        vOpen().click();
+        q('[data-click="click_pfClearAll"]').click();
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'Web').click();
+        expect(ref('crumbs').textContent).toContain('Group: Channel');
+        await saveAs('Drilled');
+        expect(ref('views-msg').textContent).toBe('Saved "Drilled". ' + VIEW_TEXT_T.drill);
+        const drilled = stored().views.find((v) => v.name === 'Drilled');
+        expect(Object.keys(drilled)).toEqual(VIEW_KEYS_T);
+        expect(drilled).toMatchObject({ group: 'channel', q: '' });
+        // A failed write: fixed message, the button shows its error state, the list and storage are unchanged.
+        const storedBefore = window.localStorage.getItem(PF.VIEWS_KEY);
+        const namesBefore = vNames();
+        jest.spyOn(window.Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+        vName().value = 'Will fail';
+        vSave().click();
+        await jest.advanceTimersByTimeAsync(60);
+        expect(vSave().textContent).toMatch(/^ERROR/);
+        expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.writeFail);
+        expect(vNames()).toEqual(namesBefore);
+        window.Storage.prototype.setItem.mockRestore();
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe(storedBefore);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(vSave().textContent).toBe('Save view');
+    });
+
+    /** Sets the controls by hand through the real buttons (the same handlers a person clicks). */
+    function setByHand(spec) {
+        q(`[data-pf-lens="${spec.lens}"]`).click();
+        if (spec.range === 'custom') setCustom(keyText(spec.from), keyText(spec.to)); else range(spec.range);
+        typeSearch(spec.q);
+        if (spec.flag) q(`.pf-rrow[data-pf-flag="${spec.flag}"]`).click();
+        groupBtn(spec.group).click();
+        if (spec.focus) q(`.pf-wrow[data-pf-focus="${spec.focus}"]`).click();
+        const want = spec.sort.dir === 'asc' ? 'ascending' : 'descending';
+        const sortNow = () => q(`[data-pf-sort="${spec.sort.key}"]`).closest('th').getAttribute('aria-sort');
+        for (let i = 0; i < 2 && sortNow() !== want; i++) q(`[data-pf-sort="${spec.sort.key}"]`).click();
+        expect(sortNow()).toBe(want);
+        expect(q('.pf-table').getAttribute('data-pf-focus')).toBe(spec.focus || 'none');
+    }
+    /** Clear all, no grouping and a different lens: the screen no longer shows the view. */
+    function resetControls(spec) {
+        q('[data-click="click_pfClearAll"]').click();
+        groupBtn('none').click();
+        q(`[data-pf-lens="${spec.lens === 'roc' ? 'cogs' : 'roc'}"]`).click();
+    }
+    const HAND_FOCUS = ['charges', 'refunds', 'tax', 'gross', 'fees', 'postage', 'cogs', 'net'];
+    const HAND_QUERIES = ['', 'ebay', 'ch:ebay', 'ch:web', 'net:<0', 'state:tx', 'fx', 'chanel:ebay', 'net:>10 ch:web'];
+    const HAND_PICKED = [
+        { lens: 'net', range: 'all', from: 0, to: 0, q: '', flag: null, group: 'none', focus: null, sort: { key: 'net', dir: 'asc' } },
+        { lens: 'gross', range: 'd90', from: 0, to: 0, q: 'ch:ebay', flag: null, group: 'channel', focus: null, sort: { key: 'gross', dir: 'desc' } },
+        { lens: 'net', range: 'ytd', from: 0, to: 0, q: '', flag: 'lost', group: 'month', focus: null, sort: { key: 'date', dir: 'desc' } },
+        { lens: 'cogs', range: 'custom', from: 20260201, to: 20260228, q: '', flag: null, group: 'product', focus: 'cogs', sort: { key: 'cogs', dir: 'asc' } },
+        { lens: 'roc', range: 'qtd', from: 0, to: 0, q: 'net:<0', flag: null, group: 'type', focus: 'fees', sort: { key: 'fees', dir: 'desc' } },
+        { lens: 'unit', range: 'lq', from: 0, to: 0, q: '', flag: 'feesest', group: 'state', focus: null, sort: { key: 'order', dir: 'asc' } },
+        { lens: 'net', range: 'd30', from: 0, to: 0, q: 'state:tx', flag: null, group: 'none', focus: 'postage', sort: { key: 'postage', dir: 'asc' } },
+        { lens: 'gross', range: 'all', from: 0, to: 0, q: 'chanel:ebay', flag: null, group: 'channel', focus: null, sort: { key: 'gross', dir: 'asc' } },
+        { lens: 'net', range: 'custom', from: 20251201, to: 20260325, q: 'fx', flag: 'nolabel', group: 'channel', focus: null, sort: { key: 'channel', dir: 'desc' } },
+        { lens: 'cogs', range: 'ytd', from: 0, to: 0, q: 'net:>10 ch:web', flag: 'drift', group: 'state', focus: 'net', sort: { key: 'net', dir: 'desc' } },
+        { lens: 'roc', range: 'all', from: 0, to: 0, q: '', flag: 'unknowntype', group: 'type', focus: 'charges', sort: { key: 'charges', dir: 'desc' } },
+        { lens: 'unit', range: 'd90', from: 0, to: 0, q: 'ebay', flag: 'taxcostonly', group: 'month', focus: null, sort: { key: 'flags', dir: 'asc' } }
+    ];
+    function randomHandSpec(rand) {
+        const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+        const r = pick(T_RANGES);
+        let from = 0; let to = 0;
+        if (r === 'custom') {
+            const a = pick([20251201, 20251215, 20260101, 20260201, 20260215]);
+            const b = pick([20260131, 20260228, 20260310, 20260325]);
+            from = Math.min(a, b); to = Math.max(a, b);
+        }
+        const focus = rand() < 0.4 ? pick(HAND_FOCUS) : null;
+        const sort = focus ? { key: focus, dir: pick(['asc', 'desc']) } : { key: pick(T_SORT), dir: pick(['asc', 'desc']) };
+        return { lens: pick(T_LENS), range: r, from, to, q: pick(HAND_QUERIES), flag: rand() < 0.4 ? pick(PF.FLAG_KEYS) : null, group: pick(PF.GROUP_KEYS), focus, sort };
+    }
+
+    test('Apply equals setting the controls by hand: 12 hand-picked and 30 seeded combinations, through Save view and through plain stored JSON', async () => {
+        open();
+        const rand = mulberry32(5503);
+        const specs = HAND_PICKED.concat(Array.from({ length: 30 }, () => randomHandSpec(rand)));
+        for (const spec of specs) {
+            window.localStorage.removeItem(PF.VIEWS_KEY);
+            resetControls(spec);
+            setByHand(spec);
+            const handSet = snapshot();
+            if (!panelOpen()) vOpen().click();
+            await saveAs('Combo');
+            const expectView = { name: 'Combo', range: spec.range, from: spec.from, to: spec.to, q: spec.q, flag: spec.flag, focus: spec.focus, group: spec.group, lens: spec.lens, sort: spec.sort };
+            expect(stored().views).toEqual([expectView]);
+            resetControls(spec);
+            expect(snapshot()).not.toEqual(handSet);
+            vBtn(0, 'Apply').click();
+            expect(snapshot()).toEqual(handSet);
+            // The load path: the same view written straight into storage as plain JSON.
+            window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob([{ ...expectView, name: 'Plain JSON' }]));
+            resetControls(spec);
+            vOpen().click();
+            expect(vNames()).toEqual(['Plain JSON']);
+            vBtn(0, 'Apply').click();
+            expect(snapshot()).toEqual(handSet);
+        }
+    }, 60000); // 42 combinations, each through two full repaints, a timed save and two applies
+
+    test('Apply details: a pending search never wins, drill and Custom panel reset, Compare and Tax repaint, preferences untouched, focus and status, State reads ship-to states, wait note without a journal', async () => {
+        const realOpen = window.open;
+        window.open = jest.fn(() => null);
+        try {
+            window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob([
+                goodView({ name: 'YTD eBay', range: 'ytd', q: 'ch:ebay', flag: null, group: 'none', lens: 'gross', sort: { key: 'gross', dir: 'desc' } }),
+                goodView({ name: 'By state', range: 'all', q: '', flag: null, group: 'state', lens: 'net', sort: { key: 'net', dir: 'asc' } })
+            ]));
+            open();
+            q('[data-pf-lens="cogs"]').click();
+            const prefText = window.localStorage.getItem(PREF_KEY_T);
+            vOpen().click();
+            const input = document.getElementById('pfSearch');
+            typePending('zzz');
+            vBtn(0, 'Apply').click();
+            expect(input.value).toBe('ch:ebay');
+            expect(panelOpen()).toBe(false);
+            expect(vOpen().getAttribute('aria-expanded')).toBe('false');
+            expect(document.activeElement).toBe(vOpen());
+            expect(ref('status').hidden).toBe(false);
+            expect(ref('status-text').textContent).toBe('Applied saved view "YTD eBay".');
+            jest.advanceTimersByTime(500);
+            expect(input.value).toBe('ch:ebay');
+            expect(ref('crumbs').textContent).toContain('ch:ebay');
+            expect(ref('crumbs').textContent).not.toContain('zzz');
+            expect(window.localStorage.getItem(PREF_KEY_T)).toBe(prefText);
+            const countAfter = ref('count').textContent;
+            window.click_pfPrintPnl(); // flushes the search box first: the scope must not move
+            expect(ref('count').textContent).toBe(countAfter);
+            // A drill and an open, half-filled Custom panel are reset.
+            groupBtn('channel').click();
+            pivotButtons().find((b) => b.textContent === 'eBay').click();
+            expect(ref('crumbs').textContent).toContain('Group: Channel');
+            q('[data-pf-range="custom"]').click();
+            document.getElementById('pfRangeFrom').value = '2026-01-05';
+            vOpen().click();
+            vBtn(0, 'Apply').click();
+            expect(ref('crumbs').textContent).not.toContain('Group:');
+            expect(groupBtn('none').getAttribute('aria-pressed')).toBe('true');
+            expect(ref('range-panel').hidden).toBe(true);
+            expect(document.getElementById('pfRangeFrom').value).toBe('');
+            expect(q('[data-pf-range="custom"]').getAttribute('aria-expanded')).toBe('false');
+            // COMPARE PERIODS open repaints for the view's range; TAX BY STATE stays open.
+            range('d30');
+            document.getElementById('pfCompareOpenBtn').click();
+            document.getElementById('pfTaxOpenBtn').click();
+            expect(ref('cmp-win-cur').textContent).toContain('Last 30 days');
+            vOpen().click();
+            vBtn(0, 'Apply').click();
+            expect(ref('cmp-panel').hidden).toBe(false);
+            expect(ref('cmp-win-cur').textContent).toBe('This period (Year to date): 2026-01-01 to 2026-03-25, 84 days');
+            expect(ref('tax-panel').hidden).toBe(false);
+            expect(window.localStorage.getItem(PREF_KEY_T)).toBe(prefText);
+            document.getElementById('pfCompareCloseBtn').click();
+            document.getElementById('pfTaxCloseBtn').click();
+            // Group State reads the ship-to states like the group button does when they are not loaded.
+            await flushPromises();
+            window.__resetSalesOrderShipStatesForTest();
+            const reader = jest.fn(async () => ({ ok: true, skipped: 'covered' }));
+            window.refreshSalesOrderShipStates = reader;
+            vOpen().click();
+            vBtn(1, 'Apply').click();
+            await flushPromises();
+            expect(reader).toHaveBeenCalledTimes(1);
+            expect(groupBtn('state').getAttribute('aria-pressed')).toBe('true');
+            seedShipStates(P2_STATES);
+            // Without a journal, Apply shows the fixed wait note and changes nothing; Save still works.
+            vOpen().click();
+            const scopeBefore = [input.value, qa('[data-pf-range]').map((b) => b.getAttribute('aria-pressed')).join(',')];
+            window.processedSalesDB = [{ get order_id() { throw new Error('boom'); } }];
+            window.dispatchEvent(new window.Event('neogleamz:processed-sales'));
+            vBtn(0, 'Apply').click();
+            expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.wait);
+            expect(panelOpen()).toBe(true);
+            expect([input.value, qa('[data-pf-range]').map((b) => b.getAttribute('aria-pressed')).join(',')]).toEqual(scopeBefore);
+            await saveAs('While loading');
+            expect(stored().views.map((v) => v.name)).toEqual(['YTD eBay', 'By state', 'While loading']);
+        } finally {
+            window.open = realOpen;
+        }
+    });
+
+    test('Delete: Deleting..., Deleted!; repaint by index; focus to the title; duplicate names delete independently; bad indexes and busy clicks ignored; failed write keeps the list', async () => {
+        window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob([goodView({ name: 'A' }), goodView({ name: 'Same' }), goodView({ name: 'Same', lens: 'cogs', sort: { key: 'cogs', dir: 'asc' } }), goodView({ name: 'Z' })]));
+        open();
+        vOpen().click();
+        expect(vNames()).toEqual(['A', 'Same', 'Same', 'Z']);
+        const del = vBtn(2, 'Delete');
+        expect(del.textContent).toBe('Delete');
+        expect(del.classList.contains('btn-red')).toBe(true);
+        expect(vBtn(2, 'Apply').classList.contains('btn-blue')).toBe(true);
+        expect(del.parentElement.classList.contains('pf-actions')).toBe(true);
+        del.click();
+        expect(execCalls).toEqual([[del, 'Deleting...', 'Deleted!']]);
+        expect(del.textContent).toBe('Deleting...');
+        await jest.advanceTimersByTimeAsync(60);
+        expect(del.textContent).toBe('Deleted!');
+        expect(vNames()).toEqual(['A', 'Same', 'Z']);
+        expect(stored().views.map((v) => [v.name, v.lens])).toEqual([['A', 'gross'], ['Same', 'gross'], ['Z', 'gross']]);
+        expect(ref('views-msg').textContent).toBe('Deleted "Same".');
+        expect(document.activeElement).toBe(vTitle());
+        await jest.advanceTimersByTimeAsync(1000);
+        // Missing, negative, fractional, NaN, text and out-of-range indexes change nothing and never throw.
+        const storedBefore = window.localStorage.getItem(PF.VIEWS_KEY);
+        const mk = (v) => { const b = document.createElement('button'); if (v !== undefined) b.setAttribute('data-pf-vidx', v); return b; };
+        expect(() => {
+            [undefined, '-1', '1.5', 'NaN', 'abc', '', ' 1', '3', '99', '1e0', '0x1'].forEach((v) => {
+                window.click_pfViewDelete(mk(v));
+                window.click_pfViewApply(mk(v));
+            });
+            window.click_pfViewDelete(null); window.click_pfViewApply(null);
+            window.click_pfViewDelete({}); window.click_pfViewApply({});
+            window.click_pfViewDelete(); window.click_pfViewApply();
+        }).not.toThrow();
+        await jest.advanceTimersByTimeAsync(1100);
+        expect(execCalls).toHaveLength(1);
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe(storedBefore);
+        expect(vNames()).toEqual(['A', 'Same', 'Z']);
+        expect(panelOpen()).toBe(true);
+        // A second click while one is running is ignored (Delete, Apply and Save alike).
+        const rangesBefore = qa('[data-pf-range]').map((b) => b.getAttribute('aria-pressed')).join(',');
+        vBtn(0, 'Delete').click();
+        vBtn(1, 'Delete').click();
+        vBtn(1, 'Apply').click();
+        vName().value = 'During delete';
+        vSave().click();
+        expect(execCalls).toHaveLength(2);
+        expect(panelOpen()).toBe(true);
+        await jest.advanceTimersByTimeAsync(60);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(vNames()).toEqual(['Same', 'Z']);
+        expect(qa('[data-pf-range]').map((b) => b.getAttribute('aria-pressed')).join(',')).toBe(rangesBefore);
+        // A failed write leaves the list as it was and shows the fixed message.
+        const storedNow = window.localStorage.getItem(PF.VIEWS_KEY);
+        jest.spyOn(window.Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+        vBtn(0, 'Delete').click();
+        await jest.advanceTimersByTimeAsync(60);
+        expect(vNames()).toEqual(['Same', 'Z']);
+        expect(ref('views-msg').textContent).toBe(VIEW_TEXT_T.deleteFail);
+        window.Storage.prototype.setItem.mockRestore();
+        expect(window.localStorage.getItem(PF.VIEWS_KEY)).toBe(storedNow);
+        await jest.advanceTimersByTimeAsync(1000);
+    });
+
+    test('stored text stays text: hostile names and search text appear via textContent only, never as markup, attributes or tokens', () => {
+        const HOSTILE = ['<img src=x onerror=alert(1)>', '"><script>x</script>', "' onmouseover='x"];
+        window.localStorage.setItem(PF.VIEWS_KEY, viewsBlob(HOSTILE.map((h) => goodView({ name: h, q: h }))));
+        open();
+        const imgBefore = qa('img').length;
+        vOpen().click();
+        expect(vNames()).toEqual(HOSTILE);
+        const list = ref('views-list');
+        expect(list.querySelectorAll('img, script, form, a, iframe, svg')).toHaveLength(0);
+        vRows().forEach((li, i) => {
+            expect(li.querySelector('small').textContent).toContain('Search: ' + PF.normalizeQuery(HOSTILE[i]));
+            expect(vBtn(i, 'Apply').getAttribute('aria-label')).toBe('Apply saved view ' + HOSTILE[i]);
+            expect(vBtn(i, 'Delete').getAttribute('aria-label')).toBe('Delete saved view ' + HOSTILE[i]);
+        });
+        Array.from(list.querySelectorAll('*')).concat([list]).forEach((node) => {
+            Array.from(node.attributes).forEach((a) => {
+                expect(['id', 'class', 'type', 'data-click', 'data-pf-vidx', 'aria-label', 'data-pf-ref', 'hidden']).toContain(a.name);
+                if (a.name === 'aria-label') return;
+                HOSTILE.forEach((h) => expect(a.value).not.toContain(h));
+                expect(a.value).not.toMatch(/[<>"']/);
+                if (a.name === 'data-pf-vidx') expect(a.value).toMatch(/^\d+$/);
+                if (a.name === 'data-click') expect(['click_pfViewApply', 'click_pfViewDelete']).toContain(a.value);
+            });
+        });
+        vBtn(0, 'Apply').click();
+        expect(document.getElementById('pfSearch').value).toBe(PF.normalizeQuery(HOSTILE[0]));
+        expect(qa('img')).toHaveLength(imgBefore);
+        expect(ref('status-text').textContent).toBe('Applied saved view "' + HOSTILE[0] + '".');
+    });
+
+    test('Close (red) returns focus; Escape and cancel close only the panel first; the full ladder is Custom, Compare, Saved views, Tax, drill, search, dialog', () => {
+        open();
+        expect(vClose().textContent).toBe('Close');
+        expect(vClose().classList.contains('btn-red')).toBe(true);
+        vOpen().click();
+        vClose().click();
+        expect(panelOpen()).toBe(false);
+        expect(document.activeElement).toBe(vOpen());
+        const shell = ref('shell');
+        vOpen().click();
+        keydown(shell, 'Escape');
+        expect(panelOpen()).toBe(false);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        expect(document.activeElement).toBe(vOpen());
+        keydown(shell, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+
+        open();
+        vOpen().click();
+        jest.advanceTimersByTime(200); // past the 80 ms keydown guard
+        const c1 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c1);
+        expect(c1.defaultPrevented).toBe(true);
+        expect(panelOpen()).toBe(false);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        const c2 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c2);
+        expect(c2.defaultPrevented).toBe(false);
+        dlgEl().close();
+
+        open();
+        const s = ref('shell');
+        typeSearch('fx');
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'Web').click();
+        document.getElementById('pfTaxOpenBtn').click();
+        vOpen().click();
+        document.getElementById('pfCompareOpenBtn').click();
+        q('[data-pf-range="custom"]').click();
+        expect(ref('range-panel').hidden).toBe(false);
+        expect(ref('cmp-panel').hidden).toBe(false);
+        expect(panelOpen()).toBe(true);
+        expect(ref('tax-panel').hidden).toBe(false);
+        keydown(s, 'Escape');
+        expect(ref('range-panel').hidden).toBe(true);
+        expect(ref('cmp-panel').hidden).toBe(false);
+        keydown(s, 'Escape');
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(panelOpen()).toBe(true);
+        keydown(s, 'Escape');
+        expect(panelOpen()).toBe(false);
+        expect(document.activeElement).toBe(vOpen());
+        expect(ref('tax-panel').hidden).toBe(false);
+        keydown(s, 'Escape');
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(ref('crumbs').textContent).toContain('Group: Channel');
+        keydown(s, 'Escape');
+        expect(ref('crumbs').textContent).not.toContain('Group:');
+        expect(document.getElementById('pfSearch').value).toBe('fx');
+        keydown(s, 'Escape');
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        keydown(s, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+    });
+
+    test('keyboard: Enter in the name box presses Save view once; Enter elsewhere does not save; j, k and / typed in the name box do nothing else', async () => {
+        open();
+        vOpen().click();
+        vName().value = 'Enter view';
+        const ev = keydown(vName(), 'Enter');
+        expect(ev.defaultPrevented).toBe(true);
+        expect(execCalls).toHaveLength(1);
+        await jest.advanceTimersByTimeAsync(60);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(stored().views.map((v) => v.name)).toEqual(['Enter view']);
+        vName().value = 'Other';
+        keydown(vTitle(), 'Enter');
+        await jest.advanceTimersByTimeAsync(1100);
+        expect(execCalls).toHaveLength(1);
+        expect(stored().views).toHaveLength(1);
+        const activeRows = () => qa('tbody[data-pf-ref="rows"] tr.pf-row').map((tr) => tr.getAttribute('tabindex')).join(',');
+        const rowsBefore = activeRows();
+        vName().focus();
+        ['j', 'k', '/'].forEach((k) => expect(keydown(vName(), k).defaultPrevented).toBe(false));
+        expect(document.activeElement).toBe(vName());
+        expect(activeRows()).toBe(rowsBefore);
+    });
+
+    test('views survive closing and reopening; Print P&L and Copy summary never contain a view name (sources never mention views)', async () => {
+        open();
+        vOpen().click();
+        await saveAs('Keep me xyzzy');
+        dlgEl().close();
+        open();
+        vOpen().click();
+        expect(vNames()).toEqual(['Keep me xyzzy']);
+        const createDOMPurify = require('dompurify');
+        window.DOMPurify = createDOMPurify(window);
+        const realOpen = window.open;
+        const realClip = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard');
+        const written = [];
+        const fakeWin = { document: { write: (s) => written.push(s), close: jest.fn(), title: '' }, print: jest.fn() };
+        const writeText = jest.fn(() => Promise.resolve());
+        window.open = jest.fn(() => fakeWin);
+        Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
+        try {
+            window.click_pfPrintPnl();
+            expect(written).toHaveLength(1);
+            expect(written[0]).not.toContain('xyzzy');
+            qa('tbody[data-pf-ref="rows"] tr.pf-row')[0].querySelector('td').click();
+            q('[data-click="click_pfCopySummary"]').click();
+            await Promise.resolve(); await Promise.resolve();
+            expect(writeText).toHaveBeenCalledTimes(1);
+            expect(writeText.mock.calls[0][0]).not.toContain('xyzzy');
+        } finally {
+            window.open = realOpen;
+            if (realClip) Object.defineProperty(window.navigator, 'clipboard', realClip); else delete window.navigator.clipboard;
+            delete window.DOMPurify;
+        }
+        expect(moduleFnSrc('buildPrintBody').length).toBeGreaterThan(0);
+        expect(moduleFnSrc('buildPrintBody')).not.toMatch(/views|savedView|VIEW_|vidx|viewName/);
+        const copyStart = MODULE_SRC.indexOf('window.click_pfCopySummary = function');
+        const copySrc = MODULE_SRC.slice(copyStart, MODULE_SRC.indexOf('\n    };', copyStart));
+        expect(copySrc.length).toBeGreaterThan(50);
+        expect(copySrc).not.toMatch(/views|savedView|VIEW_|vidx|viewName/);
     });
 });
