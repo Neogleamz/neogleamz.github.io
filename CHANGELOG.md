@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.7] - 2026-12-31
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-3` (progress — pass 4 in `b53c179`) : **PROFIT FORENSICZ Phase 3** — New COMPARE PERIODS panel in the PROFIT FORENSICZ dialog (REVENUEZ → STATZ → any KPI row; "Compare periods" button next to the date-range buttons): compares the current period with the previous period or the same period last year, keeping the search, flags and group drill and moving only the dates. Nine rows (orders, units kept, gross revenue, fees, postage, COGS, net profit, net per unit, return on COGS) show this period, the compared period, the change and the change %, with both date windows printed in words, a red Close, Escape, and clear messages for All time, for searches that already pick dates (month:, date:, quarter: or a Month drill, including opening from a STATZ month bar) and for an empty compared window. The headline tiles and the comparison now share one formula; profit numbers are unchanged (live replay: 0 orders moved). No database change. The task stays open for Batch 5 (saved views).
+
 ## [1.7.6] - 2026-12-28
 
 ### ✨ Features & Bug Fixes
