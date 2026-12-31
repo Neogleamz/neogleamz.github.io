@@ -1,5 +1,10 @@
 # SK8Lytz Application Changelog
 
+## [1.7.8] - 2026-12-31
+
+### ✨ Features & Bug Fixes
+- `feat/profit-forensicz-phase-3` (pass 5 in `b387b42`, task complete) : **PROFIT FORENSICZ Phase 3** — New SAVED VIEWS panel in the PROFIT FORENSICZ dialog (REVENUEZ → STATZ → any KPI row; "Saved views" button next to "Compare periods"): name the current date range, search, Red Flag, sort, group-by and lens, press Save view, and bring the same screen back later with Apply (Delete removes a view). Views stay in this browser only (up to 20, names up to 40 characters, the same name replaces), the drill-in row is not saved, presets such as 30 days stay relative to the day you apply them, and nothing is applied automatically when the dialog opens; applying a view never changes the lens and sort the dialog opens with. Red Close, Escape and clear Empty / Error states. Profit numbers are unchanged (live replay: 0 orders moved). No database change. This completes Phase 3 (header table, header-based profit math, tax by state, period comparison and saved views); the remaining per-line shipping item is its own task.
+
 ## [1.7.7] - 2026-12-31
 
 ### ✨ Features & Bug Fixes
