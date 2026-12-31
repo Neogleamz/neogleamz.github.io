@@ -104,7 +104,7 @@ Per CLAUDE.md § Post-task validation swarm: **security check** (`xss-validator`
 - Update the Master Reference `## Database Schemas` in step 9 (Corporate brain sync bullet).
 
 ## 6b. Claude walkthrough (Playwright)
-1. Check the owner's Live Server answers: `curl -sI http://127.0.0.1:5500/` (Bash tool; in PowerShell use `curl.exe -sI …`; never start or stop it). No answer → ask as a click "I started Live Server — go (Recommended)" / "Skip the walkthrough" (the owner starts Go Live in the IDE; re-check before continuing; 2026-12-30). Playwright unavailable, or the owner skips → ⏭️ row and skip.
+1. Check the owner's Live Server answers: `curl -sI http://127.0.0.1:5500/` (Bash tool; in PowerShell use `curl.exe -sI …`; never start or stop it). Playwright unavailable → ⏭️ row and skip. No answer → ask as a click "I started Live Server — go (Recommended)" / "Skip the walkthrough" (the owner starts Go Live in the IDE; re-check before continuing; 2026-12-30); a skip → ⏭️ row.
 2. `browser_navigate` to http://127.0.0.1:5500 and ask the owner to log in themselves in that window, with a clickable "I'm logged in" / "Skip the walkthrough" question; continue when they answer. One tab only (the session lives in sessionStorage; `browser_close` only at `/wind-down`).
 3. Run only **[READ-ONLY]** steps: navigation, filters, opening/closing modals, Cancel paths, client-side validation. Per step: find the label → click/type → `browser_wait_for` the expected text; handle dialogs.
 4. Evidence: console errors, `supabase.co` requests that are not 2xx, screenshots at 1280 and 390 px saved as `scratch/walkthrough/<slug>-<n>.png`.
