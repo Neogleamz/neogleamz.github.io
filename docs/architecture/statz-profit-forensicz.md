@@ -1,6 +1,6 @@
 # ADR: STATZ Profit Forensicz — Penny-Exact P&L Bridge, Order Ledger & Order X-Ray
 
-*Whiteboard session — 2026-12-23 · Status: **Phase 0, Phase 1 and Phase 2 delivered** (Phase 2 on 2026-12-27/28, branch `feat/profit-forensicz-phase-2`, see §4.5); Phase 3 is the only open phase · Fees and refunded tax resolved 2026-12-27 (`feat/profit-numbers-fix` Batch 4)*
+*Whiteboard session — 2026-12-23 · Status: **Phase 0, Phase 1, Phase 2 and Phase 3 delivered** (Phase 2 on 2026-12-27/28, see §4.5; Phase 3 on 2026-12-28 to 2026-12-31, branch `feat/profit-forensicz-phase-3`, see §4.6); no phase is open · Fees and refunded tax resolved 2026-12-27 (`feat/profit-numbers-fix` Batch 4)*
 
 - **Clickable prototype (synthetic data, private):** https://claude.ai/artifact/MbtXzFuk9v4QeQtArGy5sc
 - **Locked owner decisions (2026-12-23):** sales tax excluded from Gross · COGS frozen at sale · net per unit **sold** · fees from actual payouts **where trusted**, estimated otherwise, every fee badged.
@@ -24,7 +24,7 @@ The REVENUEZ → STATZ hub card (`index.html:2271-2282`) shows five numbers that
 Gross − COGS − Net = **$1,058.05** that no screen accounts for.
 
 ### 1.2 The answer (verified to the penny)
-A replica ran the **unmodified** `assets/js/neogleamz-engine.js` in a Node `vm` against the live `sales_ledger` (91 rows / 81 orders, byte-exact transcription: md5 `0f149d9d3dece08c7298579570113c18`). It reproduced Gross **$6,192.66** and Net-before-COGS **$5,134.61** exactly. COGS cancels out of the gap because every row's COGS hits both `totals.cogs` and `net`; there are no `Partial Refund` rows, the one exception.
+A replica ran the **unmodified** `assets/js/neogleamz-engine.js` in a Node `vm` against the live `sales_ledger` (91 rows / 81 orders, byte-exact transcription: md5 `0f149d9d3dece08c7298579570113c18`; snapshot of 2026-12-23, on 2026-12-31 the live ledger holds 94 lines across 84 orders). It reproduced Gross **$6,192.66** and Net-before-COGS **$5,134.61** exactly. COGS cancels out of the gap because every row's COGS hits both `totals.cogs` and `net`; there are no `Partial Refund` rows, the one exception.
 
 | Where the $1,058.05 went | Amount | Share |
 |---|---|---|
@@ -82,7 +82,7 @@ Every item was verified in code or live data unless marked *inferred*.
 ```mermaid
 flowchart TD
     subgraph Supabase["Supabase"]
-        SL[("sales_ledger<br/>(91 rows / 81 orders)")]
+        SL[("sales_ledger<br/>(94 lines / 84 orders, 2026-12-31)")]
     end
     subgraph Load["Load (index.html)"]
         LD["loadData()<br/>NEW: paged .range() loop (D18)"]
@@ -191,7 +191,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 
 - **Payouts:** on 57 like-for-like single-row Standard orders, non-eBay "implied fees" match the estimate within $0.02. That agreement is circular, because the webhook *writes* the estimate as the payout. eBay implied fees are $25.35 against $393.19 estimated, because eBay payouts never include marketplace fees. Unreliable payout data: negative payouts (#1053 −$0.30, #1037 −$4.36), payouts on IGNORE orders, 7 eBay orders where payout = total, 6 orders duplicated across rows.
 - **Fees by channel:** eBay $393.19, web $107.28, Etsy $23.01, TikTok $10.42, draft $6.72, other $4.59. $26.44 of fees are charged on the tax portion (mostly eBay).
-- **Units:** 91 rows; 86 `isRealSale` units, which counts exchange donors as well as replacements; 82 units kept; 81 orders.
+- **Units:** 91 rows; 86 `isRealSale` units, which counts exchange donors as well as replacements; 82 units kept; 81 orders (snapshot of 2026-12-23; on 2026-12-31 the live ledger holds 94 lines across 84 orders).
 - **Receipts** live in the session scratchpad (not the repo): `forensics/replica.js`, `ablation.js`, `analysis2-4.js`, `replica_out.json`.
 
 ### 3.2 Security & performance (Security & Performance Validator)
@@ -248,7 +248,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 - **No framework, no build step.** One new module file loaded like the other `*-module.js` files. DOM built with `createElement`/`<template>`; events via the existing delegator tokens (`data-click`, `data-input`); no inline handlers.
 - **Single source of truth.** The engine computes, the journal projects, and the UI only reads. The modal never calls `runForensicAccounting` itself.
 - **Zero refresh.** Any ledger mutation (type edit, cell edit, Sandbox commit, realtime webhook) re-runs the engine. The engine emits `neogleamz:processed-sales`, the memo key changes, and the open modal re-renders. Search focus and scroll position are preserved.
-- **Persistence.** `localStorage` key `sk8lytz_forensicz_v1` stores `{lens, sort, groupBy, lastScope}`. The last scope is *offered* via "Restore last view", never applied automatically. Column widths stay in the existing `cloudTablePrefs`. This starts the `sk8lytz_` prefix convention; no key uses it yet.
+- **Persistence.** `localStorage` key `sk8lytz_forensicz_v1` stores `{ v: 1, lens, sort }` only (the lens and sort preferences). The earlier idea of storing group-by and offering a "Restore last view" was never built and is dropped. Saved views (Phase 3 Batch 5) live under the separate key `sk8lytz_forensicz_views_v1`: at most 20, each `{ name, range, from, to, q, flag, focus, group, lens, sort }`, allowlist-validated on read, applied only by the **Apply** button and never automatically; a damaged views blob cannot reset the preference key. Column widths stay in the existing `cloudTablePrefs`. The `sk8lytz_` prefix convention is used by these two keys.
 - **Root cause, backend-first (per CLAUDE.md).** `sales_ledger` mixes order-header money (shipping, tax, total, payout, label cost, refund) with line facts. That forces the "first active row" and "max across rows" heuristics behind D11, D13 and D14. The durable fix is a `sales_orders` header table keyed by `order_id`. The journal builder isolates the UI from this, so the later migration only changes the builder (Phase 3).
 
 ### 3.4 UI/UX strategy (UI/UX Enhancer)
@@ -324,7 +324,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
 | **DR-3** | **Net ÷ units sold** (owner, 2026-12-23). Definition detail to confirm in the plan: count units customers **kept** (Standard + Exchange Replacement + kept partial refunds), excluding exchange donors. `isRealSale` (`sales-module.js:860`) counts both donor and replacement. That gives 82 units / **$45.46**, against 86 / $43.34. | Net ÷ orders (it would duplicate ORDERZ "Average Order Net", `neogleamz-engine.js:939-949`); rows | A unit exchanged is one sale, not two. |
 | **DR-4** | **Fees: actual where trusted** (owner, 2026-12-23). **Finding: nothing qualifies today** (D9, D10). *Update 2026-12-27: real Shopify fees are now stored for 41 website orders (`fee_source` `shopify_order_tx`) and exact refunded tax for 6 rows; 12 website orders stay estimated (no fee to read); marketplace orders stay on the dated rate table.* Plan: (a) a per-channel, owner-maintained fee table replaces the two constants; (b) every fee is badged Estimated until a real source lands; (c) **Discovery Mode** (not documented in the Master Reference): capture real Shopify processing fees from order transaction data or Shopify Payments balance transactions in the webhook / force-sync. This likely needs an extra API scope; verify before building. Import eBay/Etsy/TikTok fee or payout reports per order. (d) Trust rule for "Actual": comes from a real gateway record, de-duplicated per order, 0 ≤ implied fee ≤ 15% of charged (≤ 30% eBay), no unreconciled refund. | Estimates only | 72% of fees rest on an unverified 23.88% constant; the owner wants actuals, so the data source has to exist first. |
 | DR-5 | **Journal layer** of signed, sourced entries | More fields on `salesEngineTotals` | A totals object can't be drilled into or proven. The journal makes every number a query and the invariant testable. |
-| DR-6 | **Client-side journal** for now | Postgres view `v_profit_journal` | The engine is client-side and there are 91 rows; one implementation avoids drift. Revisit at about 5k orders or when a second consumer appears (then use a `security_invoker` view). |
+| DR-6 | **Client-side journal** (decided by the owner 2026-12-28 and kept at the Phase 3 close-out 2026-12-31) | Postgres view `v_profit_journal` | No `v_profit_journal` view was built. The engine is client-side and one implementation avoids drift: a SQL view would have to copy the browser's money rules. Live size on 2026-12-31: 94 ledger lines, 84 orders, 84 `sales_orders` header rows. Revisit at about 5,000 orders or when a second consumer needs the same numbers (then a `security_invoker` view with no logged-out rights and no `*_hash` columns). Phase 3 added the `sales_orders` header table (DR-15) instead, so the builder reads one row per order. |
 | DR-7 | Engine **emits component fields; the journal is a pure projection**; residual must be 0 | Derive buckets after the fact as a plug | A plug hides engine bugs. An explicit residual exposes them (e.g. D14). |
 | DR-8 | **Integer cents** in all reconciliation math | Floats with epsilon | Penny-exact claims need exact arithmetic. |
 | DR-9 | **New `profit-forensicz-module.js` + `<dialog>`** | Extend `#kpiReportModal`; extend ACTUAL NET | `kpiReportModal` is a single-table string-HTML shell with `innerText` sorting (XSS and performance risk). ACTUAL NET sums order-level fields across rows. Phase 2 repoints ACTUAL NET here and retires it (Mermaid update). *Delivered 2026-12-28 (§4.5).* |
@@ -355,7 +355,7 @@ Phase 2 adds `RV_Bridge --> ProfitForensiczModal` when the ACTUAL NET button is 
   - STATZ pane compact bridge + monthly trends. *Delivered.*
   - ACTUAL NET → Forensicz. *Delivered.*
   - DR-4 real fee sources and the per-channel fee table. *Delivered earlier by `feat/profit-numbers-fix` (see DR-4 and §4.4).*
-- **Phase 3 — Foundation:** `sales_orders` header table (DR-15); a server view if volume warrants; period-over-period comparison; tax by state; saved views.
+- **Phase 3 — Foundation (delivered 2026-12-28 to 2026-12-31, §4.6):** `sales_orders` header table (DR-15, Batches 1 and 2); a server view if volume warrants (not built, DR-6); tax by state (Batch 3); period-over-period comparison (Batch 4); saved views (Batch 5).
 
 ### 4.2 Open questions for the implementation plan
 1. Rename "Pure Net Margin" → "Net Profit"? (Recommended.)
@@ -382,7 +382,7 @@ Source plan: `docs/plans/chore-profit-forensicz-go-live-2.md`. Owner accepted al
 | 1. Deploy `shopify-webhook` | **Done 2026-12-23, v54** (owner approved). |
 | 2. Payout cleanup (`scripts/backfill-shopify-operational-data.js --apply`) | **Deferred** into `feat/real-fees-and-exact-refunded-tax` Step A6 (script rewrite with the empty-fees fix and a wider rollback CSV), with A7 stopping the webhook from re-writing estimated payouts. Not run; script unchanged. Reasons in the D10 row. *Update 2026-12-27: the old branch name is superseded by `feat/profit-numbers-fix`; the rewritten script ran in its Batch 4 (44 rows: real fees on 41 orders, exact refunded tax on 6 rows).* |
 | 3. Q-E: production sign-ups disabled? | **PASS 2026-12-23.** Method (read-only, no secrets): `GET https://qefmeivpjyaukbwadgaz.supabase.co/auth/v1/settings` with the publishable key as `apikey`. Results: `disable_signup = true`; `external.anonymous_users = false`; email is the only enabled provider. Anonymous REST read of `sales_ledger` with the publishable key returned `[]` (anon blocked by the `TO authenticated` policy). `auth.users`: 8 accounts, 0 anonymous, none created since 2026-06-17; the owner confirmed all 8 are known people. Re-run if auth settings change. |
-| 4. Export CSV | **Enabled 2026-12-23** (`PF_EXPORT_ENABLED = true`, `profit-forensicz-module.js:27`). All 19 allowlisted columns kept: `order_id, date, channel, types, units_kept, charges, refunds, tax_passthrough, gross_ex_tax, fees, fee_basis, postage, postage_basis, cogs, cogs_basis, net, residual, flags, postage_source`. No PII, no `*_hash`, no `engineParts`. Exports the **current filtered scope**. Button is `#pfExportBtn` (`data-click="click_pfExportCsv"`), wrapped in `executeWithButtonAction('pfExportBtn','Exporting...','Exported!')`. Formula-injection guard covers `= + - @ TAB CR` and the full-width variants. |
+| 4. Export CSV | **Enabled 2026-12-23** (`PF_EXPORT_ENABLED = true`, the constant near the top of `profit-forensicz-module.js`). All 19 allowlisted columns kept: `order_id, date, channel, types, units_kept, charges, refunds, tax_passthrough, gross_ex_tax, fees, fee_basis, postage, postage_basis, cogs, cogs_basis, net, residual, flags, postage_source`. No PII, no `*_hash`, no `engineParts`. Exports the **current filtered scope**. Button is `#pfExportBtn` (`data-click="click_pfExportCsv"`), wrapped in `executeWithButtonAction('pfExportBtn','Exporting...','Exported!')`. Formula-injection guard covers `= + - @ TAB CR` and the full-width variants. |
 
 **Rollback / kill switch:** set `PF_EXPORT_ENABLED` back to `false` and ship; the button is removed on next dialog open and the handler no-ops. Do this immediately if sign-ups or anonymous sign-ins are ever re-enabled, an unknown account appears in Users, or a PII column is found in the CSV.
 
@@ -399,4 +399,20 @@ Branch `feat/profit-forensicz-phase-2`; source plans in `docs/plans/feat-profit-
 | Ship-review fixes | Footer label during a drill; a drill folded into "All other" is cleared; the hint mentions "Copy summary". |
 
 - **Closed earlier, no Phase 2 action:** Q-E (production sign-ups disabled) passed on 2026-12-23 (§4.4 step 3), and the payout cleanup was closed by `feat/profit-numbers-fix` Batch 4 (§4.4 step 2).
-- **Still open:** Phase 3 (`sales_orders` header table, period-over-period comparison, tax by state, saved views) and the owner questions listed in §4.2 that are not marked resolved.
+- **Phase 3:** delivered (§4.6).
+
+### 4.6 Phase 3 delivered (2026-12-28 to 2026-12-31)
+
+Branch `feat/profit-forensicz-phase-3`; source plans in `docs/plans/feat-profit-forensicz-phase-3*.md`.
+
+| Batch | What shipped | Commit | Shipped / release |
+|---|---|---|---|
+| 1 | `sales_orders` header table (admin-only row security), backfill of 84 orders, webhook and CSV-import header writers | `2825807` | `d12189e`, v1.7.4 |
+| 2 | Profit engine reads shipping, tax, refund and refunded tax from the order header (lines stay the fallback); header-vs-lines drift check | `25e50d7` | `c55f23e`, v1.7.5 |
+| 3 | Stored 2-letter ship-to state (`ship_state`, `us_state_code`) and the TAX BY STATE panel | `5c01128` | `dacb1bc`, v1.7.6 |
+| 4 | COMPARE PERIODS panel (previous period or same period last year) | `625e327` | `b53c179`, v1.7.7 |
+| 5 | SAVED VIEWS panel (this browser only) and this close-out | `8688f57` | ships next |
+
+- **Owner decisions:** no `v_profit_journal` view (DR-6; revisit at about 5,000 orders or a second consumer); saved views stay in this browser; no Batch 6 (the per-line fallback in the engine is kept).
+- **Moved out at close-out (owner, 2026-12-31):** per-line net can count an order's shipping more than once when it is copied across lines; it is its own ledger task.
+- **Still open:** the owner questions listed in §4.2 that are not marked resolved.
