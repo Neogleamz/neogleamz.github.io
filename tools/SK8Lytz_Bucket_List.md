@@ -21,12 +21,8 @@ This document acts as the permanent, living task tracker integrated directly wit
 *Clean sweep — all P1 tasks completed and archived (2026-12-28; PROFIT FORENSICZ Phase 2 shipped v1.7.3).* ✅
 *2026-12-28 (later): PROFIT FORENSICZ Phase 3 un-parked and active below; Batch 1 of 5 released v1.7.4.*
 *2026-12-31: PROFIT FORENSICZ Phase 3 finished (all 5 batches, released v1.7.8) and moved to the archive; its per-line shipping item is the task below.*
+*2026-12-31 (later): the per-line shipping task was closed as not needed at its scope check (no affected orders); the active section is empty.*
 
-### Target: `main`
-**Fix: per-line net counts an order's shipping once (branch `fix/per-line-shipping-once`)**
-*(Moved out of PROFIT FORENSICZ Phase 3 at its close-out on the owner's click, 2026-12-31)*
-
-- [ ] `fix/per-line-shipping-once` : **Per-line net: count an order's shipping once** - When an order's shipping is copied onto several of its lines, the per-line net adds each copy, so that order's shipping can be counted more than once; take the order's shipping once on the carrier line and prove it with a live replay (only the affected orders may move). [Type: numbers, bug] [Files: assets/js/neogleamz-engine.js, tests/forensic-engine.test.js] {FU: per-line net adds each line's own copy of the order's shipping, so an order whose shipping is copied on several lines would count it more than once in net; take the order's shipping once on the carrier line (from Batch 2 plan) → open}
 
 ### 🟡 P2 Medium Priority (Enhancements & Automation)
 *Empty after the 2026-12-25 ledger consolidation (merged into the three P1 tasks).*
@@ -56,6 +52,12 @@ This document acts as the permanent, living task tracker integrated directly wit
 ---
 
 ## 🗄️ Completed & Archived Epics
+
+### Target: `main`
+**Fix: per-line net counts an order's shipping once (branch `fix/per-line-shipping-once`)**
+*(Moved out of PROFIT FORENSICZ Phase 3 at its close-out on the owner's click, 2026-12-31)*
+
+- [x] `fix/per-line-shipping-once` : **Per-line net: count an order's shipping once** - When an order's shipping is copied onto several of its lines, the per-line net adds each copy, so that order's shipping can be counted more than once; take the order's shipping once on the carrier line and prove it with a live replay (only the affected orders may move). [Type: numbers, bug] [Files: assets/js/neogleamz-engine.js, tests/forensic-engine.test.js] {FU: per-line net adds each line's own copy of the order's shipping, so an order whose shipping is copied on several lines would count it more than once in net; take the order's shipping once on the carrier line (from Batch 2 plan) → No task: below threshold} *(2026-12-31: closed as not needed on the owner's click at the /bucketlist scope check. The order intake puts shipping on one line only and a read-only check found 0 of 56 orders with shipping on more than one line, so no screen is affected. No code changed, no branch merged.)* {FU: none → done}
 
 ### Target: `main`
 **Epic: PROFIT FORENSICZ Phase 3 (roadmap batch B9) (branch `feat/profit-forensicz-phase-3`)**
