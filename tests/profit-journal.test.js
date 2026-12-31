@@ -631,14 +631,15 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         expect(PF_BLOCK).not.toMatch(/javascript:/i);
         const templates = PF_BLOCK.match(/<template[\s\S]*?<\/template>/g) || [];
         expect(templates).toHaveLength(4); // ledger row, X-Ray line, X-Ray entry, pivot row (Phase 2); the tax table is built with el()
-        // Phase 3 Batch 3 adds the TAX BY STATE Close: dialog Close, Close X-Ray and that Close are the only red buttons.
-        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(3);
+        // Phase 3 Batch 3 adds the TAX BY STATE Close and Batch 4 the COMPARE PERIODS Close: dialog Close, Close X-Ray and
+        // those two Close buttons are the only red buttons.
+        expect(PF_BLOCK.match(/class="[^"]*\bbtn-red\b[^"]*"/g) || []).toHaveLength(4);
         templates.forEach((t) => {
             const inner = t.replace(/^<template[^>]*>/, '');
             expect(inner).not.toMatch(/\sid\s*=/);
         });
-        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pf(?:Tax)?Close(?:Xray)?"[^>]*>[^<]*<\/button>/g) || [];
-        expect(closeButtons).toHaveLength(3);
+        const closeButtons = PF_BLOCK.match(/<button[^>]*click_pf(?:Tax|Compare)?Close(?:Xray)?"[^>]*>[^<]*<\/button>/g) || [];
+        expect(closeButtons).toHaveLength(4);
         closeButtons.forEach((b) => { expect(b).toMatch(/>Close( X-Ray)?<\/button>/); expect(b).toMatch(/btn-red/); });
         expect(PF_BLOCK).not.toMatch(/[✕×]|&times;/);
         // TAX BY STATE: every button sits in a .pf-actions wrapper (48 px rule, never stretched across the card).
@@ -653,13 +654,35 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
         expect(INDEX_HTML).toMatch(/#profitForensiczModal \.pf-ptable tbody th\[data-pf-tax-state\] \{[^}]+\}/);
         expect(MODULE_SRC).toContain("setAttribute('data-pf-tax-state', 'true')");
         expect(MODULE_SRC).not.toMatch(/setAttribute\('data-pf-tax-state', (?!'true')/);
+        // Phase 3 Batch 4 (COMPARE PERIODS): both panel buttons sit in a .pf-actions wrapper; ids appear once; the title takes focus.
+        ['pfCompareOpenBtn', 'pfCompareCloseBtn'].forEach((id) => expect(document.getElementById(id).parentElement.classList.contains('pf-actions')).toBe(true));
+        ['pfComparePanel', 'pfCompareTitle', 'pfCompareOpenBtn', 'pfCompareCloseBtn'].forEach((id) => expect(PF_BLOCK.match(new RegExp(`id="${id}"`, 'g'))).toHaveLength(1));
+        expect(document.getElementById('pfCompareTitle').getAttribute('tabindex')).toBe('-1');
+        expect(document.getElementById('pfCompareOpenBtn').getAttribute('aria-controls')).toBe('pfComparePanel');
+        expect(document.getElementById('pfCompareOpenBtn').getAttribute('data-pf-ref')).toBe('cmp-open');
+        // The two mode buttons: static buttons in a role="group" container, fixed allowlisted data-pf-cmode values.
+        const modes = document.querySelector('[data-pf-ref="cmp-modes"]');
+        expect(modes.getAttribute('role')).toBe('group');
+        expect(modes.classList.contains('pf-groups')).toBe(true);
+        const modeBtns = Array.from(modes.querySelectorAll('button'));
+        expect(modeBtns.map((b) => [b.getAttribute('data-pf-cmode'), b.textContent, b.getAttribute('data-click'), b.getAttribute('type')])).toEqual([
+            ['prev', 'Previous period', 'click_pfCompareMode', 'button'], ['yoy', 'Same period last year', 'click_pfCompareMode', 'button']
+        ]);
+        expect(PF_BLOCK.match(/data-pf-cmode="([^"]*)"/g)).toEqual(['data-pf-cmode="prev"', 'data-pf-cmode="yoy"']);
+        // Row-header rule (ID-prefixed); the module writes data-pf-crow only from its frozen row list and never data-pf-cmode.
+        expect(INDEX_HTML).toMatch(/#profitForensiczModal \.pf-ptable tbody th\[data-pf-crow\] \{[^}]+\}/);
+        const crowSets = MODULE_SRC.match(/setAttribute\('data-pf-crow', [^)]*\)/g) || [];
+        expect(crowSets).toEqual(["setAttribute('data-pf-crow', row.key)"]);
+        expect(moduleFnSrc('renderComparePanel')).toMatch(/CMP_ROWS\.forEach\(function \(row, i\)/);
+        expect(MODULE_SRC).not.toMatch(/setAttribute\('data-pf-cmode'/);
     });
     test('every data-click / data-input token in the PF markup and module has a delegator case and a window handler', () => {
         const tokens = new Set([...(PF_BLOCK.match(/data-(?:click|input)="([a-zA-Z_]+)"/g) || []).map((m) => m.split('"')[1])]);
         (MODULE_SRC.match(/'(click_pf[A-Za-z]+)'/g) || []).forEach((m) => tokens.add(m.replace(/'/g, '')));
-        expect(tokens.size).toBeGreaterThanOrEqual(24);
+        expect(tokens.size).toBeGreaterThanOrEqual(27);
         ['click_pfRangeApply', 'click_pfGroup', 'click_pfGroupRow'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 2
         ['click_pfTaxOpen', 'click_pfTaxClose'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 3 Batch 3
+        ['click_pfCompareOpen', 'click_pfCompareClose', 'click_pfCompareMode'].forEach((t) => expect(tokens.has(t)).toBe(true)); // Phase 3 Batch 4
         expect(tokens.has('click_pfSaveLabelCost')).toBe(true); // B4e Label cost box
         expect(tokens.has('click_pfMarkNoLabel')).toBe(true);
         tokens.forEach((t) => {
@@ -667,8 +690,10 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
             expect(typeof window[t]).toBe('function');
         });
         const cases = (DELEGATOR_SRC.match(/case '(?:click|input)_pf[A-Za-z]+':/g) || []);
-        expect(cases).toHaveLength(25); // 24 click + 1 input
-        expect(new Set(cases).size).toBe(25);
+        expect(cases).toHaveLength(28); // 27 click + 1 input
+        expect(new Set(cases).size).toBe(28);
+        // The mode case passes the clicked element (the handler reads its allowlisted data-pf-cmode).
+        expect(DELEGATOR_SRC).toMatch(/case 'click_pfCompareMode':\s*if \(typeof window\.click_pfCompareMode === 'function'\) window\.click_pfCompareMode\(el\);/);
     });
     test('Phase 3 Batch 3: the TAX BY STATE code builds nodes only (no innerHTML or other HTML sink)', () => {
         ['renderTaxPanel', 'taxByState', 'taxPanelView', 'paintTaxUnavailable'].forEach((name) => {
@@ -677,6 +702,20 @@ describe('Static security self-check of profit-forensicz-module.js and the PF ma
             expect(src).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|safeHTML/);
         });
         expect(moduleFnSrc('renderTaxPanel')).toMatch(/textContent/);
+    });
+    test('Phase 3 Batch 4: the COMPARE PERIODS code builds nodes only (no innerHTML or other HTML sink)', () => {
+        ['renderComparePanel', 'comparePeriod', 'comparePanelView', 'compareRows', 'periodWindows', 'kpiValues', 'paintCompareUnavailable',
+            'addDaysToKey', 'shiftKeyYears', 'spanDays', 'resetComparePanel', 'closeComparePanel'].forEach((name) => {
+            const src = moduleFnSrc(name);
+            expect(src.length).toBeGreaterThan(0);
+            expect(src).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|safeHTML/);
+        });
+        expect(moduleFnSrc('renderComparePanel')).toMatch(/textContent/);
+        expect(moduleFnSrc('paintCompareUnavailable')).toMatch(/textContent/);
+        // Dates never come from user text: no Date is built from a string in the comparison helpers.
+        ['addDaysToKey', 'shiftKeyYears', 'spanDays', 'periodWindows', 'comparePeriod'].forEach((name) => {
+            expect(moduleFnSrc(name)).not.toMatch(/new Date\(\s*['"`]|Date\.parse|new Date\([a-z]+\.value/);
+        });
     });
 });
 
@@ -2421,6 +2460,567 @@ describe('Phase 2 B2.1: quarter and custom date ranges (injected now)', () => {
     });
 });
 
+// ---------- Phase 3 Batch 4 (plan docs/plans/feat-profit-forensicz-phase-3-pass4.md): COMPARE PERIODS, pure parts ----------
+/** Independent test calendar (Julian day numbers, no Date object): YYYYMMDD key -> day number and back. */
+function tDayNum(k) {
+    const y = Math.floor(k / 10000); const m = Math.floor(k / 100) % 100; const d = k % 100;
+    const a = Math.floor((14 - m) / 12); const yy = y + 4800 - a; const mm = m + 12 * a - 3;
+    return d + Math.floor((153 * mm + 2) / 5) + 365 * yy + Math.floor(yy / 4) - Math.floor(yy / 100) + Math.floor(yy / 400) - 32045;
+}
+function tFromDayNum(jdn) {
+    const a = jdn + 32044;
+    const b = Math.floor((4 * a + 3) / 146097);
+    const c = a - Math.floor((146097 * b) / 4);
+    const d = Math.floor((4 * c + 3) / 1461);
+    const e = c - Math.floor((1461 * d) / 4);
+    const m = Math.floor((5 * e + 2) / 153);
+    const day = e - Math.floor((153 * m + 2) / 5) + 1;
+    const month = m + 3 - 12 * Math.floor(m / 10);
+    const year = 100 * b + d - 4800 + Math.floor(m / 10);
+    return year * 10000 + month * 100 + day;
+}
+const tLeap = (y) => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+const tDim = (y, m) => (m === 2 ? (tLeap(y) ? 29 : 28) : ([4, 6, 9, 11].includes(m) ? 30 : 31));
+const tValid = (k) => {
+    const y = Math.floor(k / 10000); const m = Math.floor(k / 100) % 100; const d = k % 100;
+    return Number.isInteger(k) && y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= tDim(y, m);
+};
+const tSpan = (w) => tDayNum(w.to) - tDayNum(w.from) + 1;
+const tYearBack = (k) => {
+    const y = Math.floor(k / 10000) - 1; const m = Math.floor(k / 100) % 100; const d = k % 100;
+    return y * 10000 + m * 100 + Math.min(d, tDim(y, m));
+};
+const tTodayKey = (d) => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+const tQuarterStart = (k) => { const y = Math.floor(k / 10000); const m = Math.floor(k / 100) % 100; return y * 10000 + (Math.floor((m - 1) / 3) * 3 + 1) * 100 + 1; };
+const tQuarterEnd = (k) => { const y = Math.floor(k / 10000); const m = Math.floor(k / 100) % 100; const last = Math.floor((m - 1) / 3) * 3 + 3; return y * 10000 + last * 100 + tDim(y, last); };
+const WIN = (cf, ct, pf, pt) => ({ ok: true, current: { from: cf, to: ct }, compared: { from: pf, to: pt } });
+/** Fixed panel texts (plan D-3 / 4-state UX), asserted literally. */
+const CMP_TEXT_T = Object.freeze({
+    updating: 'Updating the comparison...',
+    journal: 'Comparison is unavailable until the profit journal loads. Use Retry above.',
+    error: 'The comparison could not be calculated. The figures above are not affected.',
+    alltime: 'All time has no earlier period to compare with. Pick YTD, 90 days, 30 days, This quarter, Last quarter or Custom above.',
+    datefilter: 'Your search or group already picks specific dates (month:, date:, quarter: or a Month group), so there is no date range to move. Remove it, or pick a date range button above.',
+    outside: 'The comparison dates would fall before 2000-01-01, which is outside the supported dates.'
+});
+const cmpEmptyText = (a, b) => `No orders between ${a} and ${b}, so there is nothing to compare with. Pick another range, or switch the comparison.`;
+/** The static explanation in the cmp-note paragraph of index.html (the panel repaints the same words, plus the fees line). */
+const CMP_NOTE_STATIC = (PF_BLOCK.match(/data-pf-ref="cmp-note">([^<]*)</) || ['', ''])[1];
+const cmpFeeText = (a, n, b, m) => `Fees: ${a} of ${n} orders estimated this period, ${b} of ${m} in the compared period. Estimated fees come from the gateway rate card; actual fees are used where the order has them.`;
+
+describe('Phase 3 Batch 4: period windows (pure, injected now)', () => {
+    const W = (range, mode, now, custom) => PF.periodWindows(range, mode, now, custom);
+    const N = new Date(2026, 2, 25, 12);
+
+    test('the independent test calendar round-trips (oracle self-check)', () => {
+        [20000101, 20240229, 20251231, 20260101, 20280229, 21001231].forEach((k) => expect(tFromDayNum(tDayNum(k))).toBe(k));
+        expect(tDayNum(20260301) - tDayNum(20260228)).toBe(1);
+        expect(tDayNum(20280301) - tDayNum(20280228)).toBe(2);
+    });
+
+    test('day arithmetic: month end, year end, leap day, a 400-day jump, zero and negative jumps; years back clamp Feb 29 only', () => {
+        const A = PF.addDaysToKey; const Y = PF.shiftKeyYears;
+        expect(A(20260131, 1)).toBe(20260201);
+        expect(A(20251231, 1)).toBe(20260101);
+        expect(A(20260101, -1)).toBe(20251231);
+        expect(A(20280228, 1)).toBe(20280229);
+        expect(A(20280301, -1)).toBe(20280229);
+        expect(A(20260301, -1)).toBe(20260228);
+        expect(A(20260101, 400)).toBe(20270205);
+        expect(A(20260325, 0)).toBe(20260325);
+        expect(A(20260325, -400)).toBe(20250218);
+        expect(Y(20280229, -1)).toBe(20270228);
+        expect(Y(20280229, -4)).toBe(20240229);
+        expect(Y(20260325, -1)).toBe(20250325);
+        expect(Y(20260331, -1)).toBe(20250331);
+        // 2000 random keys and jumps against the independent calendar.
+        const rand = mulberry32(4401);
+        for (let i = 0; i < 2000; i++) {
+            const k = tFromDayNum(tDayNum(20010101) + Math.floor(rand() * 36000));
+            const n = Math.floor(rand() * 1601) - 800;
+            expect(A(k, n)).toBe(tFromDayNum(tDayNum(k) + n));
+        }
+    });
+
+    test('30 and 90 days, previous period: the equal-length window ending the day before (31 and 91 days)', () => {
+        const d30 = W('d30', 'prev', N);
+        expect(d30).toEqual(WIN(20260223, 20260325, 20260123, 20260222));
+        const d90 = W('d90', 'prev', N);
+        expect(d90).toEqual(WIN(20251225, 20260325, 20250925, 20251224));
+        [[d30, 31], [d90, 91]].forEach(([w, len]) => {
+            expect(tSpan(w.current)).toBe(len);
+            expect(tSpan(w.compared)).toBe(len);
+            expect(tDayNum(w.compared.to)).toBe(tDayNum(w.current.from) - 1);
+        });
+    });
+
+    test('30 and 90 days, same period last year: the same calendar dates one year back', () => {
+        expect(W('d30', 'yoy', N)).toEqual(WIN(20260223, 20260325, 20250223, 20250325));
+        expect(W('d90', 'yoy', N)).toEqual(WIN(20251225, 20260325, 20241225, 20250325));
+    });
+
+    test('YTD: both modes give last year to date; on a leap day the compared window ends on Feb 28', () => {
+        expect(W('ytd', 'prev', N)).toEqual(WIN(20260101, 20260325, 20250101, 20250325));
+        expect(W('ytd', 'yoy', N)).toEqual(WIN(20260101, 20260325, 20250101, 20250325));
+        const leap = new Date(2028, 1, 29, 12);
+        expect(W('ytd', 'prev', leap)).toEqual(WIN(20280101, 20280229, 20270101, 20270228));
+        expect(W('ytd', 'yoy', leap)).toEqual(WIN(20280101, 20280229, 20270101, 20270228));
+    });
+
+    test('This quarter, previous period: quarter to date against the quarter before, same elapsed days, capped at its last day', () => {
+        expect(W('qtd', 'prev', N)).toEqual(WIN(20260101, 20260325, 20251001, 20251223));
+        expect(tSpan(W('qtd', 'prev', N).compared)).toBe(84);
+        expect(W('qtd', 'prev', new Date(2026, 5, 30, 12))).toEqual(WIN(20260401, 20260630, 20260101, 20260331)); // capped
+        expect(W('qtd', 'prev', new Date(2026, 6, 1, 12))).toEqual(WIN(20260701, 20260701, 20260401, 20260401)); // first day
+        // One "now" in each quarter position.
+        expect(W('qtd', 'prev', new Date(2026, 1, 10, 12))).toEqual(WIN(20260101, 20260210, 20251001, 20251110));
+        expect(W('qtd', 'prev', new Date(2026, 4, 15, 12))).toEqual(WIN(20260401, 20260515, 20260101, 20260214));
+        expect(W('qtd', 'prev', new Date(2026, 7, 31, 12))).toEqual(WIN(20260701, 20260831, 20260401, 20260601));
+        expect(W('qtd', 'prev', new Date(2026, 11, 31, 12))).toEqual(WIN(20261001, 20261231, 20260701, 20260930));
+        expect(W('qtd', 'yoy', N)).toEqual(WIN(20260101, 20260325, 20250101, 20250325));
+    });
+
+    test('Last quarter: previous is the full quarter before it (Q1 wraps to the prior year), same period last year is one year back', () => {
+        expect(W('lq', 'prev', N)).toEqual(WIN(20251001, 20251231, 20250701, 20250930));
+        expect(W('lq', 'yoy', N)).toEqual(WIN(20251001, 20251231, 20241001, 20241231));
+        expect(W('lq', 'prev', new Date(2026, 4, 15, 12))).toEqual(WIN(20260101, 20260331, 20251001, 20251231));
+        expect(W('lq', 'prev', new Date(2026, 7, 1, 12))).toEqual(WIN(20260401, 20260630, 20260101, 20260331));
+        expect(W('lq', 'prev', new Date(2026, 10, 11, 12))).toEqual(WIN(20260701, 20260930, 20260401, 20260630));
+        expect(W('lq', 'yoy', new Date(2026, 10, 11, 12))).toEqual(WIN(20260701, 20260930, 20250701, 20250930));
+    });
+
+    test('Custom: inclusive length, month end, year boundary, one day, leap-day and leap-February same period last year', () => {
+        const C = (from, to, mode) => W('custom', mode, N, { from, to });
+        expect(C(20260301, 20260331, 'prev')).toEqual(WIN(20260301, 20260331, 20260129, 20260228));
+        expect(C(20260101, 20260131, 'prev')).toEqual(WIN(20260101, 20260131, 20251201, 20251231));
+        expect(C(20260331, 20260331, 'prev')).toEqual(WIN(20260331, 20260331, 20260330, 20260330));
+        expect(C(20280229, 20280331, 'yoy')).toEqual(WIN(20280229, 20280331, 20270228, 20270331));
+        const feb = C(20280201, 20280229, 'yoy');
+        expect(feb).toEqual(WIN(20280201, 20280229, 20270201, 20270228));
+        expect(tSpan(feb.current)).toBe(29);
+        expect(tSpan(feb.compared)).toBe(28);
+        // An unknown mode is read as Previous period.
+        expect(W('d30', 'zzz', N)).toEqual(W('d30', 'prev', N));
+        expect(W('d30', undefined, N)).toEqual(W('d30', 'prev', N));
+    });
+
+    test('not comparable: All time, an unknown key and every invalid or missing custom window', () => {
+        const ALL = { ok: false, reason: 'alltime' };
+        ['prev', 'yoy'].forEach((mode) => {
+            expect(W('all', mode, N)).toEqual(ALL);
+            expect(W('bogus', mode, N)).toEqual(ALL);
+            expect(W('custom', mode, N, { from: 20260301, to: 20260201 })).toEqual(ALL);
+            expect(W('custom', mode, N, { from: 20260230, to: 20260301 })).toEqual(ALL);
+            expect(W('custom', mode, N, { from: 0, to: 0 })).toEqual(ALL);
+            expect(W('custom', mode, N)).toEqual(ALL);
+            expect(W('custom', mode, N, null)).toEqual(ALL);
+            expect(W(undefined, mode, N)).toEqual(ALL);
+        });
+    });
+
+    test('outside the supported years (before 2000) fails closed; the 2000 and 2100 edges are accepted', () => {
+        const OUT = { ok: false, reason: 'outside' };
+        expect(W('custom', 'prev', N, { from: 20000101, to: 20000131 })).toEqual(OUT);
+        expect(W('custom', 'yoy', N, { from: 20000101, to: 20000131 })).toEqual(OUT);
+        expect(W('ytd', 'yoy', new Date(2000, 2, 1, 12))).toEqual(OUT);
+        expect(W('ytd', 'prev', new Date(2000, 2, 1, 12))).toEqual(OUT);
+        expect(W('custom', 'yoy', N, { from: 20010101, to: 20010131 })).toEqual(WIN(20010101, 20010131, 20000101, 20000131));
+        expect(W('custom', 'prev', N, { from: 21001201, to: 21001231 })).toEqual(WIN(21001201, 21001231, 21001031, 21001130));
+        expect(W('custom', 'yoy', N, { from: 21001201, to: 21001231 })).toEqual(WIN(21001201, 21001231, 20991201, 20991231));
+    });
+
+    test('property (500 seeded draws): valid windows, previous mode before and equal length, same period exactly one year back; never throws or mutates', () => {
+        const rand = mulberry32(20261230);
+        const keys = ['all', 'ytd', 'd90', 'd30', 'qtd', 'lq', 'custom', 'bogus'];
+        let okCount = 0;
+        for (let i = 0; i < 500; i++) {
+            const y = 2001 + Math.floor(rand() * 99); const m = 1 + Math.floor(rand() * 12); const d = 1 + Math.floor(rand() * tDim(y, m));
+            const now = new Date(y, m - 1, d, 12);
+            const t0 = now.getTime();
+            const range = keys[Math.floor(rand() * keys.length)];
+            const mode = rand() < 0.5 ? 'prev' : 'yoy';
+            const cf = tFromDayNum(tDayNum(20010101) + Math.floor(rand() * 36100));
+            const custom = Object.freeze({ from: cf, to: tFromDayNum(tDayNum(cf) + Math.floor(rand() * 800)) });
+            let w;
+            expect(() => { w = W(range, mode, now, custom); }).not.toThrow();
+            expect(now.getTime()).toBe(t0);
+            if (!w.ok) { expect(['alltime', 'outside']).toContain(w.reason); continue; }
+            okCount++;
+            const cur = w.current; const cmp = w.compared;
+            [cur.from, cur.to, cmp.from, cmp.to].forEach((k) => expect(tValid(k)).toBe(true));
+            expect(cur.from).toBeLessThanOrEqual(cur.to);
+            expect(cmp.from).toBeLessThanOrEqual(cmp.to);
+            // The current window is the shown window: open-ended presets end today.
+            if (range === 'custom') expect(cur).toEqual({ from: custom.from, to: custom.to });
+            else if (range === 'lq') expect(cur).toEqual(PF.rangeBounds('lq', now));
+            else expect(cur).toEqual({ from: PF.rangeBounds(range, now).from, to: tTodayKey(now) });
+            if (mode === 'yoy' || range === 'ytd') {
+                expect(cmp).toEqual({ from: tYearBack(cur.from), to: tYearBack(cur.to) });
+            } else {
+                expect(tDayNum(cmp.to)).toBeLessThan(tDayNum(cur.from));
+                if (range === 'd30' || range === 'd90' || range === 'custom') {
+                    expect(tSpan(cmp)).toBe(tSpan(cur));
+                    expect(tDayNum(cmp.to)).toBe(tDayNum(cur.from) - 1);
+                } else if (range === 'lq') {
+                    expect(tDayNum(cmp.to)).toBe(tDayNum(cur.from) - 1);
+                    expect(cmp).toEqual({ from: tQuarterStart(cmp.from), to: tQuarterEnd(cmp.from) });
+                } else {
+                    expect(cmp.from).toBe(tQuarterStart(cmp.from));
+                    expect(tDayNum(tQuarterEnd(cmp.from)) + 1).toBe(tDayNum(cur.from));
+                    expect(tSpan(cmp)).toBe(Math.min(tSpan(cur), tSpan({ from: cmp.from, to: tQuarterEnd(cmp.from) })));
+                }
+            }
+        }
+        expect(okCount).toBeGreaterThan(300);
+    });
+});
+
+describe('Phase 3 Batch 4: comparison totals (PF.comparePeriod)', () => {
+    /** Orders on both edges of the compared window of "30 days" at 2026-03-25 (2026-01-23..2026-02-22), one either side, one undated. */
+    function edgeRows() {
+        return [
+            line({ order_id: '#E0', actual_sale_price: 11, total: 11, cogs_at_sale: 2, sale_date: '2026-01-22' }),
+            line({ order_id: '#E1', actual_sale_price: 23, taxes: 2, total: 25, cogs_at_sale: 5, actual_shipping_cost: 4, sale_date: '2026-01-23' }),
+            line({ order_id: '#EM', Source: 'eBay', actual_sale_price: 40, total: 40, cogs_at_sale: null, actual_shipping_cost: 5, sale_date: '2026-02-05' }),
+            line({ order_id: '#E2', actual_sale_price: 60, qty_sold: 2, taxes: 3, total: 63, cogs_at_sale: 9, actual_shipping_cost: 6, sale_date: '2026-02-22' }),
+            line({ order_id: '#E3', actual_sale_price: 17, total: 17, cogs_at_sale: 3, sale_date: '2026-02-23' }),
+            line({ order_id: '#EU', actual_sale_price: 19, total: 19, cogs_at_sale: 4, sale_date: null }),
+            line({ order_id: '#EC', actual_sale_price: 29, total: 29, cogs_at_sale: 6, sale_date: '2026-03-10' })
+        ];
+    }
+    const inWin = (j, w) => j.orders.map((o, i) => i).filter((i) => j.orders[i].dateKey > 0 && j.orders[i].dateKey >= w.from && j.orders[i].dateKey <= w.to);
+    const expectSameTotals = (got, j, idxs) => {
+        const want = sumsOf(j, idxs);
+        CENT_KEYS_T.forEach((k) => expect(got.cents[k]).toBe(want.cents[k]));
+        expect(got.orderCount).toBe(idxs.length);
+        expect(got.unitsKept).toBe(want.unitsKept);
+        expect(got.taxCollectedCents).toBe(idxs.reduce((a, i) => a + j.orders[i].taxCollectedCents, 0));
+        expect(got.feeOrderCount).toBe(idxs.filter((i) => j.orders[i].basis.fees === 'Estimated').length);
+    };
+
+    test('totals equal the totals routine on the shifted window: both edge days in, the day before and after out, undated out', () => {
+        const j = J(edgeRows());
+        const res = PF.comparePeriod(j.orders, { range: 'd30', mode: 'prev', q: '' }, P2_NOW);
+        expect(res.ok).toBe(true);
+        expect(res.windows).toEqual(WIN(20260223, 20260325, 20260123, 20260222));
+        const hand = inWin(j, res.windows.compared);
+        expect(hand.map((i) => j.orders[i].orderId).sort()).toEqual(['#E1', '#E2', '#EM']);
+        expect(res.scope).toEqual(hand);
+        expectSameTotals(res.sums, j, hand);
+        const ref = PF.summarizeOrders(j.orders, hand);
+        expect(res.sums.cents).toEqual(ref.cents);
+        expect(res.sums.taxCollectedCents).toBeGreaterThan(0);
+        // The same compared window from a Custom range with the same dates as "30 days".
+        const viaCustom = PF.comparePeriod(j.orders, { range: 'custom', from: 20260223, to: 20260325, mode: 'prev', q: '' }, P2_NOW);
+        expect(viaCustom.scope).toEqual(hand);
+    });
+
+    test('the same search, flag and drill carry over to the compared window; only the dates differ', () => {
+        const j = journalP2(20261224, 300);
+        const w = PF.periodWindows('d30', 'prev', P2_NOW).compared;
+        const dated = (o) => o.dateKey > 0 && o.dateKey >= w.from && o.dateKey <= w.to;
+        const cases = [
+            [{ q: 'ch:ebay' }, (o) => o.channel === 'ebay'],
+            [{ flag: 'feesest' }, (o) => o.flags.includes('feesest')],
+            [{ dim: 'channel', gsel: { dim: 'channel', key: 'web', label: 'Web' } }, (o) => o.channel === 'web'],
+            [{ q: 'net:<0', flag: 'lost' }, (o) => o.cents.net < 0 && o.flags.includes('lost')],
+            [{ q: 'ch:web', dim: 'state', gsel: { dim: 'state', key: 'TX', label: 'Texas' } }, (o) => o.channel === 'web' && o.stateKey === 'TX']
+        ];
+        let nonEmpty = 0;
+        cases.forEach(([extra, pred]) => {
+            const res = PF.comparePeriod(j.orders, { range: 'd30', mode: 'prev', q: '', ...extra }, P2_NOW);
+            expect(res.ok).toBe(true);
+            const hand = j.orders.map((o, i) => i).filter((i) => dated(j.orders[i]) && pred(j.orders[i]));
+            expect(res.scope).toEqual(hand);
+            expectSameTotals(res.sums, j, hand);
+            if (hand.length) nonEmpty++;
+        });
+        expect(nonEmpty).toBeGreaterThanOrEqual(4);
+    });
+
+    test('identity property: a compared window forced equal to the current window reproduces the headline totals (300 random scopes)', () => {
+        const j = journalP2(20261224, 300);
+        const rand = mulberry32(4402);
+        const pick = (a) => a[Math.floor(rand() * a.length)];
+        const ranges = ['ytd', 'd90', 'd30', 'qtd', 'lq', 'custom'];
+        const words = ['', 'net:<0', 'net:>=10', 'fees:>2', 'ch:ebay', 'ch:web', 'state:tx', 'state:unknown', 'type:gift', 'units:>=2', 's2', 'web', 'cogs:5..30'];
+        const customs = [[20260101, 20260331], [20260214, 20260214], [20260301, 20260322], [20250101, 20251231]];
+        let nonEmpty = 0; let drilled = 0;
+        for (let n = 0; n < 300; n++) {
+            const c = pick(customs);
+            const dim = pick(['none', 'product', 'channel', 'type', 'state']);
+            const spec = { range: pick(ranges), from: c[0], to: c[1], q: PF.normalizeQuery(pick(words) + ' ' + pick(words)), flag: rand() < 0.4 ? pick(PF.FLAG_KEYS) : null, dim };
+            if (dim !== 'none' && rand() < 0.5) {
+                const pre = PF.resolveScope(j.orders, spec, P2_NOW);
+                const gs = PF.groupOrders(j.orders, pre.groupSource, dim).filter((g) => !g.fold);
+                if (gs.length) spec.gsel = { dim, key: pick(gs).key, label: 'x' };
+            }
+            const r = PF.resolveScope(j.orders, spec, P2_NOW);
+            const head = PF.summarizeOrders(j.orders, r.scope);
+            const w = PF.periodWindows(spec.range, 'prev', P2_NOW, { from: spec.from, to: spec.to });
+            expect(w.ok).toBe(true);
+            const res = PF.comparePeriod(j.orders, { ...spec, mode: 'prev', windows: { ok: true, current: w.current, compared: w.current } }, P2_NOW);
+            expect(res.ok).toBe(true);
+            expect(res.scope).toEqual(r.scope);
+            CENT_KEYS_T.forEach((k) => expect(res.sums.cents[k]).toBe(head.cents[k]));
+            ['orderCount', 'unitsKept', 'taxCollectedCents', 'feeOrderCount', 'cogsSnapshotCents'].forEach((k) => expect(res.sums[k]).toBe(head[k]));
+            if (r.scope.length) nonEmpty++;
+            if (r.drill) drilled++;
+        }
+        expect(nonEmpty).toBeGreaterThan(60);
+        expect(drilled).toBeGreaterThan(20);
+    });
+
+    test('date narrowing is refused, not shifted: month:, date:, q:/quarter: and a Month drill; other filters and a misspelled month are not', () => {
+        const j = J(edgeRows());
+        const C = (extra) => PF.comparePeriod(j.orders, { range: 'd30', mode: 'prev', q: '', ...extra }, P2_NOW);
+        const REFUSED = { ok: false, reason: 'datefilter' };
+        ['month:2026-03', 'date:>=2026-03-01', 'q:2026q1', 'quarter:2026q1', 'month:2026-01..2026-03', 'date:2026-02-01..2026-02-28', 'ebay month:2026-02'].forEach((q) => expect(C({ q })).toEqual(REFUSED));
+        expect(C({ dim: 'month', gsel: { dim: 'month', key: '2026-02', label: '2026-02' } })).toEqual(REFUSED);
+        // The STATZ month-bar launch shape (All time plus month:KEY) gets the date-filter answer, not the All time one.
+        expect(PF.comparePeriod(j.orders, { range: 'all', mode: 'prev', q: 'month:2026-03' }, P2_NOW)).toEqual(REFUSED);
+        expect(C({ dim: 'channel', gsel: { dim: 'channel', key: 'web', label: 'Web' } }).ok).toBe(true);
+        expect(C({ dim: 'month' }).ok).toBe(true); // a Month grouping without a drill picks no dates
+        ['month:2026-13', 'date:2026-02-30', 'q:2026q5', 'web', 'net:<0', 'ch:ebay units:>=1'].forEach((q) => expect(C({ q }).ok).toBe(true));
+    });
+
+    test('fail closed: All time, an outside window and a forced invalid window return before any order is read', () => {
+        const trap = new Proxy([], { get() { throw new Error('orders were read'); } });
+        const noSums = (res, reason) => { expect(res).toEqual({ ok: false, reason }); expect('sums' in res).toBe(false); expect('scope' in res).toBe(false); };
+        noSums(PF.comparePeriod(trap, { range: 'all', mode: 'prev', q: '' }, P2_NOW), 'alltime');
+        noSums(PF.comparePeriod(trap, { range: 'custom', from: 20000101, to: 20000131, mode: 'prev', q: '' }, P2_NOW), 'outside');
+        noSums(PF.comparePeriod(trap, { range: 'custom', from: 20260230, to: 20260301, mode: 'prev', q: '' }, P2_NOW), 'alltime');
+        noSums(PF.comparePeriod(trap, { range: 'd30', mode: 'prev', q: 'month:2026-03' }, P2_NOW), 'datefilter');
+        // A supplied window that is not valid never becomes "all time".
+        const bad = { ok: true, current: { from: 20260223, to: 20260325 }, compared: { from: 20260230, to: 20260301 } };
+        noSums(PF.comparePeriod(trap, { range: 'd30', mode: 'prev', q: '', windows: bad }, P2_NOW), 'outside');
+        noSums(PF.comparePeriod(trap, { range: 'd30', mode: 'prev', q: '', windows: { ok: true, current: bad.current, compared: { from: 0, to: 0 } } }, P2_NOW), 'outside');
+        noSums(PF.comparePeriod(trap, { range: 'd30', mode: 'prev', q: '', windows: { ok: false, reason: 'alltime' } }, P2_NOW), 'alltime');
+    });
+
+    test('a typed state: clause stays not applied in the compared column while the ship-to states are not loaded', () => {
+        // beforeEach leaves the store 'unloaded'.
+        expect(window.salesOrderShipStateStatus).toBe('unloaded');
+        const spec = { range: 'custom', from: 20260201, to: 20260331, mode: 'prev' };
+        const j = J(rawRows(GLOBAL_IDS));
+        const plain = PF.comparePeriod(j.orders, { ...spec, q: '' }, P2_NOW);
+        const typed = PF.comparePeriod(j.orders, { ...spec, q: 'state:tx' }, P2_NOW);
+        expect(plain.windows.compared).toEqual({ from: 20251204, to: 20260131 });
+        expect(plain.scope.length).toBeGreaterThan(0);
+        expect(typed.scope).toEqual(plain.scope);
+        expect(typed.sums.cents).toEqual(plain.sums.cents);
+        // Once the store is loaded the clause applies (FX-1, the only order in the window, is in Ohio).
+        seedShipStates([['#FX-1', 'OH']]);
+        const j2 = J(rawRows(GLOBAL_IDS));
+        expect(PF.comparePeriod(j2.orders, { ...spec, q: 'state:tx' }, P2_NOW).scope).toEqual([]);
+        expect(PF.comparePeriod(j2.orders, { ...spec, q: 'state:oh' }, P2_NOW).scope).toEqual(plain.scope);
+    });
+});
+
+describe('Phase 3 Batch 4: shared formulas and comparison rows', () => {
+    /** The lens expressions exactly as they were before Batch 4 (in-test copy, the byte-identical reference). */
+    function oldLensValues(c, unitsKept, sums) {
+        const fmt = PF.fmtCents;
+        const pct = (ratio) => (isFinite(ratio) ? (ratio * 100).toFixed(1) + '%' : '—');
+        const net = c.net; const cogsPos = -c.cogs; const taxPos = -c.taxPassthrough;
+        return {
+            gross: { value: fmt(c.gross), note: fmt(taxPos) + ' tax excluded' },
+            net: { value: fmt(net), note: pct(c.gross > 0 ? net / c.gross : NaN) + ' of gross revenue' },
+            roc: { value: cogsPos > 0 ? ((net / cogsPos) * 100).toFixed(1) + '%' : '—', note: 'net ÷ COGS' },
+            unit: { value: unitsKept > 0 ? fmt(Math.round(net / unitsKept)) : '—', note: unitsKept + (unitsKept === 1 ? ' unit' : ' units') + ' customers kept' },
+            cogs: { value: fmt(cogsPos), note: (cogsPos > 0 ? Math.round((sums.cogsSnapshotCents / cogsPos) * 100) : 0) + '% frozen at sale' }
+        };
+    }
+    const randomScopes = (j, seed, count) => {
+        const rand = mulberry32(seed);
+        const pick = (a) => a[Math.floor(rand() * a.length)];
+        const words = ['', 'net:<0', 'net:>=10', 'ch:ebay', 'ch:web', 'type:gift', 'units:>=2', 's2', 'cogs:5..30', 'order:no-such-order', 'month:2026-03'];
+        const out = [];
+        for (let n = 0; n < count; n++) {
+            const r = PF.resolveScope(j.orders, { range: pick(['all', 'ytd', 'd30', 'qtd', 'lq', 'custom']), from: 20260201, to: 20260228, q: pick(words), flag: rand() < 0.4 ? pick(PF.FLAG_KEYS) : null }, P2_NOW);
+            out.push(PF.summarizeOrders(j.orders, r.scope));
+        }
+        return out;
+    };
+    /** A summarizeOrders-shaped object from a few numbers (every other cent key 0). */
+    const mk = (o) => {
+        const cents = {};
+        CENT_KEYS_T.forEach((k) => { cents[k] = 0; });
+        Object.assign(cents, o.cents || {});
+        return { orderCount: o.orderCount || 0, unitsKept: o.unitsKept || 0, cents, feeOrderCount: o.feeOrderCount || 0, taxCollectedCents: 0, cogsSnapshotCents: 0 };
+    };
+    const ROW_KEYS = ['orders', 'units', 'gross', 'fees', 'postage', 'cogs', 'net', 'unit', 'roc'];
+    const ROW_LABELS = ['Orders', 'Units kept', 'Gross revenue', 'Fees', 'Postage', 'COGS', 'Net profit', 'Net per unit', 'Return on COGS'];
+    const texts = (t) => t.rows.map((r) => [r.key, r.curText, r.cmpText, r.changeText, r.pctText]);
+    const noBadText = (t) => t.rows.forEach((r) => [r.curText, r.cmpText, r.changeText, r.pctText, r.label].forEach((s) => {
+        expect(typeof s).toBe('string');
+        expect(s).not.toMatch(/NaN|Infinity|undefined|null|-0\.0|−0\.0/);
+    }));
+
+    test('lensValues text is byte-identical to the old expressions over 300 random scopes; zero units and zero COGS give the dash', () => {
+        const j = journalP2(20261224, 300);
+        const scopes = randomScopes(j, 4403, 300);
+        let empties = 0;
+        scopes.forEach((s) => {
+            expect(PF.lensValues(s.cents, s.unitsKept, s)).toEqual(oldLensValues(s.cents, s.unitsKept, s));
+            if (!s.orderCount) empties++;
+        });
+        expect(empties).toBeGreaterThan(0);
+        const zero = PF.summarizeOrders(j.orders, []);
+        const z = PF.lensValues(zero.cents, zero.unitsKept, zero);
+        expect(z.roc.value).toBe('—');
+        expect(z.unit.value).toBe('—');
+        expect(z.cogs.value).toBe('$0.00');
+        const noCogs = mk({ unitsKept: 3, cents: { gross: 5000, net: 4000, cogs: 0 } });
+        expect(PF.lensValues(noCogs.cents, 3, noCogs)).toEqual(oldLensValues(noCogs.cents, 3, noCogs));
+        expect(PF.lensValues(noCogs.cents, 3, noCogs).roc.value).toBe('—');
+    });
+
+    test('kpiValues numbers match the old expressions and fmtCents of each equals the lens text', () => {
+        const j = journalP2(20261224, 300);
+        randomScopes(j, 4404, 300).forEach((s) => {
+            const c = s.cents; const u = s.unitsKept;
+            const k = PF.kpiValues(c, u);
+            const lens = PF.lensValues(c, u, s);
+            expect(k.gross).toBe(c.gross);
+            expect(k.net).toBe(c.net);
+            expect(k.cogs).toBe(-c.cogs);
+            expect(k.cogs >= 0).toBe(true);
+            expect(k.unit).toBe(u > 0 ? Math.round(c.net / u) : null);
+            expect(k.roc).toBe(-c.cogs > 0 ? (c.net / -c.cogs) * 100 : null);
+            expect(PF.fmtCents(k.net)).toBe(lens.net.value);
+            expect(PF.fmtCents(k.gross)).toBe(lens.gross.value);
+            expect(PF.fmtCents(k.cogs)).toBe(lens.cogs.value);
+            expect(k.unit === null ? '—' : PF.fmtCents(k.unit)).toBe(lens.unit.value);
+            expect(k.roc === null ? '—' : k.roc.toFixed(1) + '%').toBe(lens.roc.value);
+        });
+    });
+
+    test('rows: nine in a fixed order; costs positive; change and change %; zero base dash; -100%; ratio rows; never -0.0% or NaN', () => {
+        const cur = mk({ orderCount: 10, unitsKept: 12, cents: { gross: 100000, fees: -3000, postage: -1500, cogs: -20000, net: 75500 } });
+        const cmp = mk({ orderCount: 8, unitsKept: 10, cents: { gross: 80000, fees: -2500, postage: -1500, cogs: -16000, net: 60000 } });
+        const t = PF.compareRows(cur, cmp);
+        expect(t.rows.map((r) => r.key)).toEqual(ROW_KEYS);
+        expect(t.rows.map((r) => r.label)).toEqual(ROW_LABELS);
+        expect(texts(t)).toEqual([
+            ['orders', '10', '8', '+2', '+25.0%'],
+            ['units', '12', '10', '+2', '+20.0%'],
+            ['gross', '$1,000.00', '$800.00', '+$200.00', '+25.0%'],
+            ['fees', '$30.00', '$25.00', '+$5.00', '+20.0%'],
+            ['postage', '$15.00', '$15.00', '$0.00', '0.0%'],
+            ['cogs', '$200.00', '$160.00', '+$40.00', '+25.0%'],
+            ['net', '$755.00', '$600.00', '+$155.00', '+25.8%'],
+            ['unit', '$62.92', '$60.00', '+$2.92', '+4.9%'],
+            ['roc', '377.5%', '375.0%', '+2.5 pts', '—']
+        ]);
+        expect(t.rows.find((r) => r.key === 'net')).toMatchObject({ cur: 75500, cmp: 60000, change: 15500 });
+        noBadText(t);
+        // A negative compared base divides by its absolute value.
+        const lossCmp = mk({ orderCount: 2, unitsKept: 2, cents: { gross: 1000, cogs: -2000, net: -5000 } });
+        const gain = PF.compareRows(mk({ orderCount: 2, unitsKept: 2, cents: { gross: 9000, cogs: -2000, net: 5000 } }), lossCmp);
+        expect(texts(gain).find((r) => r[0] === 'net')).toEqual(['net', '$50.00', '−$50.00', '+$100.00', '+200.0%']);
+        // Return on COGS values use the exact tile format (toFixed(1) + '%'), so This period always reads like the tile.
+        expect(texts(gain).find((r) => r[0] === 'roc')).toEqual(['roc', '250.0%', '-250.0%', '+500.0 pts', '—']);
+        // Compared figures of zero: the % cell is a dash; missing per-unit and ROC values are dashes, and so is their change.
+        const zero = PF.compareRows(cur, mk({}));
+        expect(texts(zero)).toEqual([
+            ['orders', '10', '0', '+10', '—'],
+            ['units', '12', '0', '+12', '—'],
+            ['gross', '$1,000.00', '$0.00', '+$1,000.00', '—'],
+            ['fees', '$30.00', '$0.00', '+$30.00', '—'],
+            ['postage', '$15.00', '$0.00', '+$15.00', '—'],
+            ['cogs', '$200.00', '$0.00', '+$200.00', '—'],
+            ['net', '$755.00', '$0.00', '+$755.00', '—'],
+            ['unit', '$62.92', '—', '—', '—'],
+            ['roc', '377.5%', '—', '—', '—']
+        ]);
+        noBadText(zero);
+        // This period zero against a non-zero compared period: -100.0% with the minus glyph.
+        const drop = PF.compareRows(mk({}), cmp);
+        expect(texts(drop).slice(0, 3)).toEqual([
+            ['orders', '0', '8', '−8', '−100.0%'], ['units', '0', '10', '−10', '−100.0%'], ['gross', '$0.00', '$800.00', '−$800.00', '−100.0%']
+        ]);
+        expect(texts(drop).find((r) => r[0] === 'cogs')).toEqual(['cogs', '$0.00', '$160.00', '−$160.00', '−100.0%']);
+        noBadText(drop);
+        // Changes that round to zero print 0.0% / 0.0 pts, never with a sign.
+        const tinyUp = PF.compareRows(mk({ orderCount: 1, unitsKept: 1, cents: { gross: 100001, cogs: -16000, net: 60001 } }), mk({ orderCount: 1, unitsKept: 1, cents: { gross: 100000, cogs: -16000, net: 60000 } }));
+        const tinyDown = PF.compareRows(mk({ orderCount: 1, unitsKept: 1, cents: { gross: 99999, cogs: -16000, net: 59999 } }), mk({ orderCount: 1, unitsKept: 1, cents: { gross: 100000, cogs: -16000, net: 60000 } }));
+        expect(texts(tinyUp).find((r) => r[0] === 'gross')).toEqual(['gross', '$1,000.01', '$1,000.00', '+$0.01', '0.0%']);
+        expect(texts(tinyDown).find((r) => r[0] === 'gross')).toEqual(['gross', '$999.99', '$1,000.00', '−$0.01', '0.0%']);
+        expect(texts(tinyUp).find((r) => r[0] === 'roc')[3]).toBe('0.0 pts');
+        expect(texts(tinyDown).find((r) => r[0] === 'roc')[3]).toBe('0.0 pts');
+        noBadText(tinyUp); noBadText(tinyDown);
+        // No -0 anywhere in the numbers (COGS of zero is a sign flip of 0).
+        [t, zero, drop, tinyUp, tinyDown, PF.compareRows(mk({}), mk({}))].forEach((x) => x.rows.forEach((r) => {
+            ['cur', 'cmp', 'change', 'pct'].forEach((f) => expect(Object.is(r[f], -0)).toBe(false));
+        }));
+        noBadText(PF.compareRows(mk({}), mk({})));
+    });
+
+    test('fees note: shown exactly when either period has estimated fees, with both counts as integers', () => {
+        const a = mk({ orderCount: 10, unitsKept: 10, feeOrderCount: 3 });
+        const b = mk({ orderCount: 8, unitsKept: 8, feeOrderCount: 0 });
+        expect(PF.compareRows(a, b).feeNote).toBe(cmpFeeText(3, 10, 0, 8));
+        expect(PF.compareRows(b, a).feeNote).toBe(cmpFeeText(0, 8, 3, 10));
+        expect(PF.compareRows(b, mk({ orderCount: 4, unitsKept: 4 })).feeNote).toBe('');
+        expect(PF.compareRows(mk({}), mk({})).feeNote).toBe('');
+    });
+});
+
+describe('Phase 3 Batch 4: panel decision (PF.comparePanelView)', () => {
+    const windows = WIN(20260223, 20260325, 20260123, 20260222);
+    const sums = (n) => ({ orderCount: n, unitsKept: n, cents: Object.fromEntries(CENT_KEYS_T.map((k) => [k, 0])), feeOrderCount: 0, taxCollectedCents: 0, cogsSnapshotCents: 0 });
+    const okResult = (n) => ({ ok: true, windows, scope: [], sums: sums(n) });
+    const FIXED = new Set(Object.values(CMP_TEXT_T));
+    const V = (input) => PF.comparePanelView(input);
+
+    test('loading, error, three unavailable notices, empty and success; every text is fixed except the two validated dates', () => {
+        expect(V({ ready: false })).toEqual({ kind: 'loading', text: CMP_TEXT_T.updating });
+        expect(V(undefined)).toEqual({ kind: 'loading', text: CMP_TEXT_T.updating });
+        expect(V({ ready: true, result: null })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        expect(V({ ready: true, result: okResult(3), table: null, range: 'd30', mode: 'prev' })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        expect(V({ ready: true, result: { ok: false, reason: 'something-else' } })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        ['alltime', 'datefilter', 'outside'].forEach((reason) => {
+            const v = V({ ready: true, result: { ok: false, reason }, range: 'd30', mode: 'prev' });
+            expect(v).toEqual({ kind: 'unavailable', text: CMP_TEXT_T[reason] });
+        });
+        const table = PF.compareRows(sums(5), sums(0));
+        const empty = V({ ready: true, result: okResult(0), table, range: 'd30', mode: 'prev' });
+        expect(empty.kind).toBe('empty');
+        expect(empty.text).toBe(cmpEmptyText('2026-01-23', '2026-02-22'));
+        expect(empty.windows).toEqual({ current: 'This period (Last 30 days): 2026-02-23 to 2026-03-25, 31 days', compared: 'Compared (Previous period): 2026-01-23 to 2026-02-22, 31 days' });
+        expect(empty.rows).toBeUndefined();
+        const ok = V({ ready: true, result: okResult(2), table: PF.compareRows(sums(0), sums(2)), range: 'd30', mode: 'yoy' });
+        expect(ok.kind).toBe('success'); // a current scope of zero with orders in the compared window still shows the table
+        expect(ok.text).toBe('');
+        expect(ok.rows).toHaveLength(9);
+        expect(ok.windows.compared).toBe('Compared (Same period last year): 2026-01-23 to 2026-02-22, 31 days');
+        expect(ok.note).toBe(CMP_NOTE_STATIC);
+        expect(CMP_NOTE_STATIC.length).toBeGreaterThan(40);
+        const fees = PF.compareRows({ ...sums(4), feeOrderCount: 1 }, sums(2));
+        expect(V({ ready: true, result: okResult(2), table: fees, range: 'custom', mode: 'prev' }).note).toBe(CMP_NOTE_STATIC + ' ' + cmpFeeText(1, 4, 0, 2));
+        // One-day windows say "1 day"; Custom uses its fixed label.
+        const one = { ok: true, windows: WIN(20260331, 20260331, 20260330, 20260330), scope: [], sums: sums(1) };
+        expect(V({ ready: true, result: one, table: fees, range: 'custom', mode: 'prev' }).windows).toEqual({
+            current: 'This period (Custom range): 2026-03-31 to 2026-03-31, 1 day', compared: 'Compared (Previous period): 2026-03-30 to 2026-03-30, 1 day'
+        });
+        // Every non-success text is a fixed constant or the empty sentence with validated dates.
+        [V({ ready: false }), V({ ready: true, result: null })].forEach((v) => expect(FIXED.has(v.text)).toBe(true));
+    });
+
+    test('never prints a date that is not a real calendar date, nor an unknown range or mode label', () => {
+        const table = PF.compareRows(sums(1), sums(0));
+        const badWin = { ok: true, windows: WIN(20260223, 20260325, 20261340, 20261341), scope: [], sums: sums(0) };
+        expect(V({ ready: true, result: badWin, table, range: 'd30', mode: 'prev' })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        const noWin = { ok: true, scope: [], sums: sums(0) };
+        expect(V({ ready: true, result: noWin, table, range: 'd30', mode: 'prev' })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        expect(V({ ready: true, result: okResult(1), table, range: '<b>x</b>', mode: 'prev' })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        expect(V({ ready: true, result: okResult(1), table, range: 'all', mode: 'prev' })).toEqual({ kind: 'error', text: CMP_TEXT_T.error });
+        const yoyUnknown = V({ ready: true, result: okResult(1), table, range: 'd30', mode: '<img>' });
+        expect(yoyUnknown.windows.compared).toBe('Compared (Previous period): 2026-01-23 to 2026-02-22, 31 days');
+    });
+});
+
 // ---- group-by engine, scope resolver, property test ----
 function randomRowsP2(rand, n) {
     const provinces = ['Texas', 'TX', 'New York', 'Ohio', 'D.C.', 'Ontario', '<b>x</b>', '', null];
@@ -2719,6 +3319,8 @@ describe('Phase 2 B2.2: dialog controls, pivot, Red Flagz, export and print', ()
         ['range-panel', 'range-from', 'range-to', 'range-apply', 'range-msg', 'qhint', 'pivot-msg', 'pivot-wrap', 'pivot-table', 'pivot-rows'].forEach((r) => expect(refsAll).toContain(r));
         // Phase 3 Batch 3: TAX BY STATE panel refs.
         ['tax-open', 'tax-panel', 'tax-msg', 'tax-retry-wrap', 'tax-retry', 'tax-wrap', 'tax-table', 'tax-rows', 'tax-note'].forEach((r) => expect(refsAll).toContain(r));
+        // Phase 3 Batch 4: COMPARE PERIODS panel refs (frozen contract).
+        ['cmp-open', 'cmp-panel', 'cmp-modes', 'cmp-msg', 'cmp-win-cur', 'cmp-win-cmp', 'cmp-wrap', 'cmp-table', 'cmp-rows', 'cmp-note'].forEach((r) => expect(refsAll).toContain(r));
         ['qtd', 'lq', 'custom'].forEach((r) => expect(PF_BLOCK).toContain(`data-pf-range="${r}"`));
         ['none', 'month', 'product', 'channel', 'type', 'state'].forEach((g) => expect(PF_BLOCK).toContain(`data-pf-group="${g}"`));
         const flags = (PF_BLOCK.match(/class="pf-rrow" data-click="click_pfFlag" data-pf-flag="([a-z]+)"/g) || []).map((m) => m.split('data-pf-flag="')[1].replace('"', ''));
@@ -4470,5 +5072,362 @@ describe('Phase 3 Batch 3: TAX BY STATE panel (dialog, four states, zero-refresh
         groupBtn('state').click();
         await flushPromises();
         expect(reader).toHaveBeenCalledTimes(3);
+    });
+});
+
+// ---------- Phase 3 Batch 4: COMPARE PERIODS panel (dialog, four states, zero-refresh, Escape ladder) ----------
+/** p2Rows plus three orders a year earlier, so the previous and last-year windows of the presets hold orders (some stay empty). */
+function cmpRows4() {
+    const rows = p2Rows();
+    rows.push(line({ order_id: '#LY-1', Source: 'eBay', actual_sale_price: 40, taxes: 2, total: 42, cogs_at_sale: 8, actual_shipping_cost: 4, sale_date: '2025-02-14' }));
+    rows.push(line({ order_id: '#LY-2', actual_sale_price: 70, total: 70, cogs_at_sale: 12, actual_shipping_cost: 5, sale_date: '2025-01-20' }));
+    rows.push(line({ order_id: '#LY-3', actual_sale_price: 55, taxes: 3, total: 58, cogs_at_sale: 10, actual_shipping_cost: 5, sale_date: '2025-12-20' }));
+    return rows;
+}
+
+describe('Phase 3 Batch 4: COMPARE PERIODS panel (dialog, four states, zero-refresh, Escape ladder)', () => {
+    const dlgEl = () => document.getElementById('profitForensiczModal');
+    const q = (sel) => dlgEl().querySelector(sel);
+    const qa = (sel) => Array.from(dlgEl().querySelectorAll(sel));
+    const ref = (name) => q(`[data-pf-ref="${name}"]`);
+    const typeSearch = (value) => {
+        const input = document.getElementById('pfSearch');
+        input.value = value;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        jest.advanceTimersByTime(160);
+    };
+    const keydown = (target, key) => {
+        const ev = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        target.dispatchEvent(ev);
+        return ev;
+    };
+    const open = (extra) => window.openProfitForensicz({ lens: 'net', trigger: document.body, ...(extra || {}) });
+    const openBtn = () => document.getElementById('pfCompareOpenBtn');
+    const closeBtn = () => document.getElementById('pfCompareCloseBtn');
+    const modeBtn = (m) => q(`[data-pf-cmode="${m}"]`);
+    const range = (k) => q(`[data-pf-range="${k}"]`).click();
+    const groupBtn = (dim) => q(`[data-pf-group="${dim}"]`);
+    const pivotButtons = () => qa('tbody[data-pf-ref="pivot-rows"] .pf-pbtn');
+    const cmpRowsShown = () => qa('tbody[data-pf-ref="cmp-rows"] tr');
+    const cell = (key, col) => q(`tbody[data-pf-ref="cmp-rows"] th[data-pf-crow="${key}"]`).parentElement.querySelectorAll('td')[col].textContent;
+    const tile = (k) => q(`[data-pf-lens="${k}"] .pf-value`).textContent;
+    const msg = () => ref('cmp-msg');
+    const showsTable = () => !ref('cmp-panel').hidden && !ref('cmp-wrap').hidden && msg().hidden && cmpRowsShown().length === 9;
+    const showsOnly = (text) => {
+        expect(ref('cmp-panel').hidden).toBe(false);
+        expect(msg().hidden).toBe(false);
+        expect(msg().textContent).toBe(text);
+        expect(ref('cmp-wrap').hidden).toBe(true);
+        expect(cmpRowsShown()).toHaveLength(0);
+        expect(ref('cmp-note').hidden).toBe(true);
+    };
+    const winText = () => [ref('cmp-win-cur').hidden ? null : ref('cmp-win-cur').textContent, ref('cmp-win-cmp').hidden ? null : ref('cmp-win-cmp').textContent];
+    /** Independent compared totals: plain loop over the journal for one inclusive date window (undated skipped). */
+    const handNet = (from, to, pred) => window.getProfitJournal().orders
+        .filter((o) => o.dateKey > 0 && o.dateKey >= from && o.dateKey <= to && (!pred || pred(o)))
+        .reduce((a, o) => ({ n: a.n + 1, net: a.net + o.cents.net, gross: a.gross + o.cents.gross }), { n: 0, net: 0, gross: 0 });
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(2026, 2, 25, 12, 0, 0));
+        window.localStorage.clear();
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        seedShipStates(P2_STATES);
+        window.salesDB = cmpRows4();
+        window.__renderSalesTableForTest();
+    });
+    afterEach(() => {
+        if (dlgEl().hasAttribute('open')) dlgEl().close();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+    });
+
+    test('closed by default on Previous period; the button toggles the panel through the real delegator; reopening starts closed', () => {
+        open();
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+        expect(openBtn().textContent).toBe('Compare periods');
+        expect(modeBtn('prev').getAttribute('aria-pressed')).toBe('true');
+        expect(modeBtn('yoy').getAttribute('aria-pressed')).toBe('false');
+        openBtn().click();
+        expect(ref('cmp-panel').hidden).toBe(false);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(document.getElementById('pfCompareTitle'));
+        openBtn().click();
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(openBtn());
+        openBtn().click();
+        modeBtn('yoy').click();
+        expect(modeBtn('yoy').getAttribute('aria-pressed')).toBe('true');
+        dlgEl().close();
+        open();
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(openBtn().getAttribute('aria-expanded')).toBe('false');
+        expect(modeBtn('prev').getAttribute('aria-pressed')).toBe('true');
+        expect(modeBtn('yoy').getAttribute('aria-pressed')).toBe('false');
+        openBtn().click();
+        expect(winText()[1]).toBeNull(); // All time: no windows
+        range('d30');
+        expect(winText()[1]).toMatch(/^Compared \(Previous period\): /);
+    });
+
+    test('All time shows the fixed notice; picking YTD shows the table without reopening; This period equals the tiles and the walk', () => {
+        open();
+        openBtn().click();
+        showsOnly(CMP_TEXT_T.alltime);
+        expect(winText()).toEqual([null, null]);
+        range('ytd');
+        expect(showsTable()).toBe(true);
+        expect(winText()).toEqual(['This period (Year to date): 2026-01-01 to 2026-03-25, 84 days', 'Compared (Previous period): 2025-01-01 to 2025-03-25, 84 days']);
+        expect(cell('net', 0)).toBe(tile('net'));
+        expect(cell('gross', 0)).toBe(tile('gross'));
+        expect(cell('unit', 0)).toBe(tile('unit'));
+        expect(cell('roc', 0)).toBe(tile('roc'));
+        expect(cell('cogs', 0)).toBe(tile('cogs'));
+        expect(cell('net', 0)).toBe(q('.pf-wrow[data-pf-focus="net"] .pf-wamt').textContent);
+        expect(cell('net', 0)).toBe(q('[data-pf-total="net"]').textContent);
+        // The compared column equals an independent loop over the journal for 2025-01-01..2025-03-25.
+        const h = handNet(20250101, 20250325);
+        expect(h.n).toBe(2);
+        expect(cell('orders', 1)).toBe(String(h.n));
+        expect(centsOf(cell('net', 1))).toBe(h.net);
+        expect(centsOf(cell('gross', 1))).toBe(h.gross);
+        expect(centsOf(cell('net', 2))).toBe(centsOf(cell('net', 0)) - h.net);
+        expect(ref('cmp-note').hidden).toBe(false);
+        expect(ref('cmp-note').textContent.startsWith(CMP_NOTE_STATIC)).toBe(true);
+        cmpRowsShown().forEach((tr) => {
+            const th = tr.querySelector('th');
+            expect(th.getAttribute('scope')).toBe('row');
+            expect(Array.from(th.attributes).map((a) => a.name).sort()).toEqual(['data-pf-crow', 'scope']);
+            expect(tr.querySelectorAll('td.pf-num')).toHaveLength(4);
+        });
+        expect(cmpRowsShown().map((tr) => tr.querySelector('th').textContent)).toEqual(['Orders', 'Units kept', 'Gross revenue', 'Fees', 'Postage', 'COGS', 'Net profit', 'Net per unit', 'Return on COGS']);
+    });
+
+    test('mode switch repaints windows and the compared column without reopening; YTD prints the same dates in both modes; other values are ignored', () => {
+        open();
+        range('d90');
+        openBtn().click();
+        expect(winText()[1]).toBe('Compared (Previous period): 2025-09-25 to 2025-12-24, 91 days');
+        expect(cell('orders', 1)).toBe('1');
+        modeBtn('yoy').click();
+        expect(modeBtn('yoy').getAttribute('aria-pressed')).toBe('true');
+        expect(modeBtn('prev').getAttribute('aria-pressed')).toBe('false');
+        expect(document.activeElement).toBe(modeBtn('yoy'));
+        expect(winText()).toEqual(['This period (Last 90 days): 2025-12-25 to 2026-03-25, 91 days', 'Compared (Same period last year): 2024-12-25 to 2025-03-25, 91 days']);
+        expect(cell('orders', 1)).toBe('2');
+        expect(centsOf(cell('net', 1))).toBe(handNet(20241225, 20250325).net);
+        // Values outside the allowlist change nothing.
+        const before = [winText(), cell('net', 1)];
+        const fake = document.createElement('button');
+        fake.setAttribute('data-pf-cmode', 'evil');
+        window.click_pfCompareMode(fake);
+        window.click_pfCompareMode(document.createElement('button'));
+        window.click_pfCompareMode(null);
+        expect([winText(), cell('net', 1)]).toEqual(before);
+        expect(modeBtn('yoy').getAttribute('aria-pressed')).toBe('true');
+        range('ytd');
+        const yoyWin = winText();
+        modeBtn('prev').click();
+        expect(winText()[1].replace('Previous period', 'X')).toBe(yoyWin[1].replace('Same period last year', 'X'));
+    });
+
+    test('empty: a compared window with no orders names its exact dates, shows no table and keeps both mode buttons; the other mode shows the table', () => {
+        open();
+        range('d30');
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        modeBtn('yoy').click();
+        showsOnly(cmpEmptyText('2025-02-23', '2025-03-25'));
+        expect(winText()).toEqual(['This period (Last 30 days): 2026-02-23 to 2026-03-25, 31 days', 'Compared (Same period last year): 2025-02-23 to 2025-03-25, 31 days']);
+        expect(modeBtn('prev')).not.toBeNull();
+        expect(modeBtn('yoy')).not.toBeNull();
+        modeBtn('prev').click();
+        expect(showsTable()).toBe(true);
+        expect(cell('orders', 1)).toBe(String(handNet(20260123, 20260222).n));
+    });
+
+    test('a typed date filter, the STATZ month-bar launch and a Month drill show the date-filter notice; a Channel drill keeps the table', () => {
+        open();
+        range('ytd');
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        typeSearch('month:2026-03');
+        showsOnly(CMP_TEXT_T.datefilter);
+        expect(winText()).toEqual([null, null]);
+        typeSearch('');
+        expect(showsTable()).toBe(true);
+        typeSearch('month:2026-13'); // not applied: the table stays
+        expect(showsTable()).toBe(true);
+        typeSearch('');
+        // Channel drill: both columns change together and the table stays.
+        const allOrders = cell('orders', 1);
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'Web').click();
+        expect(showsTable()).toBe(true);
+        expect(cell('orders', 1)).toBe(String(handNet(20250101, 20250325, (o) => o.channel === 'web').n));
+        expect(cell('orders', 1)).not.toBe(allOrders);
+        expect(cell('net', 0)).toBe(tile('net'));
+        // A Month drill picks dates: the notice shows.
+        groupBtn('month').click();
+        pivotButtons().find((b) => b.textContent === '2026-03').click();
+        showsOnly(CMP_TEXT_T.datefilter);
+        dlgEl().close();
+        // STATZ month bar: All time plus month:KEY.
+        open({ range: 'all', query: 'month:2026-03' });
+        openBtn().click();
+        showsOnly(CMP_TEXT_T.datefilter);
+    });
+
+    test('zero-refresh: every scope control repaints the open panel without reopening', () => {
+        open();
+        openBtn().click();
+        const seen = [];
+        const snap = () => { seen.push(JSON.stringify([winText(), msg().hidden ? '' : msg().textContent, ref('cmp-wrap').hidden ? '' : cell('net', 1) + cell('net', 0)])); expect(ref('cmp-panel').hidden).toBe(false); };
+        snap();
+        range('ytd'); snap();
+        range('d30'); snap();
+        range('d90'); snap();
+        range('qtd'); snap();
+        expect(winText()[1]).toBe('Compared (Previous period): 2025-10-01 to 2025-12-23, 84 days');
+        range('lq'); snap();
+        expect(winText()[1]).toBe('Compared (Previous period): 2025-07-01 to 2025-09-30, 92 days');
+        showsOnly(cmpEmptyText('2025-07-01', '2025-09-30'));
+        q('[data-pf-range="custom"]').click();
+        document.getElementById('pfRangeFrom').value = '2026-02-01';
+        document.getElementById('pfRangeTo').value = '2026-02-28';
+        document.getElementById('pfRangeApplyBtn').click(); snap();
+        expect(winText()).toEqual(['This period (Custom range): 2026-02-01 to 2026-02-28, 28 days', 'Compared (Previous period): 2026-01-04 to 2026-01-31, 28 days']);
+        range('ytd');
+        typeSearch('ebay'); snap();
+        expect(cell('orders', 1)).toBe('1');
+        typeSearch('');
+        q('.pf-rrow[data-pf-flag="feesest"]').click(); snap();
+        q('.pf-rrow[data-pf-flag="feesest"]').click();
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'eBay').click(); snap();
+        q('[data-click="click_pfClearAll"]').click(); snap();
+        showsOnly(CMP_TEXT_T.alltime);
+        expect(new Set(seen).size).toBeGreaterThanOrEqual(9);
+    });
+
+    test('Loading and Error: a deferred rebuild shows "Updating...", a failed journal the journal sentence (Close still works), a calculation fault the fixed error and one log line', () => {
+        open();
+        range('d30');
+        const tiles = ['gross', 'net', 'roc', 'unit', 'cogs'].map(tile);
+        const headline = document.getElementById('pfHeadline').textContent;
+        openBtn().click();
+        expect(showsTable()).toBe(true);
+        // A calculation fault inside the compared window only (FX-2a, 2026-02-10, sits in 2026-01-23..2026-02-22, not in the shown window).
+        const j = window.getProfitJournal();
+        const victim = orderOf(j, '#FX-2a');
+        const realCents = victim.cents;
+        Object.defineProperty(victim, 'cents', { configurable: true, get() { throw new Error('compare boom'); } });
+        window.sysLog.mockClear();
+        try {
+            range('d30');
+            showsOnly(CMP_TEXT_T.error);
+            expect(winText()).toEqual([null, null]);
+            const lines = window.sysLog.mock.calls.filter((c) => /comparison/.test(c[0]));
+            expect(lines).toHaveLength(1);
+            expect(lines[0]).toEqual(['[PROFIT FORENSICZ] period comparison could not be calculated; the panel shows the error text', true, null, true]);
+            expect(lines[0][0]).not.toContain('compare boom');
+            expect(['gross', 'net', 'roc', 'unit', 'cogs'].map(tile)).toEqual(tiles);
+            expect(document.getElementById('pfHeadline').textContent).toBe(headline);
+        } finally {
+            Object.defineProperty(victim, 'cents', { configurable: true, enumerable: true, writable: true, value: realCents });
+        }
+        range('d30');
+        expect(showsTable()).toBe(true);
+        // A deferred rebuild (more than 2000 rows) clears the old figures until it finishes.
+        range('ytd');
+        const big = [];
+        for (let i = 0; i < 2100; i++) big.push(line({ order_id: '#BIG' + i, actual_sale_price: 10, total: 10, sale_date: '2026-03-01' }));
+        window.processedSalesDB = processRows(big);
+        window.dispatchEvent(new window.Event('neogleamz:processed-sales'));
+        showsOnly(CMP_TEXT_T.updating);
+        jest.advanceTimersByTime(40);
+        showsOnly(cmpEmptyText('2025-01-01', '2025-03-25')); // the new data has nothing a year earlier
+        expect(tile('net')).toBe(PF.fmtCents(window.getProfitJournal().summary.cents.net));
+        // The journal fails to build while the panel is open.
+        window.processedSalesDB = [{ get order_id() { throw new Error('boom'); } }];
+        window.dispatchEvent(new window.Event('neogleamz:processed-sales'));
+        showsOnly(CMP_TEXT_T.journal);
+        modeBtn('yoy').click(); // a mode press without a journal keeps the journal sentence
+        showsOnly(CMP_TEXT_T.journal);
+        closeBtn().click();
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        openBtn().click(); // cannot open without a journal
+        expect(ref('cmp-panel').hidden).toBe(true);
+    });
+
+    test('Close (red) returns focus; Escape and cancel close only the panel first; with both panels open the order is Compare, Tax, drill, search, dialog', () => {
+        open();
+        range('ytd');
+        expect(closeBtn().textContent).toBe('Close');
+        expect(closeBtn().classList.contains('btn-red')).toBe(true);
+        openBtn().click();
+        closeBtn().click();
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        const shell = ref('shell');
+        openBtn().click();
+        keydown(shell, 'Escape');
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        expect(document.activeElement).toBe(openBtn());
+        keydown(shell, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+
+        // The browser's cancel event takes the same step.
+        open();
+        openBtn().click();
+        jest.advanceTimersByTime(200); // past the 80 ms keydown guard
+        const c1 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c1);
+        expect(c1.defaultPrevented).toBe(true);
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        const c2 = new window.Event('cancel', { cancelable: true });
+        dlgEl().dispatchEvent(c2);
+        expect(c2.defaultPrevented).toBe(false);
+        dlgEl().close();
+
+        // Search text, a drill, then both panels: Compare, Tax, drill, search text, dialog.
+        open();
+        const s = ref('shell');
+        typeSearch('fx');
+        groupBtn('channel').click();
+        pivotButtons().find((b) => b.textContent === 'Web').click();
+        document.getElementById('pfTaxOpenBtn').click();
+        openBtn().click();
+        expect(ref('tax-panel').hidden).toBe(false);
+        expect(ref('cmp-panel').hidden).toBe(false);
+        keydown(s, 'Escape');
+        expect(ref('cmp-panel').hidden).toBe(true);
+        expect(ref('tax-panel').hidden).toBe(false);
+        keydown(s, 'Escape');
+        expect(ref('tax-panel').hidden).toBe(true);
+        expect(ref('crumbs').textContent).toContain('Group: Channel');
+        keydown(s, 'Escape');
+        expect(ref('crumbs').textContent).not.toContain('Group:');
+        expect(document.getElementById('pfSearch').value).toBe('fx');
+        keydown(s, 'Escape');
+        expect(document.getElementById('pfSearch').value).toBe('');
+        expect(dlgEl().hasAttribute('open')).toBe(true);
+        keydown(s, 'Escape');
+        expect(dlgEl().hasAttribute('open')).toBe(false);
+    });
+
+    test('Print P&L and Copy summary do not include the comparison (sources never mention it)', () => {
+        expect(moduleFnSrc('buildPrintBody').length).toBeGreaterThan(0);
+        expect(moduleFnSrc('buildPrintBody')).not.toMatch(/compare|cmp/i);
+        const copyStart = MODULE_SRC.indexOf('window.click_pfCopySummary = function');
+        expect(copyStart).toBeGreaterThan(-1);
+        const copySrc = MODULE_SRC.slice(copyStart, MODULE_SRC.indexOf('\n    };', copyStart));
+        expect(copySrc.length).toBeGreaterThan(50);
+        expect(copySrc).not.toMatch(/compare|cmp/i);
     });
 });

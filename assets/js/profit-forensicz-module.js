@@ -680,6 +680,68 @@
         return RANGE_SET.has(st.range) && st.range !== 'custom' ? RANGE_LABEL[st.range] : RANGE_LABEL.all;
     }
 
+    // ---- Period windows for COMPARE PERIODS (Phase 3 Batch 4). YYYYMMDD integers only; Date.UTC gets integer arguments and is
+    //      read back with the UTC getters, so a daylight-saving change can never move a day. ----
+
+    /** Calendar-day add or subtract across month, year and leap boundaries. */
+    function addDaysToKey(key, n) {
+        const d = new Date(Date.UTC(Math.floor(key / 10000), Math.floor(key / 100) % 100 - 1, (key % 100) + n));
+        return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+    }
+    /** Same month and day `years` away; Feb 29 becomes Feb 28 in a year that is not a leap year. */
+    function shiftKeyYears(key, years) {
+        const y = Math.floor(key / 10000) + years;
+        const m = Math.floor(key / 100) % 100;
+        return y * 10000 + m * 100 + Math.min(key % 100, daysInMonth(y, m));
+    }
+    /** Inclusive number of days from `from` to `to`. */
+    function spanDays(from, to) {
+        const a = Date.UTC(Math.floor(from / 10000), Math.floor(from / 100) % 100 - 1, from % 100);
+        const b = Date.UTC(Math.floor(to / 10000), Math.floor(to / 100) % 100 - 1, to % 100);
+        return Math.round((b - a) / 86400000) + 1;
+    }
+    /** First day of the calendar quarter that contains `key`. */
+    function quarterStartKey(key) {
+        const m = Math.floor(key / 100) % 100;
+        return Math.floor(key / 10000) * 10000 + (Math.floor((m - 1) / 3) * 3 + 1) * 100 + 1;
+    }
+
+    /**
+     * The shown window and the window it is compared with (pure, injected `now`). The current window is the shown range; an
+     * open-ended preset ends today. Previous period: YTD -> last year to date; 30 / 90 days and Custom -> the equal-length
+     * window ending the day before; This quarter -> the quarter before from its first day for the same number of elapsed days,
+     * never past its last day; Last quarter -> the full quarter before it. Same period last year: both bounds one year back
+     * (Feb 29 -> Feb 28). Any mode other than 'yoy' is read as 'prev'.
+     * @param {string} range - a RANGE_KEYS value.
+     * @param {string} mode - 'prev' or 'yoy'.
+     * @param {Date} now - injected clock.
+     * @param {{from:number, to:number}} [custom] - validated custom bounds (range 'custom' only).
+     * @returns {{ok:true, current:{from:number, to:number}, compared:{from:number, to:number}}|{ok:false, reason:('alltime'|'outside')}}
+     */
+    function periodWindows(range, mode, now, custom) {
+        if (!RANGE_SET.has(range) || range === 'all') return { ok: false, reason: 'alltime' };
+        const cust = custom || {};
+        if (range === 'custom' && !isValidCustom(cust.from, cust.to)) return { ok: false, reason: 'alltime' };
+        const t = now || new Date();
+        const b = rangeBounds(range, t, cust);
+        if (b.from === 0) return { ok: false, reason: 'alltime' };
+        const cur = { from: b.from, to: b.to > 0 ? b.to : localDateKey(t) };
+        let cmp;
+        if (mode === 'yoy' || range === 'ytd') {
+            cmp = { from: shiftKeyYears(cur.from, -1), to: shiftKeyYears(cur.to, -1) };
+        } else if (range === 'qtd' || range === 'lq') {
+            const prevEnd = addDaysToKey(cur.from, -1);
+            const prevStart = quarterStartKey(prevEnd);
+            const end = range === 'qtd' ? Math.min(addDaysToKey(prevStart, spanDays(cur.from, cur.to) - 1), prevEnd) : prevEnd;
+            cmp = { from: prevStart, to: end };
+        } else {
+            const end = addDaysToKey(cur.from, -1);
+            cmp = { from: addDaysToKey(end, 1 - spanDays(cur.from, cur.to)), to: end };
+        }
+        if (!isValidCustom(cmp.from, cmp.to)) return { ok: false, reason: 'outside' };
+        return { ok: true, current: cur, compared: cmp };
+    }
+
     // ---- Search filter grammar (plan section 5). Static patterns only; user text only meets indexOf / Map.get / Set.has. ----
 
     const OPERATOR_MAP = new Map([
@@ -1350,7 +1412,7 @@
     function freshState(lens, sort) {
         return {
             lens: lens, range: 'all', q: '', flag: null, focus: null, sort: { key: sort.key, dir: sort.dir }, drawerOrderId: null,
-            from: 0, to: 0, group: 'none', gsel: null, customOpen: false, taxOpen: false
+            from: 0, to: 0, group: 'none', gsel: null, customOpen: false, taxOpen: false, cmpOpen: false, cmpMode: 'prev'
         };
     }
 
@@ -1464,18 +1526,37 @@
         return e;
     }
 
-    function lensValues(c, unitsKept, sums) {
+    /**
+     * The five headline measures as numbers (pure; the one shared formula of the tiles and COMPARE PERIODS, Phase 3 Batch 4).
+     * gross and net are the summed cents; cogs is the positive COGS; unit is net per unit kept in whole cents (null with no
+     * unit kept); roc is net / COGS in percent (null with no COGS).
+     * @param {Object} c - summarizeOrders(...).cents.
+     * @param {number} unitsKept - summarizeOrders(...).unitsKept.
+     * @returns {{gross:number, net:number, cogs:number, unit:?number, roc:?number}}
+     */
+    function kpiValues(c, unitsKept) {
         const net = c.net;
-        const cogsPos = -c.cogs;
+        const cogs = -c.cogs;
+        return {
+            gross: c.gross,
+            net: net,
+            cogs: cogs,
+            unit: unitsKept > 0 ? Math.round(net / unitsKept) : null,
+            roc: cogs > 0 ? (net / cogs) * 100 : null
+        };
+    }
+
+    function lensValues(c, unitsKept, sums) {
+        const k = kpiValues(c, unitsKept);
         const taxPos = -c.taxPassthrough;
         return {
-            gross: { value: fmtCents(c.gross), note: fmtCents(taxPos) + ' tax excluded' },
-            net: { value: fmtCents(net), note: fmtPct(c.gross > 0 ? net / c.gross : NaN) + ' of gross revenue' },
-            roc: { value: cogsPos > 0 ? ((net / cogsPos) * 100).toFixed(1) + '%' : '—', note: 'net ÷ COGS' },
-            unit: { value: unitsKept > 0 ? fmtCents(Math.round(net / unitsKept)) : '—', note: unitsKept + (unitsKept === 1 ? ' unit' : ' units') + ' customers kept' },
+            gross: { value: fmtCents(k.gross), note: fmtCents(taxPos) + ' tax excluded' },
+            net: { value: fmtCents(k.net), note: fmtPct(c.gross > 0 ? k.net / c.gross : NaN) + ' of gross revenue' },
+            roc: { value: k.roc !== null ? k.roc.toFixed(1) + '%' : '—', note: 'net ÷ COGS' },
+            unit: { value: k.unit !== null ? fmtCents(k.unit) : '—', note: unitsKept + (unitsKept === 1 ? ' unit' : ' units') + ' customers kept' },
             cogs: {
-                value: fmtCents(cogsPos),
-                note: (cogsPos > 0 ? Math.round((sums.cogsSnapshotCents / cogsPos) * 100) : 0) + '% frozen at sale'
+                value: fmtCents(k.cogs),
+                note: (k.cogs > 0 ? Math.round((sums.cogsSnapshotCents / k.cogs) * 100) : 0) + '% frozen at sale'
             }
         };
     }
@@ -2054,6 +2135,262 @@
         if (refs && refs['tax-open']) refs['tax-open'].focus({ preventScroll: true });
     }
 
+    // ---- COMPARE PERIODS panel (Phase 3 Batch 4, docs/plans/feat-profit-forensicz-phase-3-pass4.md). Built with el() /
+    //      textContent only. Every text is a fixed constant, or a constant plus integers validated as calendar dates or counts. ----
+
+    const CMP_TEXT = Object.freeze({
+        updating: 'Updating the comparison...',
+        journal: 'Comparison is unavailable until the profit journal loads. Use Retry above.',
+        error: 'The comparison could not be calculated. The figures above are not affected.',
+        alltime: 'All time has no earlier period to compare with. Pick YTD, 90 days, 30 days, This quarter, Last quarter or Custom above.',
+        datefilter: 'Your search or group already picks specific dates (month:, date:, quarter: or a Month group), so there is no date range to move. Remove it, or pick a date range button above.',
+        outside: 'The comparison dates would fall before 2000-01-01, which is outside the supported dates.',
+        emptyLead: 'No orders between ',
+        emptyTail: ', so there is nothing to compare with. Pick another range, or switch the comparison.',
+        // Same words as the static cmp-note paragraph in index.html (a test pins that they match).
+        note: 'Both columns use the same totals routine as the headline, so This period always equals the figures above. A dash means there is nothing to divide by, or no value on one side. Return on COGS changes are in percentage points.',
+        feesTail: ' in the compared period. Estimated fees come from the gateway rate card; actual fees are used where the order has them.'
+    });
+    const CMP_FAIL_LOG = 'period comparison could not be calculated; the panel shows the error text';
+    const CMP_MODE_SET = new Set(['prev', 'yoy']);
+    const CMP_MODE_LABEL = Object.freeze({ prev: 'Previous period', yoy: 'Same period last year' });
+    /** Reasons that show a fixed notice instead of the table (not an error). */
+    const CMP_UNAVAILABLE = new Set(['alltime', 'datefilter', 'outside']);
+    /** Comparison rows in display order: allowlisted key (the only value written to data-pf-crow), fixed label, value kind. */
+    const CMP_ROWS = Object.freeze([
+        Object.freeze({ key: 'orders', label: 'Orders', kind: 'count' }),
+        Object.freeze({ key: 'units', label: 'Units kept', kind: 'count' }),
+        Object.freeze({ key: 'gross', label: 'Gross revenue', kind: 'money' }),
+        Object.freeze({ key: 'fees', label: 'Fees', kind: 'money' }),
+        Object.freeze({ key: 'postage', label: 'Postage', kind: 'money' }),
+        Object.freeze({ key: 'cogs', label: 'COGS', kind: 'money' }),
+        Object.freeze({ key: 'net', label: 'Net profit', kind: 'money' }),
+        Object.freeze({ key: 'unit', label: 'Net per unit', kind: 'money' }),
+        Object.freeze({ key: 'roc', label: 'Return on COGS', kind: 'points' })
+    ]);
+    const CMP_DASH = '—';
+
+    /**
+     * Totals of the compared period (pure). The compared scope is the headline's own resolveScope call with only the dates
+     * replaced by the validated compared window (range 'custom'), then summarizeOrders: same search, flag and drill, no
+     * second formula. Returns before reading any order when a search clause or a Month drill already picks dates
+     * ('datefilter'), when there is no earlier period ('alltime') or when a window is not a valid date range ('outside'),
+     * so an invalid window can never fall back to all time.
+     * @param {Array} orders - journal orders.
+     * @param {{range:string, from:number, to:number, mode:string, parsed?:Object, q?:string, flag:?string, dim:string,
+     *   gsel:?Object, windows?:Object}} spec - the dialog scope plus mode; `windows` (a periodWindows result) is optional.
+     * @param {Date} now - injected clock.
+     * @returns {{ok:false, reason:string}|{ok:true, windows:Object, scope:number[], sums:Object}}
+     */
+    function comparePeriod(orders, spec, now) {
+        const s = spec || {};
+        const parsed = s.parsed || effectiveQuery(parseQuery(typeof s.q === 'string' ? s.q : ''));
+        const picksDates = parsed.clauses.some(function (c) { return c.kind === 'date' || c.kind === 'month'; });
+        if (picksDates || (s.dim === 'month' && drillActive(s.dim, s.gsel))) return { ok: false, reason: 'datefilter' };
+        const w = s.windows || periodWindows(s.range, s.mode, now, { from: s.from, to: s.to });
+        if (!w || w.ok !== true) return { ok: false, reason: w && CMP_UNAVAILABLE.has(w.reason) ? w.reason : 'alltime' };
+        const c = w.compared;
+        const cur = w.current;
+        if (!c || !cur || !isValidCustom(c.from, c.to) || !isValidCustom(cur.from, cur.to)) return { ok: false, reason: 'outside' };
+        const r = resolveScope(orders, { range: 'custom', from: c.from, to: c.to, parsed: parsed, flag: s.flag, dim: s.dim, gsel: s.gsel }, now);
+        return { ok: true, windows: w, scope: r.scope, sums: summarizeOrders(orders, r.scope) };
+    }
+
+    /** -0 becomes 0 (a cost of zero is a sign flip of 0); null stays null. */
+    function noNegZero(v) { return v === null ? null : v + 0; }
+    /** Sign, then |v| to `digits` decimals, then the suffix; a value that rounds to zero has no sign ("0.0%", never "-0.0%"). */
+    function signedFixed(v, digits, suffix) {
+        const t = Math.abs(v).toFixed(digits);
+        if (Number(t) === 0) return t + suffix;
+        return (v > 0 ? '+' : '−') + t + suffix;
+    }
+    function cmpMeasures(s) {
+        const c = s.cents;
+        const k = kpiValues(c, s.unitsKept);
+        const m = { orders: s.orderCount, units: s.unitsKept, gross: k.gross, fees: -c.fees, postage: -c.postage, cogs: k.cogs, net: k.net, unit: k.unit, roc: k.roc };
+        Object.keys(m).forEach(function (key) { m[key] = noNegZero(m[key]); });
+        return m;
+    }
+    function cmpValueText(kind, v) {
+        if (v === null) return CMP_DASH;
+        if (kind === 'count') return String(v);
+        if (kind === 'points') return v.toFixed(1) + '%'; // the Return on COGS tile format
+        return fmtCents(v);
+    }
+    function cmpChangeText(kind, d) {
+        if (d === null) return CMP_DASH;
+        if (kind === 'count') return signedFixed(d, 0, '');
+        if (kind === 'points') return signedFixed(d, 1, ' pts');
+        return fmtSigned(d);
+    }
+    function cmpCount(n) { return Number.isInteger(n) && n >= 0 ? n : 0; }
+
+    /**
+     * Comparison table rows (pure): this period, compared period, change (this minus compared) and change % (change divided
+     * by the absolute compared figure). Costs are positive amounts. Orders and units come from summarizeOrders; the five
+     * headline measures from kpiValues (the tiles' own formula). Change % is a dash when the compared figure is 0 or a side
+     * has no value; Return on COGS changes are percentage points with no %.
+     * @param {Object} curSums - summarizeOrders of the shown scope (the headline).
+     * @param {Object} cmpSums - summarizeOrders of the compared scope.
+     * @returns {{rows:{key:string, label:string, kind:string, cur:?number, cmp:?number, change:?number, pct:?number,
+     *   curText:string, cmpText:string, changeText:string, pctText:string}[], feeNote:string}}
+     */
+    function compareRows(curSums, cmpSums) {
+        const a = cmpMeasures(curSums);
+        const b = cmpMeasures(cmpSums);
+        const rows = CMP_ROWS.map(function (row) {
+            const cur = a[row.key];
+            const cmp = b[row.key];
+            const change = cur === null || cmp === null ? null : noNegZero(cur - cmp);
+            const pct = row.kind === 'points' || change === null || cmp === 0 ? null : noNegZero((change / Math.abs(cmp)) * 100);
+            return {
+                key: row.key, label: row.label, kind: row.kind, cur: cur, cmp: cmp, change: change, pct: pct,
+                curText: cmpValueText(row.kind, cur), cmpText: cmpValueText(row.kind, cmp),
+                changeText: cmpChangeText(row.kind, change), pctText: pct === null ? CMP_DASH : signedFixed(pct, 1, '%')
+            };
+        });
+        const fa = cmpCount(curSums.feeOrderCount); const fb = cmpCount(cmpSums.feeOrderCount);
+        const feeNote = fa > 0 || fb > 0
+            ? 'Fees: ' + fa + ' of ' + cmpCount(curSums.orderCount) + ' orders estimated this period, ' + fb + ' of ' + cmpCount(cmpSums.orderCount) + CMP_TEXT.feesTail
+            : '';
+        return { rows: rows, feeNote: feeNote };
+    }
+
+    /** "<lead> (<fixed label>): YYYY-MM-DD to YYYY-MM-DD, N days" from a validated window. */
+    function cmpWindowLine(lead, label, w) {
+        const n = spanDays(w.from, w.to);
+        return lead + ' (' + label + '): ' + dateKeyText(w.from) + ' to ' + dateKeyText(w.to) + ', ' + n + (n === 1 ? ' day' : ' days');
+    }
+
+    /**
+     * What the COMPARE PERIODS panel shows (pure). Order of checks: no journal (loading), no result (error), a fixed notice
+     * (unavailable: alltime, datefilter, outside), anything malformed (error), no orders in the compared window (empty: the
+     * sentence names the two validated dates, the window lines stay), else success. Texts come from CMP_TEXT only.
+     * @param {{ready:boolean, result:?Object, table:?Object, range:string, mode:string}} input
+     * @returns {{kind:('loading'|'error'|'unavailable'|'empty'|'success'), text:string, windows?:{current:string, compared:string},
+     *   rows?:Array, note?:string}}
+     */
+    function comparePanelView(input) {
+        const p = input || {};
+        const error = { kind: 'error', text: CMP_TEXT.error };
+        if (!p.ready) return { kind: 'loading', text: CMP_TEXT.updating };
+        const r = p.result;
+        if (!r) return error;
+        if (r.ok !== true) return CMP_UNAVAILABLE.has(r.reason) ? { kind: 'unavailable', text: CMP_TEXT[r.reason] } : error;
+        const w = r.windows;
+        const rangeOk = p.range !== 'all' && RANGE_SET.has(p.range);
+        if (!rangeOk || !w || !w.current || !w.compared || !r.sums ||
+            !isValidCustom(w.current.from, w.current.to) || !isValidCustom(w.compared.from, w.compared.to)) return error;
+        const lines = {
+            current: cmpWindowLine('This period', RANGE_LABEL[p.range], w.current),
+            compared: cmpWindowLine('Compared', CMP_MODE_LABEL[p.mode === 'yoy' ? 'yoy' : 'prev'], w.compared)
+        };
+        if (r.sums.orderCount === 0) {
+            return { kind: 'empty', text: CMP_TEXT.emptyLead + dateKeyText(w.compared.from) + ' and ' + dateKeyText(w.compared.to) + CMP_TEXT.emptyTail, windows: lines };
+        }
+        const t = p.table;
+        if (!t || !Array.isArray(t.rows) || t.rows.length !== CMP_ROWS.length) return error;
+        return { kind: 'success', text: '', windows: lines, rows: t.rows, note: CMP_TEXT.note + (t.feeNote ? ' ' + t.feeNote : '') };
+    }
+
+    /** Text and visibility of one panel line (an empty text hides it). */
+    function setCmpLine(node, text) {
+        if (!node) return;
+        node.hidden = !text;
+        node.textContent = text || '';
+    }
+
+    /** aria-pressed on the two static mode buttons (allowlisted values only; no attribute is written from data). */
+    function paintCompareModes(mode) {
+        const box = refs && refs['cmp-modes'];
+        if (!box) return;
+        box.querySelectorAll('[data-pf-cmode]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b.getAttribute('data-pf-cmode') === mode ? 'true' : 'false');
+        });
+    }
+
+    /** Shows one fixed message instead of the window lines and the table (old figures are cleared). */
+    function paintCompareUnavailable(text) {
+        if (!refs) return;
+        if (refs['cmp-wrap']) refs['cmp-wrap'].hidden = true;
+        if (refs['cmp-rows']) refs['cmp-rows'].replaceChildren();
+        setCmpLine(refs['cmp-win-cur'], '');
+        setCmpLine(refs['cmp-win-cmp'], '');
+        setCmpLine(refs['cmp-note'], '');
+        if (refs['cmp-msg']) { refs['cmp-msg'].hidden = false; refs['cmp-msg'].textContent = text; }
+    }
+
+    /** Closed: hidden and collapsed, no work. Open: paints exactly what comparePanelView decides for the current scope. */
+    function renderComparePanel() {
+        if (!refs || !refs['cmp-panel']) return;
+        const open = !!(state && state.cmpOpen);
+        refs['cmp-panel'].hidden = !open;
+        if (refs['cmp-open']) refs['cmp-open'].setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (!open) return;
+        const mode = CMP_MODE_SET.has(state.cmpMode) ? state.cmpMode : 'prev';
+        paintCompareModes(mode);
+        if (!journal || !view) { paintCompareUnavailable(buildErrorMessage ? CMP_TEXT.journal : CMP_TEXT.updating); return; }
+        let result;
+        let table = null;
+        try {
+            const windows = periodWindows(state.range, mode, view.now, { from: state.from, to: state.to });
+            result = comparePeriod(journal.orders, {
+                range: state.range, from: state.from, to: state.to, mode: mode, parsed: view.parsed,
+                flag: state.flag, dim: state.group, gsel: state.gsel, windows: windows
+            }, view.now);
+            // "This period" is the headline's own totals (view.sums), never recomputed.
+            if (result.ok) table = compareRows(view.sums, result.sums);
+        } catch (_e) {
+            result = null; // comparePanelView turns a missing result into the Error state
+            table = null;
+            log(CMP_FAIL_LOG, true);
+        }
+        const v = comparePanelView({ ready: true, result: result, table: table, range: state.range, mode: mode });
+        if (v.kind !== 'success' && v.kind !== 'empty') { paintCompareUnavailable(v.text); return; }
+        setCmpLine(refs['cmp-win-cur'], v.windows.current);
+        setCmpLine(refs['cmp-win-cmp'], v.windows.compared);
+        if (v.kind === 'empty') {
+            if (refs['cmp-wrap']) refs['cmp-wrap'].hidden = true;
+            if (refs['cmp-rows']) refs['cmp-rows'].replaceChildren();
+            setCmpLine(refs['cmp-note'], '');
+            if (refs['cmp-msg']) { refs['cmp-msg'].hidden = false; refs['cmp-msg'].textContent = v.text; }
+            return;
+        }
+        if (!refs['cmp-rows'] || !refs['cmp-wrap']) return;
+        const frag = window.document.createDocumentFragment();
+        CMP_ROWS.forEach(function (row, i) {
+            const r = v.rows[i];
+            const tr = el('tr');
+            const head = el('th', null, row.label);
+            head.scope = 'row';
+            head.setAttribute('data-pf-crow', row.key);
+            tr.appendChild(head);
+            [r.curText, r.cmpText, r.changeText, r.pctText].forEach(function (t) { tr.appendChild(el('td', 'pf-num', t)); });
+            frag.appendChild(tr);
+        });
+        refs['cmp-rows'].replaceChildren(frag);
+        setCmpLine(refs['cmp-msg'], '');
+        setCmpLine(refs['cmp-note'], v.note);
+        refs['cmp-wrap'].hidden = false;
+    }
+
+    /** Collapses the panel on open (like resetTaxPanel): hidden, button collapsed, Previous period pressed, no old rows. */
+    function resetComparePanel() {
+        if (!refs) return;
+        if (refs['cmp-panel']) refs['cmp-panel'].hidden = true;
+        if (refs['cmp-open']) refs['cmp-open'].setAttribute('aria-expanded', 'false');
+        paintCompareModes('prev');
+        if (refs['cmp-wrap']) refs['cmp-wrap'].hidden = true;
+        if (refs['cmp-rows']) refs['cmp-rows'].replaceChildren();
+    }
+
+    /** Close button, a second press of the open button, and the Escape ladder: collapse and return focus to the open button. */
+    function closeComparePanel() {
+        state.cmpOpen = false;
+        renderComparePanel();
+        if (refs && refs['cmp-open']) refs['cmp-open'].focus({ preventScroll: true });
+    }
+
     // ---- Ship-to state read (state-only; the engine decides whether a query is needed). ----
 
     let shipReadInFlight = null;  // the module's one pending call of window.refreshSalesOrderShipStates
@@ -2456,6 +2793,7 @@
         renderFlags();
         renderPivot();
         renderTaxPanel();
+        renderComparePanel();
         renderLedger();
         if (drillDropped) setStatus('info', drillDropped === 'folded' ? DRILL_FOLDED_TEXT : 'The group you had selected is no longer in this scope, so it was cleared.', false);
         if (state.drawerOrderId !== null && !journal.orderIndex.has(state.drawerOrderId)) {
@@ -2485,6 +2823,7 @@
         setStatus('loading', 'Reconciling ' + rowCount + ' rows…', false);
         refs.table.setAttribute('aria-busy', 'true');
         if (state && state.taxOpen) paintTaxUnavailable(TAX_TEXT.updating, false);
+        if (state && state.cmpOpen) paintCompareUnavailable(CMP_TEXT.updating);
     }
 
     function finishBuild() {
@@ -2511,6 +2850,8 @@
             if (buildErrorMessage) { if (refs['pivot-msg']) setPivotMessage('Group-by is unavailable until the profit journal loads.'); } else paintPivotWaiting();
             // An open TAX BY STATE panel never keeps old figures beside a failed or missing journal.
             if (state && state.taxOpen) paintTaxUnavailable(buildErrorMessage ? TAX_TEXT.journal : TAX_TEXT.updating, !!buildErrorMessage);
+            // Nor does an open COMPARE PERIODS panel (the status bar's Retry is the way back).
+            if (state && state.cmpOpen) paintCompareUnavailable(buildErrorMessage ? CMP_TEXT.journal : CMP_TEXT.updating);
             return;
         }
         setStatus(null);
@@ -2582,8 +2923,9 @@
     // ---------------------------------------------------------------------------------
 
     /**
-     * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the TAX BY STATE panel,
-     * then the pivot drill, then the search/filter text, then close the dialog.
+     * Escape ladder (L-3), one step per press: X-Ray, then the custom-range panel, then the COMPARE PERIODS panel,
+     * then the TAX BY STATE panel (top to bottom on the page), then the pivot drill, then the search/filter text,
+     * then close the dialog.
      */
     function stepBack() {
         if (state.drawerOrderId !== null) { closeDrawer(true); return; }
@@ -2595,6 +2937,7 @@
             if (c) c.focus();
             return;
         }
+        if (state.cmpOpen) { closeComparePanel(); return; }
         if (state.taxOpen) { closeTaxPanel(); return; }
         if (state.gsel) {
             state.gsel = null;
@@ -2614,7 +2957,7 @@
         closeDialog();
     }
 
-    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.taxOpen || !!state.gsel || !!refs.search.value; }
+    function hasStepBack() { return state.drawerOrderId !== null || state.customOpen || !!state.cmpOpen || !!state.taxOpen || !!state.gsel || !!refs.search.value; }
 
     function moveActiveRow(delta) {
         const rows = Array.from(refs.rows.querySelectorAll('tr.pf-row'));
@@ -2767,6 +3110,7 @@
         if (refs.qhint) { refs.qhint.hidden = true; refs.qhint.textContent = ''; }
         resetRangePanel();
         resetTaxPanel();
+        resetComparePanel();
         if (!resuming) applyLaunchScope(o);
         paintPivotWaiting();
         journal = null; view = null;
@@ -2938,6 +3282,32 @@
     window.click_pfTaxClose = function () {
         if (!isOpen() || !state) return;
         closeTaxPanel();
+    };
+    /** COMPARE PERIODS open button: toggles the panel (a second press closes it and keeps focus on the button). */
+    window.click_pfCompareOpen = function () {
+        if (!isOpen() || !state) return;
+        if (state.cmpOpen) { closeComparePanel(); return; }
+        if (!ready()) return;
+        state.cmpOpen = true;
+        renderComparePanel();
+        const panel = refs['cmp-panel'];
+        if (panel && typeof panel.scrollIntoView === 'function') panel.scrollIntoView({ block: 'nearest' });
+        const title = dlg.querySelector('#pfCompareTitle');
+        if (title) title.focus({ preventScroll: true });
+    };
+    /** COMPARE PERIODS Close: works with or without a journal (it is the way back from every panel state). */
+    window.click_pfCompareClose = function () {
+        if (!isOpen() || !state) return;
+        closeComparePanel();
+    };
+    /** Previous period / Same period last year: only the allowlisted data-pf-cmode values are accepted. */
+    window.click_pfCompareMode = function (el_) {
+        if (!isOpen() || !state || !state.cmpOpen) return;
+        const key = el_ && el_.getAttribute ? el_.getAttribute('data-pf-cmode') : null;
+        if (!CMP_MODE_SET.has(key)) return;
+        state.cmpMode = key;
+        renderComparePanel();
+        if (typeof el_.focus === 'function') el_.focus({ preventScroll: true });
     };
     /** Pivot row drill: toggles the drill for that group. Only an integer index rides on the button. */
     window.click_pfGroupRow = function (el_) {
@@ -3480,6 +3850,15 @@
         stateLookupEntries: stateLookupEntries,
         taxByState: taxByState,
         taxPanelView: taxPanelView,
+        // Phase 3 Batch 4 test seams (docs/plans/feat-profit-forensicz-phase-3-pass4.md): date windows, the comparison
+        // totals, its rows, the panel decision and the shared headline formula (pure functions only).
+        periodWindows: periodWindows,
+        comparePeriod: comparePeriod,
+        compareRows: compareRows,
+        comparePanelView: comparePanelView,
+        kpiValues: kpiValues,
+        addDaysToKey: addDaysToKey,
+        shiftKeyYears: shiftKeyYears,
         FLAG_KEYS: FLAG_KEYS,
         GROUP_KEYS: GROUP_KEYS,
         lastBuildMs: function () { return lastBuildMs; }
